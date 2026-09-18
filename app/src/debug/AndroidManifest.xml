@@ -3,7 +3,7 @@
 
     <application>
         <activity
-            android:name="com.onebitmonochrome.nexbox.automation.AutomationActivity"
+            android:name="com.nexbox.app.automation.AutomationActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             />

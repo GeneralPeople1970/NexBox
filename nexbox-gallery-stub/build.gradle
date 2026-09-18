@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace 'com.onebitmonochrome.blackboxgallery'
+    namespace 'com.nexbox.gallery'
     compileSdk rootProject.ext.compileSdkVersion
 
     defaultConfig {
-        applicationId "com.onebitmonochrome.blackboxgallery"
+        applicationId "com.nexbox.gallery"
         minSdk rootProject.ext.minSdk
         targetSdk rootProject.ext.targetSdkVersion
         versionCode 1

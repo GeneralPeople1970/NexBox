@@ -5,11 +5,11 @@ plugins {
 
 android {
 
-    namespace 'com.onebitmonochrome.nexbox'
+    namespace 'com.nexbox.app'
     compileSdk rootProject.ext.compileSdkVersion
 
     defaultConfig {
-        applicationId "com.onebitmonochrome.nexbox"
+        applicationId "com.nexbox.app"
         minSdk rootProject.ext.minSdk
         targetSdk rootProject.ext.targetSdkVersion
         versionCode rootProject.ext.versionCode
