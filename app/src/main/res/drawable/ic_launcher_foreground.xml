@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 容器环：包裹应用的隔离边界（描边中心线 31..77，宽 10，外沿 26..82） -->
+    <path
+        android:pathData="M43,31 L65,31 A12,12 0 0 1 77,43 L77,65 A12,12 0 0 1 65,77 L43,77 A12,12 0 0 1 31,65 L31,43 A12,12 0 0 1 43,31 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="10"
+        android:strokeLineJoin="round" />
+
+    <!-- 核心：容器内运行的实体 -->
+    <path
+        android:pathData="M50,41 L58,41 A9,9 0 0 1 67,50 L67,58 A9,9 0 0 1 58,67 L50,67 A9,9 0 0 1 41,58 L41,50 A9,9 0 0 1 50,41 Z"
+        android:fillColor="#FFFFFFFF" />
+
+</vector>

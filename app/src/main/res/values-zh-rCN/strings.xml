@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NexBox</string>
+    <string name="choose_app">选择应用</string>
+    <string name="empty_empty">空空如也</string>
+    <string name="filter">过滤搜索</string>
+    <string name="setting">系统设置</string>
+    <string name="permission_setting">权限设置</string>
+
+    <!-- 导航标签 -->
+    <string name="nav_apps">应用列表</string>
+    <string name="nav_fake_location">虚拟定位</string>
+    <string name="nav_gms">GMS 管理</string>
+    <string name="nav_device_spoofing">设备伪装</string>
+    <string name="nav_gallery">NexBox 相册</string>
+    <string name="nav_settings">系统设置</string>
+    <!-- 应用管理主页 -->
+    <string name="search_apps_hint">搜索应用名称或包名…</string>
+    <string name="user_prefix">用户 %d</string>
+    <string name="add_user">添加多开分身</string>
+    <string name="launch_app">启动应用</string>
+    <!-- 虚拟定位 -->
+    <string name="fake_location">虚拟定位</string>
+    <string name="fake_location_pick">选择虚拟定位地点</string>
+    <string name="set_location">设置虚拟定位成功: %1$s - %2$s</string>
+    <string name="close_fake_location">关闭虚拟定位</string>
+    <!-- 设备伪装 -->
+    <string name="device_spoofing">设备参数伪装</string>
+    <string name="device_spoofing_summary">为当前 NexBox 分身修改系统可见的设备身份参数，该参数仅在 NexBox 容器内部生效。</string>
+    <string name="device_spoofing_manufacturer">设备厂商 (Manufacturer)</string>
+    <string name="device_spoofing_model">设备型号 (Model)</string>
+    <string name="device_spoofing_android_id">Android ID</string>
+    <string name="device_spoofing_accept_change">保存修改</string>
+    <string name="device_spoofing_reset_to_default">恢复默认设置</string>
+    <string name="device_spoofing_samsung_preset">加载三星预设</string>
+    <string name="device_spoofing_random">一键随机设备</string>
+    <string name="device_spoofing_saved">设备伪装参数保存成功</string>
+    <string name="device_spoofing_reset">已恢复 NexBox 默认设备参数</string>
+    <string name="device_spoofing_samsung_loaded">已加载三星 Galaxy S26+ 预设，点击“保存修改”后生效</string>
+    <string name="device_spoofing_invalid_android_id">Android ID 必须为 16 位十六进制字符</string>
+    <string name="device_spoofing_fill_required">请填入设备厂商和型号</string>
+    <string name="device_spoofing_app_custom">单独设置设备参数</string>
+    <string name="device_spoofing_app_random">一键随机独立设备</string>
+    <string name="device_spoofing_app_random_success">已成功为 %s 分配全新的随机设备身份！</string>
+
+    <!-- NexBox 相册 -->
+    <string name="nexbox_gallery_title">NexBox 虚拟相册</string>
+    <string name="nexbox_gallery_choose_user">选择 NexBox 用户分身</string>
+    <string name="nexbox_gallery_refresh">刷新相册</string>
+    <string name="nexbox_gallery_open_guest">打开访客应用</string>
+    <string name="nexbox_gallery_delete">删除媒体文件</string>
+    <string name="nexbox_gallery_empty">暂无导入的媒体文件</string>
+    <string name="nexbox_gallery_importing">正在导入媒体至 NexBox 相册…</string>
+    <string name="nexbox_gallery_import_empty">未分享任何媒体文件至 NexBox</string>
+    <string name="nexbox_gallery_import_failed">媒体文件导入失败</string>
+    <string name="nexbox_gallery_imported_count">成功导入 %1$d 个媒体文件至 NexBox 相册</string>
+    <string name="nexbox_gallery_open_guest_failed">无法打开访客相册应用</string>
+    <string name="nexbox_gallery_item_missing">该媒体文件已不存在</string>
+    <string name="nexbox_gallery_delete_failed">无法删除该媒体文件</string>
+    <string name="nexbox_gallery_share_to_app">分享给 NexBox 内部应用</string>
+    <string name="nexbox_gallery_share_no_targets">NexBox 内没有可以接收该媒体的应用</string>
+    <string name="nexbox_gallery_share_failed">分享媒体文件失败</string>
+    <string name="nexbox_gallery_share_label">发送至 NexBox 相册</string>
+    <string name="nexbox_gallery_video_badge">视频</string>
+
+    <!-- 谷歌服务 (GMS) 管理 -->
+    <string name="gms_manager">GMS 谷歌服务管理</string>
+    <string name="enable_gms">开启谷歌服务</string>
+    <string name="enable_gms_hint">开启 Google 服务，可以让 YouTube 等强依赖 Google Play 服务的分身应用正常运行。</string>
+    <string name="enable_gms_warning">警告！开启该功能可能会影响已安装的应用。关闭该服务不会恢复数据，请谨慎操作！</string>
+    <string name="disable_gms">关闭谷歌服务</string>
+    <string name="disable_gms_hint">是否清除当前 Google 服务环境？Google 服务数据将被清空。</string>
+    <string name="wipe_gms">重置 GMS 环境</string>
+    <string name="wipe_gms_hint">将彻底清空 Google Play 及相关组件的所有数据。</string>
+    <!-- 应用管理与冷冻 -->
+    <string name="module_setting">Xposed 模块管理</string>
+    <string name="hide_root">隐藏 Root 环境</string>
+    <string name="done">确定</string>
+    <string name="cancel">取消</string>
+    <string name="is_stop">%s 已停止运行</string>
+    <string name="app_freeze_now">立即冷冻应用</string>
+    <string name="app_clear">清除应用数据</string>
+    <string name="app_clear_hint">是否清除 %s 的所有数据？</string>
+    <string name="app_remove">卸载应用</string>
+    <string name="app_shortcut">创建桌面快捷方式</string>
+    <string name="try_add_shortcut">已尝试添加到桌面</string>
+    <string name="add_shortcut_fail_msg">若添加失败，请前往系统设置，为 NexBox 开启“创建桌面快捷方式”的权限。</string>
+    <string name="no_reminders">不再提醒</string>
+    <string name="install_success">安装成功</string>
+    <string name="install_fail">安装失败: %s</string>
+    <string name="apk_install_share_label">安装至 NexBox</string>
+    <string name="apk_install_import_empty">未分享任何 APK 至 NexBox</string>
+    <string name="apk_install_import_failed">APK 安装失败</string>
+    <string name="apk_install_imported_count">成功安装 %1$d 个 APK</string>
+    <string name="uninstall_success">卸载成功</string>
+    <string name="uninstall_fail">卸载失败</string>
+    <string name="uninstall_app_hint">确定卸载 %s？卸载后相关应用数据将被完全清除。</string>
+    <string name="clear_success">数据清除成功</string>
+    <string name="start_fail">启动失败</string>
+    <string name="cannot_create_shortcut">当前桌面环境不支持创建快捷方式</string>
+    <!-- 高级与安全设置 -->
+    <string name="freeze_app_instantly_title">一键冷冻悬浮按钮</string>
+    <string name="auto_freeze_toggle_button">切换自动冷冻</string>
+    <string name="auto_freeze_toggle_message">开启后，离开 NexBox 应用时将自动暂停并冷冻所有后台容器应用。</string>
+    <string name="auto_freeze_toggle_on">自动冷冻已开启</string>
+    <string name="auto_freeze_toggle_off">自动冷冻已关闭</string>
+    <!-- 调试与日志 -->
+    <!-- 关于信息 -->
+    <string name="about_title">关于 NexBox</string>
+    <string name="about_owner_title">NexBox 虚拟沙盒环境</string>
+    <string name="about_owner_summary">版本 1.1 - 重构内核</string>
+</resources>

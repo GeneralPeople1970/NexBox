@@ -1,0 +1,49 @@
+# ============================================================
+# NexBox .gitignore
+# 仅忽略构建产物、IDE 与本地环境文件；源码、内置依赖（app/libs、
+# Bcore/src/main/cpp 下的 *.aar / *.jar / *.a）以及文档均需纳入版本管理。
+# ============================================================
+
+# ---------- Gradle ----------
+.gradle/
+build/
+**/build/
+
+# ---------- 本地环境 ----------
+local.properties
+
+# ---------- IDE / 编辑器 ----------
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+captures/
+*.hprof
+
+# ---------- Android 构建产物 ----------
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+output.json
+app/release/
+
+# ---------- 原生层构建产物 ----------
+.cxx/
+**/.cxx/
+.externalNativeBuild/
+**/.externalNativeBuild/
+
+# ---------- 日志与临时文件 ----------
+*.log
+*.logcat
+logs/
+
+# ---------- 操作系统 ----------
+.DS_Store
+Thumbs.db
+
+# ---------- Claude Code 本地会话状态 ----------
+.claude/

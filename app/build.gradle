@@ -1,0 +1,134 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.jetbrains.kotlin.android)
+}
+
+android {
+
+    namespace 'com.onebitmonochrome.nexbox'
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.onebitmonochrome.nexbox"
+        minSdk rootProject.ext.minSdk
+        targetSdk rootProject.ext.targetSdkVersion
+        versionCode rootProject.ext.versionCode
+        versionName rootProject.ext.versionName
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        splits {
+            abi {
+                enable true
+                reset()
+                
+                include 'armeabi-v7a', "arm64-v8a"
+                universalApk true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    buildFeatures {
+        viewBinding true
+        compose true
+    }
+    composeOptions {
+        kotlinCompilerExtensionVersion "1.5.11"
+    }
+    sourceSets {
+        main {
+            assets.srcDir(layout.buildDirectory.dir("generated/nexboxGalleryAssets"))
+        }
+    }
+    kotlinOptions {
+        jvmTarget = '21'
+    }
+
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach { output ->
+            output.outputFileName = "NexBox_${variant.versionName}_${output.baseName}.apk"
+        }
+        def buildTypeName = variant.buildType.name
+        variant.assembleProvider.configure { assembleTask ->
+            assembleTask.doLast {
+                copy {
+                    from variant.outputs.collect { it.outputFile }
+                    into file("$rootDir/build/$buildTypeName")
+                }
+            }
+        }
+    }
+}
+
+def nexboxGalleryAssetsDir = layout.buildDirectory.dir("generated/nexboxGalleryAssets")
+
+tasks.register("copyNexBoxGuestGalleryApk", Copy) {
+    dependsOn(":nexbox-gallery-stub:assembleDebug")
+    from("$rootDir/nexbox-gallery-stub/build/outputs/apk/debug") {
+        include("*.apk")
+        rename { "blackbox-gallery-stub.apk" }
+    }
+    into(nexboxGalleryAssetsDir)
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("copyNexBoxGuestGalleryApk")
+}
+
+dependencies {
+    implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])
+    implementation project(':Bcore')
+
+    implementation libs.appcompat
+    implementation libs.material
+    implementation libs.constraintlayout
+    implementation libs.core.ktx
+    testImplementation libs.junit
+    androidTestImplementation libs.ext.junit
+    androidTestImplementation libs.espresso.core
+    androidTestImplementation "androidx.test:core:1.6.1"
+
+    // Compose & Material 3
+    implementation platform(libs.compose.bom)
+    implementation libs.compose.ui
+    implementation libs.compose.ui.graphics
+    implementation libs.compose.ui.tooling.preview
+    implementation libs.compose.animation
+    implementation libs.compose.foundation
+    implementation libs.compose.material3
+    implementation libs.compose.material.icons.extended
+    debugImplementation libs.compose.ui.tooling
+
+    // Adaptive & Navigation
+    implementation libs.compose.material3.adaptive
+    implementation libs.compose.material3.adaptive.layout
+    implementation libs.compose.material3.adaptive.navigation
+    implementation libs.compose.material3.adaptive.navigation.suite
+    implementation libs.navigation.compose
+
+    // Lifecycle & ViewModel Compose
+    implementation libs.lifecycle.runtime.ktx
+    implementation libs.lifecycle.runtime.compose
+    implementation libs.lifecycle.viewmodel.ktx
+    implementation libs.lifecycle.viewmodel.compose
+
+    // Coil & DataStore & WorkManager
+    implementation libs.coil.compose
+    implementation libs.datastore.preferences
+    implementation libs.kotlinx.coroutines.android
+    implementation libs.work.runtime
+
+    // Map & Location
+    implementation 'org.osmdroid:osmdroid-android:6.1.11'
+}
