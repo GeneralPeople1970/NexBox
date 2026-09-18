@@ -1,13 +1,11 @@
 package top.niunaijun.blackbox.core.env;
 
 import android.content.ComponentName;
-import android.os.Build;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import top.niunaijun.blackbox.BlackBoxCore;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class AppSystemEnv {
@@ -53,11 +51,6 @@ public class AppSystemEnv {
 
 
         
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && Build.VERSION.SDK_INT < 29){
-            
-        }else{
-
-        }
     }
 
     public static boolean isOpenPackage(String packageName) {

@@ -3,7 +3,6 @@ package top.niunaijun.blackbox.utils;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Parcel;
 import android.system.Os;
 import android.text.TextUtils;
@@ -92,13 +91,11 @@ public class BzFileUtils {
 
     
     public static void chmod(String path, int mode) throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            try {
-                Os.chmod(path, mode);
-                return;
-            } catch (Exception e) {
+        try {
+            Os.chmod(path, mode);
+            return;
+        } catch (Exception e) {
                 
-            }
         }
 
         File file = new File(path);
@@ -111,13 +108,11 @@ public class BzFileUtils {
     }
 
     public static void createSymlink(String oldPath, String newPath) throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            try {
-                Os.link(oldPath, newPath);
-                return;
-            } catch (Throwable e) {
+        try {
+            Os.link(oldPath, newPath);
+            return;
+        } catch (Throwable e) {
                 
-            }
         }
         Runtime.getRuntime().exec("ln -s " + oldPath + " " + newPath).waitFor();
     }

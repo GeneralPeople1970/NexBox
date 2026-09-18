@@ -12,7 +12,6 @@ import java.util.HashMap;
 import java.util.Map;
 
 import black.android.app.BRIServiceConnectionO;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class ServiceConnectionDelegate extends IServiceConnection.Stub {
@@ -56,11 +55,7 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     }
 
     public void connected(ComponentName name, IBinder service, boolean dead) throws RemoteException {
-        if (BuildCompat.isOreo()) {
-            BRIServiceConnectionO.get(mConn).connected(mComponentName, service, dead);
-        } else {
-            mConn.connected(name, service);
-        }
+        BRIServiceConnectionO.get(mConn).connected(mComponentName, service, dead);
     }
 
     // Android 16+ signature (added to framework after this project was originally compiled).

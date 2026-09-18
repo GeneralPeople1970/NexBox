@@ -71,19 +71,10 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
     public boolean handleMessage(@NonNull Message msg) {
         if (!mBeing.getAndSet(true)) {
             try {
-                if (BuildCompat.isPie()) {
-                    if (msg.what == BRActivityThreadH.get().EXECUTE_TRANSACTION()) {
-                        if (handleLaunchActivity(msg.obj)) {
-                            getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
-                            return true;
-                        }
-                    }
-                } else {
-                    if (msg.what == BRActivityThreadH.get().LAUNCH_ACTIVITY()) {
-                        if (handleLaunchActivity(msg.obj)) {
-                            getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
-                            return true;
-                        }
+                if (msg.what == BRActivityThreadH.get().EXECUTE_TRANSACTION()) {
+                    if (handleLaunchActivity(msg.obj)) {
+                        getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
+                        return true;
                     }
                 }
                 if (msg.what == BRActivityThreadH.get().CREATE_SERVICE()) {
@@ -118,26 +109,15 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
 
     private boolean handleLaunchActivity(Object client) {
         Object r;
-        if (BuildCompat.isPie()) {
-            
-            r = getLaunchActivityItem(client);
-        } else {
-            
-            r = client;
-        }
+
+        r = getLaunchActivityItem(client);
         if (r == null)
             return false;
 
         Intent intent;
         IBinder token;
-        if (BuildCompat.isPie()) {
-            intent = BRLaunchActivityItem.get(r).mIntent();
-            token = BRClientTransaction.get(client).mActivityToken();
-        } else {
-            ActivityThreadActivityClientRecordContext clientRecordContext = BRActivityThreadActivityClientRecord.get(r);
-            intent = clientRecordContext.intent();
-            token = clientRecordContext.token();
-        }
+        intent = BRLaunchActivityItem.get(r).mIntent();
+        token = BRClientTransaction.get(client).mActivityToken();
 
         if (intent == null)
             return false;
@@ -151,15 +131,9 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 Intent launchIntentForPackage = BlackBoxCore.getBPackageManager().getLaunchIntentForPackage(activityInfo.packageName, stubRecord.mUserId);
                 intent.setExtrasClassLoader(this.getClass().getClassLoader());
                 ProxyActivityRecord.saveStub(intent, launchIntentForPackage, stubRecord.mActivityInfo, stubRecord.mActivityRecord, stubRecord.mUserId);
-                if (BuildCompat.isPie()) {
-                    LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
-                    launchActivityItemContext._set_mIntent(intent);
-                    launchActivityItemContext._set_mInfo(activityInfo);
-                } else {
-                    ActivityThreadActivityClientRecordContext clientRecordContext = BRActivityThreadActivityClientRecord.get(r);
-                    clientRecordContext._set_intent(intent);
-                    clientRecordContext._set_activityInfo(activityInfo);
-                }
+                LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
+                launchActivityItemContext._set_mIntent(intent);
+                launchActivityItemContext._set_mInfo(activityInfo);
                 return true;
             }
             
@@ -176,7 +150,7 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
                 launchActivityItemContext._set_mIntent(stubRecord.mTarget);
                 launchActivityItemContext._set_mInfo(activityInfo);
-            } else if (BuildCompat.isS()) {
+            } else {
                 Object record = BRActivityThread.get(BlackBoxCore.mainThread()).getLaunchingActivity(token);
                 ActivityThreadActivityClientRecordContext clientRecordContext = BRActivityThreadActivityClientRecord.get(record);
                 clientRecordContext._set_intent(stubRecord.mTarget);
@@ -184,14 +158,6 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 clientRecordContext._set_packageInfo(BActivityThread.currentActivityThread().getPackageInfo());
 
                 checkActivityClient();
-            } else if (BuildCompat.isPie()) {
-                LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
-                launchActivityItemContext._set_mIntent(stubRecord.mTarget);
-                launchActivityItemContext._set_mInfo(activityInfo);
-            } else {
-                ActivityThreadActivityClientRecordContext clientRecordContext = BRActivityThreadActivityClientRecord.get(r);
-                clientRecordContext._set_intent(stubRecord.mTarget);
-                clientRecordContext._set_activityInfo(activityInfo);
             }
         }
         return false;

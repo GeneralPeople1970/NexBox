@@ -1,26 +1,19 @@
 package top.niunaijun.blackbox.fake.service;
 
-import android.content.Context;
 import android.os.IBinder;
 
 import java.lang.reflect.Method;
 
 import black.android.os.BRIVibratorManagerServiceStub;
 import black.android.os.BRServiceManager;
-import black.com.android.internal.os.BRIVibratorServiceStub;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class IVibratorServiceProxy extends BinderInvocationStub {
     private static String NAME;
     static {
-        if (BuildCompat.isS()) {
-            NAME = "vibrator_manager";
-        } else {
-            NAME = Context.VIBRATOR_SERVICE;
-        }
+        NAME = "vibrator_manager";
     }
 
     public IVibratorServiceProxy() {
@@ -30,10 +23,7 @@ public class IVibratorServiceProxy extends BinderInvocationStub {
     @Override
     protected Object getWho() {
         IBinder service = BRServiceManager.get().getService(NAME);
-        if (BuildCompat.isS()) {
-            return BRIVibratorManagerServiceStub.get().asInterface(service);
-        }
-        return BRIVibratorServiceStub.get().asInterface(service);
+        return BRIVibratorManagerServiceStub.get().asInterface(service);
     }
 
     @Override

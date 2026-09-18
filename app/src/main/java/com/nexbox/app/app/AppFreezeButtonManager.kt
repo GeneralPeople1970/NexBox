@@ -1,7 +1,6 @@
 package com.nexbox.app.app
 
 import android.app.Activity
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.content.res.ColorStateList
@@ -141,11 +140,7 @@ object AppFreezeButtonManager {
             Log.w(TAG, "moveTaskToBack failed: ${e.message}")
         }
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                activity.finishAndRemoveTask()
-            } else {
-                activity.finish()
-            }
+            activity.finishAndRemoveTask()
         } catch (e: Exception) {
             Log.w(TAG, "finishAndRemoveTask failed: ${e.message}")
             try {

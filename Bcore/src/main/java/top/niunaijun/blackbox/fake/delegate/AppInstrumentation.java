@@ -12,7 +12,6 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.os.Bundle;
-import android.os.Build;
 import android.os.PersistableBundle;
 import android.text.TextUtils;
 import android.util.Log;
@@ -458,11 +457,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             Configuration oldConfig = res.getConfiguration();
             Configuration newConfig = new Configuration(oldConfig);
             Locale stableLocale = Locale.US;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                newConfig.setLocale(stableLocale);
-            } else {
-                newConfig.locale = stableLocale;
-            }
+            newConfig.setLocale(stableLocale);
             res.updateConfiguration(newConfig, res.getDisplayMetrics());
             Log.w(TAG, "Applied stable-locale resource fallback for package=" + pkg);
         } catch (Throwable t) {

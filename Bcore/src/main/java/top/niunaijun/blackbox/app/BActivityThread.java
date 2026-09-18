@@ -81,7 +81,6 @@ import top.niunaijun.blackbox.utils.SafeContextWrapper;
 import top.niunaijun.blackbox.utils.GlobalContextWrapper;
 import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
 import top.niunaijun.blackbox.utils.compat.StrictModeCompat;
 import top.niunaijun.blackbox.core.system.JarManager;
@@ -444,21 +443,15 @@ public class BActivityThread extends IBActivityThread.Stub {
             StrictMode.ThreadPolicy newPolicy = new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy()).permitNetwork().build();
             StrictMode.setThreadPolicy(newPolicy);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            if (targetSdkVersion < Build.VERSION_CODES.N) {
-                StrictModeCompat.disableDeathOnFileUriExposure();
-            }
+        if (targetSdkVersion < Build.VERSION_CODES.N) {
+            StrictModeCompat.disableDeathOnFileUriExposure();
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WebView.setDataDirectorySuffix(getUserId() + ":" + packageName + ":" + processName);
-        }
+        WebView.setDataDirectorySuffix(getUserId() + ":" + packageName + ":" + processName);
 
         VirtualRuntime.setupRuntime(processName, applicationInfo);
 
         BRVMRuntime.get(BRVMRuntime.get().getRuntime()).setTargetSdkVersion(applicationInfo.targetSdkVersion);
-        if (BuildCompat.isS()) {
-            BRCompatibility.get().setTargetSdkVersion(applicationInfo.targetSdkVersion);
-        }
+        BRCompatibility.get().setTargetSdkVersion(applicationInfo.targetSdkVersion);
 
         NativeCore.init(Build.VERSION.SDK_INT);
         assert packageContext != null;
@@ -1312,11 +1305,7 @@ public class BActivityThread extends IBActivityThread.Stub {
     public void handleNewIntent(final IBinder token, final Intent intent) {
         mH.post(() -> {
             Intent newIntent;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                newIntent = BRReferrerIntent.get()._new(intent, BlackBoxCore.getHostPkg());
-            } else {
-                newIntent = intent;
-            }
+            newIntent = BRReferrerIntent.get()._new(intent, BlackBoxCore.getHostPkg());
             Object mainThread = BlackBoxCore.mainThread();
             if (BRActivityThread.get(BlackBoxCore.mainThread())._check_performNewIntents(null, null) != null) {
                 BRActivityThread.get(mainThread).performNewIntents(

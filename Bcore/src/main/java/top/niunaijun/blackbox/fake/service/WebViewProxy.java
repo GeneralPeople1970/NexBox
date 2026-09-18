@@ -2,7 +2,6 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
 import android.content.pm.PackageInfo;
-import android.os.Build;
 import android.webkit.WebView;
 import android.webkit.WebViewDatabase;
 import android.webkit.WebSettings;
@@ -127,15 +126,11 @@ public class WebViewProxy extends ClassInvocationStub {
 
                     
                     settings.setAllowFileAccess(true);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-                        settings.setAllowFileAccessFromFileURLs(true);
-                        settings.setAllowUniversalAccessFromFileURLs(true);
-                    }
+                    settings.setAllowFileAccessFromFileURLs(true);
+                    settings.setAllowUniversalAccessFromFileURLs(true);
 
                     
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-                    }
+                    settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
 
                     
                     String userAgent = settings.getUserAgentString();
@@ -154,9 +149,7 @@ public class WebViewProxy extends ClassInvocationStub {
                     settings.setAllowContentAccess(true);
 
                     
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                         settings.setSafeBrowsingEnabled(false);
-                    }
+                    settings.setSafeBrowsingEnabled(false);
 
                     Slog.d(TAG, "WebView: Configured successfully with network access enabled");
                 }

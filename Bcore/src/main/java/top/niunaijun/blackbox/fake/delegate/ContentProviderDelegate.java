@@ -1,7 +1,6 @@
 package top.niunaijun.blackbox.fake.delegate;
 
 import android.net.Uri;
-import android.os.Build;
 import android.os.IInterface;
 import android.text.TextUtils;
 import android.util.ArrayMap;
@@ -12,11 +11,9 @@ import java.util.Set;
 
 import black.android.app.BRActivityThread;
 import black.android.app.BRActivityThreadProviderClientRecordP;
-import black.android.app.BRIActivityManagerContentProviderHolder;
 import black.android.content.BRContentProviderHolderOreo;
 import black.android.providers.BRSettingsContentProviderHolder;
 import black.android.providers.BRSettingsGlobal;
-import black.android.providers.BRSettingsNameValueCache;
 import black.android.providers.BRSettingsNameValueCacheOreo;
 import black.android.providers.BRSettingsSecure;
 import black.android.providers.BRSettingsSystem;
@@ -25,7 +22,6 @@ import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.service.context.providers.ContentProviderStub;
 import top.niunaijun.blackbox.fake.service.context.providers.SystemProviderStub;
 import top.niunaijun.blackbox.fake.service.context.providers.VirtualMediaProviderStub;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class ContentProviderDelegate {
@@ -65,20 +61,12 @@ public class ContentProviderDelegate {
 
     public static void update(Object holder, String auth) {
         IInterface iInterface;
-        if (BuildCompat.isOreo()) {
-            iInterface = BRContentProviderHolderOreo.get(holder).provider();
-        } else {
-            iInterface = BRIActivityManagerContentProviderHolder.get(holder).provider();
-        }
+        iInterface = BRContentProviderHolderOreo.get(holder).provider();
 
         if (iInterface instanceof Proxy)
             return;
         IInterface bContentProvider = wrapProvider(iInterface, auth);
-        if (BuildCompat.isOreo()) {
-            BRContentProviderHolderOreo.get(holder)._set_provider(bContentProvider);
-        } else {
-            BRIActivityManagerContentProviderHolder.get(holder)._set_provider(bContentProvider);
-        }
+        BRContentProviderHolderOreo.get(holder)._set_provider(bContentProvider);
     }
 
     public static void init() {
@@ -114,7 +102,7 @@ public class ContentProviderDelegate {
         if (cache != null) {
             clearContentProvider(cache);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && BRSettingsGlobal.getRealClass() != null) {
+        if (BRSettingsGlobal.getRealClass() != null) {
             cache = BRSettingsGlobal.get().sNameValueCache();
             if (cache != null) {
                 clearContentProvider(cache);
@@ -123,13 +111,9 @@ public class ContentProviderDelegate {
     }
 
     private static void clearContentProvider(Object cache) {
-        if (BuildCompat.isOreo()) {
-            Object holder = BRSettingsNameValueCacheOreo.get(cache).mProviderHolder();
-            if (holder != null) {
-                BRSettingsContentProviderHolder.get(holder)._set_mContentProvider(null);
-            }
-        } else {
-            BRSettingsNameValueCache.get(cache)._set_mContentProvider(null);
+        Object holder = BRSettingsNameValueCacheOreo.get(cache).mProviderHolder();
+        if (holder != null) {
+            BRSettingsContentProviderHolder.get(holder)._set_mContentProvider(null);
         }
     }
 }

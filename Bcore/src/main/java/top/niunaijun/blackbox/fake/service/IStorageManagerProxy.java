@@ -6,7 +6,6 @@ import android.os.storage.StorageVolume;
 import java.lang.reflect.Method;
 
 import black.android.os.BRServiceManager;
-import black.android.os.mount.BRIMountServiceStub;
 import black.android.os.storage.BRIStorageManagerStub;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
@@ -14,7 +13,6 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class IStorageManagerProxy extends BinderInvocationStub {
@@ -26,11 +24,7 @@ public class IStorageManagerProxy extends BinderInvocationStub {
     @Override
     protected Object getWho() {
         IInterface mount;
-        if (BuildCompat.isOreo()) {
-            mount = BRIStorageManagerStub.get().asInterface(BRServiceManager.get().getService("mount"));
-        } else {
-            mount = BRIMountServiceStub.get().asInterface(BRServiceManager.get().getService("mount"));
-        }
+        mount = BRIStorageManagerStub.get().asInterface(BRServiceManager.get().getService("mount"));
         return mount;
     }
 

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="gradle/libs.versions.toml"><img src="https://img.shields.io/badge/Android-5.0%2B-green.svg" alt="Android 5.0+"></a>
+  <a href="gradle/libs.versions.toml"><img src="https://img.shields.io/badge/Android-12%2B-green.svg" alt="Android 12+"></a>
   <a href="build.gradle"><img src="https://img.shields.io/badge/Version-1.1-orange.svg" alt="Version 1.1"></a>
   <a href="https://developer.android.com/jetpack/compose"><img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20M3-4285F4.svg" alt="Jetpack Compose M3"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache License 2.0"></a>
@@ -51,7 +51,7 @@ NexBox/
 | Android SDK | Platform 35 |
 | Android NDK | 需安装（用于编译 Bcore 原生代码） |
 | Android Studio | 支持 AGP 8.13.2 的最新稳定版 |
-| 运行环境 | Android 5.0（API 21）及以上，`arm64-v8a` / `armeabi-v7a` |
+| 运行环境 | Android 12（API 31）及以上，`arm64-v8a` / `armeabi-v7a` |
 
 ```bash
 git clone https://github.com/GeneralPeople1970/NexBox.git

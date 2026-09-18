@@ -6,14 +6,12 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
 import top.niunaijun.blackbox.BlackBoxCore;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class DaemonService extends Service {
@@ -34,9 +32,7 @@ public class DaemonService extends Service {
         Log.d(TAG, "DaemonService onCreate");
         
         
-        if (BuildCompat.isOreo()) {
-            createNotificationChannel();
-        }
+        createNotificationChannel();
     }
 
     @Override
@@ -49,11 +45,9 @@ public class DaemonService extends Service {
             startService(innerIntent);
             
             
-            if (BuildCompat.isOreo()) {
-                if (!startForegroundService()) {
-                    Log.w(TAG, "Failed to start foreground service, falling back to regular service");
-                    return START_STICKY;
-                }
+            if (!startForegroundService()) {
+                Log.w(TAG, "Failed to start foreground service, falling back to regular service");
+                return START_STICKY;
             }
             
             Log.d(TAG, "DaemonService started successfully");
@@ -75,22 +69,20 @@ public class DaemonService extends Service {
     
     private void createNotificationChannel() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    CHANNEL_NAME,
-                    NotificationManager.IMPORTANCE_LOW
-                );
-                channel.setDescription(CHANNEL_DESCRIPTION);
-                channel.setShowBadge(false);
-                channel.setSound(null, null);
-                channel.enableVibration(false);
+            NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription(CHANNEL_DESCRIPTION);
+            channel.setShowBadge(false);
+            channel.setSound(null, null);
+            channel.enableVibration(false);
                 
-                NotificationManager notificationManager = getSystemService(NotificationManager.class);
-                if (notificationManager != null) {
-                    notificationManager.createNotificationChannel(channel);
-                    Log.d(TAG, "Notification channel created successfully");
-                }
+            NotificationManager notificationManager = getSystemService(NotificationManager.class);
+            if (notificationManager != null) {
+                notificationManager.createNotificationChannel(channel);
+                Log.d(TAG, "Notification channel created successfully");
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to create notification channel: " + e.getMessage(), e);

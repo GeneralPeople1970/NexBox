@@ -5,7 +5,6 @@ import black.android.hardware.location.BRIContextHubServiceStub;
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class IContextHubServiceProxy extends BinderInvocationStub {
@@ -15,7 +14,7 @@ public class IContextHubServiceProxy extends BinderInvocationStub {
     }
 
     private static String getServiceName() {
-        return BuildCompat.isOreo() ? "contexthub" : "contexthub_service";
+        return "contexthub";
     }
 
     @Override

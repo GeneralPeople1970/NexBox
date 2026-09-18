@@ -59,7 +59,6 @@ import top.niunaijun.blackbox.utils.BzFileUtils;
 import top.niunaijun.blackbox.utils.ShellUtils;
 import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.SimpleCrashFix;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.BundleCompat;
 
 import top.niunaijun.blackbox.utils.provider.ProviderCall;
@@ -514,15 +513,9 @@ public class BlackBoxCore extends ClientConfiguration {
                         }
                     }
                     
-                    if (BuildCompat.isOreo()) {
-                        getContext().startForegroundService(intent);
-                        Slog.d(TAG, "Started DaemonService as foreground service");
-                        serviceStarted = true;
-                    } else {
-                        getContext().startService(intent);
-                        Slog.d(TAG, "Started DaemonService as regular service");
-                        serviceStarted = true;
-                    }
+                    getContext().startForegroundService(intent);
+                    Slog.d(TAG, "Started DaemonService as foreground service");
+                    serviceStarted = true;
                     
                 } catch (SecurityException e) {
                     if (e.getMessage() != null && e.getMessage().contains("MissingForegroundServiceTypeException")) {
@@ -608,11 +601,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 public void run() {
                     try {
                         Slog.d(TAG, "Executing delayed retry for DaemonService");
-                        if (BuildCompat.isOreo()) {
-                            getContext().startForegroundService(intent);
-                        } else {
-                            getContext().startService(intent);
-                        }
+                        getContext().startForegroundService(intent);
                         Slog.d(TAG, "Delayed retry successful");
                     } catch (Exception e) {
                         Slog.e(TAG, "Delayed retry failed: " + e.getMessage());
@@ -913,15 +902,9 @@ public class BlackBoxCore extends ClientConfiguration {
                                 }
                             }
                             
-                            if (BuildCompat.isOreo()) {
-                                getContext().startForegroundService(intent);
-                                Slog.d(TAG, "Started DaemonService as foreground service in server process");
-                                serviceStarted = true;
-                            } else {
-                                getContext().startService(intent);
-                                Slog.d(TAG, "Started DaemonService as regular service in server process");
-                                serviceStarted = true;
-                            }
+                            getContext().startForegroundService(intent);
+                            Slog.d(TAG, "Started DaemonService as foreground service in server process");
+                            serviceStarted = true;
                             
                         } catch (SecurityException e) {
                             if (e.getMessage() != null && e.getMessage().contains("MissingForegroundServiceTypeException")) {
@@ -1104,20 +1087,18 @@ public class BlackBoxCore extends ClientConfiguration {
         onBeforeMainLaunchApk(packageName, userId);
         
         
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!hasAllFilesAccess()) {
-                Slog.w(TAG, "All files access not granted for launching: " + packageName);
-                
-                for (AppLifecycleCallback callback : mAppLifecycleCallbacks) {
-                    if (callback.onStoragePermissionNeeded(packageName, userId)) {
-                        
-                        Slog.d(TAG, "Launch cancelled - host app handling permission request");
-                        return false;
-                    }
+        if (!hasAllFilesAccess()) {
+            Slog.w(TAG, "All files access not granted for launching: " + packageName);
+
+            for (AppLifecycleCallback callback : mAppLifecycleCallbacks) {
+                if (callback.onStoragePermissionNeeded(packageName, userId)) {
+
+                    Slog.d(TAG, "Launch cancelled - host app handling permission request");
+                    return false;
                 }
-                
-                Slog.w(TAG, "Launching without all files access - some file operations may fail");
             }
+
+            Slog.w(TAG, "Launching without all files access - some file operations may fail");
         }
 
         Intent launchIntentForPackage = getBPackageManager().getLaunchIntentForPackage(packageName, userId);
@@ -1293,46 +1274,32 @@ public class BlackBoxCore extends ClientConfiguration {
 
     private void startLogcat() {
         new Thread(() -> {
-            File logFile = null;
             Context context = getContext();
             String fileName = context.getPackageName() + "_logcat.txt";
-            boolean useMediaStore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
             
             
             logDeviceInfo();
             
             try {
-                if (useMediaStore) {
                     
-                    android.content.ContentValues values = new android.content.ContentValues();
-                    values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName);
-                    values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain");
-                    values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/logs");
-                    android.net.Uri uri = context.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                    if (uri != null) {
-                        try (java.io.OutputStream out = context.getContentResolver().openOutputStream(uri)) {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain");
+                values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/logs");
+                android.net.Uri uri = context.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    try (java.io.OutputStream out = context.getContentResolver().openOutputStream(uri)) {
                             
-                            ShellUtils.execCommand("logcat -c", false);
-                            java.lang.Process process = Runtime.getRuntime().exec("logcat");
-                            try (java.io.InputStream in = process.getInputStream()) {
-                                byte[] buffer = new byte[4096];
-                                int len;
-                                while ((len = in.read(buffer)) != -1) {
-                                    out.write(buffer, 0, len);
-                                }
+                        ShellUtils.execCommand("logcat -c", false);
+                        java.lang.Process process = Runtime.getRuntime().exec("logcat");
+                        try (java.io.InputStream in = process.getInputStream()) {
+                            byte[] buffer = new byte[4096];
+                            int len;
+                            while ((len = in.read(buffer)) != -1) {
+                                out.write(buffer, 0, len);
                             }
                         }
                     }
-                } else {
-                    
-                    File docuentsdir = new File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "logs");
-                    if (!docuentsdir.exists()) {
-                        docuentsdir.mkdirs();
-                    }
-                    logFile = new File(docuentsdir, fileName);
-                    BzFileUtils.deleteDir(logFile);
-                    ShellUtils.execCommand("logcat -c", false);
-                    ShellUtils.execCommand("logcat -f " + logFile.getAbsolutePath(), false);
                 }
             } catch (Exception e) {
                 Slog.e(TAG, "Failed to save logcat: " + e.getMessage());
@@ -1354,9 +1321,7 @@ public class BlackBoxCore extends ClientConfiguration {
             Slog.i(TAG, "║ Build Display: " + Build.DISPLAY);
             
             
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Slog.i(TAG, "║ Security Patch: " + Build.VERSION.SECURITY_PATCH);
-            }
+            Slog.i(TAG, "║ Security Patch: " + Build.VERSION.SECURITY_PATCH);
             
             
             Slog.i(TAG, "╠══════════════════════════════════════════════════════════════╣");
@@ -1408,11 +1373,7 @@ public class BlackBoxCore extends ClientConfiguration {
                     android.content.pm.PackageInfo pInfo = context.getPackageManager()
                             .getPackageInfo(context.getPackageName(), 0);
                     Slog.i(TAG, "║ App Version: " + pInfo.versionName);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        Slog.i(TAG, "║ Version Code: " + pInfo.getLongVersionCode());
-                    } else {
-                        Slog.i(TAG, "║ Version Code: " + pInfo.versionCode);
-                    }
+                    Slog.i(TAG, "║ Version Code: " + pInfo.getLongVersionCode());
                 }
             } catch (Exception e) {
                 Slog.w(TAG, "║ App info unavailable: " + e.getMessage());
@@ -1435,21 +1396,19 @@ public class BlackBoxCore extends ClientConfiguration {
         String processName = null;
         
         
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-                List<ActivityManager.RunningAppProcessInfo> processes = am.getRunningAppProcesses();
-                if (processes != null) {
-                    for (ActivityManager.RunningAppProcessInfo info : processes) {
-                        if (info.pid == pid) {
-                            processName = info.processName;
-                            break;
-                        }
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            List<ActivityManager.RunningAppProcessInfo> processes = am.getRunningAppProcesses();
+            if (processes != null) {
+                for (ActivityManager.RunningAppProcessInfo info : processes) {
+                    if (info.pid == pid) {
+                        processName = info.processName;
+                        break;
                     }
                 }
-            } catch (Exception e) {
-                Slog.w(TAG, "Failed to get process name using modern API", e);
             }
+        } catch (Exception e) {
+            Slog.w(TAG, "Failed to get process name using modern API", e);
         }
         
         
@@ -1477,26 +1436,20 @@ public class BlackBoxCore extends ClientConfiguration {
     }
 
     public static boolean is64Bit() {
-        if (BuildCompat.isM()) {
-            return Process.is64Bit();
-        } else {
-            return Build.CPU_ABI.equals("arm64-v8a");
-        }
+        return Process.is64Bit();
     }
 
     private void initNotificationManager() {
         NotificationManager nm = (NotificationManager) BlackBoxCore.getContext().getSystemService(Context.NOTIFICATION_SERVICE);
         String CHANNEL_ONE_ID = BlackBoxCore.getContext().getPackageName() + ".blackbox_core";
         String CHANNEL_ONE_NAME = "blackbox_core";
-        if (BuildCompat.isOreo()) {
-            NotificationChannel notificationChannel = new NotificationChannel(CHANNEL_ONE_ID,
-                    CHANNEL_ONE_NAME, NotificationManager.IMPORTANCE_HIGH);
-            notificationChannel.enableLights(true);
-            notificationChannel.setLightColor(Color.RED);
-            notificationChannel.setShowBadge(true);
-            notificationChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-            nm.createNotificationChannel(notificationChannel);
-        }
+        NotificationChannel notificationChannel = new NotificationChannel(CHANNEL_ONE_ID,
+                CHANNEL_ONE_NAME, NotificationManager.IMPORTANCE_HIGH);
+        notificationChannel.enableLights(true);
+        notificationChannel.setLightColor(Color.RED);
+        notificationChannel.setShowBadge(true);
+        notificationChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(notificationChannel);
     }
 
     public void closeCodeInit(){
@@ -1737,11 +1690,7 @@ public class BlackBoxCore extends ClientConfiguration {
                         Intent vpnIntent = new Intent(getContext(), top.niunaijun.blackbox.proxy.ProxyVpnService.class);
                         vpnIntent.setAction("android.net.VpnService");
                         
-                        if (BuildCompat.isOreo()) {
-                            getContext().startForegroundService(vpnIntent);
-                        } else {
-                            getContext().startService(vpnIntent);
-                        }
+                        getContext().startForegroundService(vpnIntent);
                         
                         Slog.d(TAG, "VPN service started successfully for internet access");
                     } catch (Exception e) {
@@ -1973,11 +1922,7 @@ public class BlackBoxCore extends ClientConfiguration {
                             intent.setClass(getContext(), DaemonService.class);
                             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                             
-                            if (BuildCompat.isOreo()) {
-                                getContext().startForegroundService(intent);
-                            } else {
-                                getContext().startService(intent);
-                            }
+                            getContext().startForegroundService(intent);
                         }
                         
                     } catch (Exception e) {
@@ -2056,11 +2001,7 @@ public class BlackBoxCore extends ClientConfiguration {
                             intent.setClass(getContext(), DaemonService.class);
                             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                             
-                            if (BuildCompat.isOreo()) {
-                                getContext().startForegroundService(intent);
-                            } else {
-                                getContext().startService(intent);
-                            }
+                            getContext().startForegroundService(intent);
                             Slog.d(TAG, "Delayed server service start successful");
                         } catch (Exception e) {
                             Slog.e(TAG, "Delayed server service start failed: " + e.getMessage());
@@ -2087,11 +2028,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 public void run() {
                     try {
                         Slog.d(TAG, "Executing delayed server retry for DaemonService");
-                        if (BuildCompat.isOreo()) {
-                            getContext().startForegroundService(intent);
-                        } else {
-                            getContext().startService(intent);
-                        }
+                        getContext().startForegroundService(intent);
                         Slog.d(TAG, "Delayed server retry successful");
                     } catch (Exception e) {
                         Slog.e(TAG, "Delayed server retry failed: " + e.getMessage());
@@ -2167,12 +2104,8 @@ public class BlackBoxCore extends ClientConfiguration {
                         if (nm != null) {
                             String channelId = getContext().getPackageName() + ".blackbox_core";
                             Notification.Builder builder;
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                builder = new Notification.Builder(getContext(), channelId);
-                            } else {
-                                builder = new Notification.Builder(getContext());
-                            }
-                            
+                            builder = new Notification.Builder(getContext(), channelId);
+
                             builder.setSmallIcon(android.R.drawable.stat_notify_error)
                                    .setContentTitle("BlackBox Log Upload Failed")
                                    .setContentText(error)
@@ -2198,11 +2131,7 @@ public class BlackBoxCore extends ClientConfiguration {
                         if (nm != null) {
                             String channelId = getContext().getPackageName() + ".blackbox_core";
                             Notification.Builder builder;
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                builder = new Notification.Builder(getContext(), channelId);
-                            } else {
-                                builder = new Notification.Builder(getContext());
-                            }
+                            builder = new Notification.Builder(getContext(), channelId);
 
                             builder.setSmallIcon(android.R.drawable.stat_sys_upload_done)
                                    .setContentTitle("BlackBox Log Upload")
@@ -2246,9 +2175,7 @@ public class BlackBoxCore extends ClientConfiguration {
             sb.append("Build Display: ").append(Build.DISPLAY).append("\n");
             
             
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                sb.append("Security Patch: ").append(Build.VERSION.SECURITY_PATCH).append("\n");
-            }
+            sb.append("Security Patch: ").append(Build.VERSION.SECURITY_PATCH).append("\n");
             
             
             sb.append("Manufacturer: ").append(Build.MANUFACTURER).append("\n");
@@ -2293,11 +2220,7 @@ public class BlackBoxCore extends ClientConfiguration {
                     android.content.pm.PackageInfo pInfo = context.getPackageManager()
                             .getPackageInfo(context.getPackageName(), 0);
                     sb.append("App Version: ").append(pInfo.versionName).append("\n");
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        sb.append("Version Code: ").append(pInfo.getLongVersionCode()).append("\n");
-                    } else {
-                        sb.append("Version Code: ").append(pInfo.versionCode).append("\n");
-                    }
+                    sb.append("Version Code: ").append(pInfo.getLongVersionCode()).append("\n");
                 }
             } catch (Exception e) {
                 sb.append("App info unavailable: ").append(e.getMessage()).append("\n");

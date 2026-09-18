@@ -10,7 +10,6 @@ import androidx.core.app.NotificationCompat;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.dispatcher.AppServiceDispatcher;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class ProxyService extends Service {
@@ -61,9 +60,7 @@ public class ProxyService extends Service {
     private void showNotification() {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(getApplicationContext(), getPackageName() + ".blackbox_proxy")
                 .setPriority(NotificationCompat.PRIORITY_MAX);
-        if (BuildCompat.isOreo()) {
-            startForeground(BlackBoxCore.getHostPkg().hashCode(), builder.build());
-        }
+        startForeground(BlackBoxCore.getHostPkg().hashCode(), builder.build());
     }
 
     public static class P0 extends ProxyService {

@@ -20,30 +20,17 @@ public class StartActivityCompat {
     private static int optionsIndex;
 
     static {
-        if (BuildCompat.isR()) {
-            appThreadIndex = index++;
-            callingPageIndex = index++;
-            callingFeatureIdIndex = index++;
-            intentIndex = index++;
-            resolvedTypeIndex = index++;
-            resultToIndex = index++;
-            resultWhoIndex = index++;
-            requestCodeIndex = index++;
-            flagsIndex = index++;
-            profilerInfoIndex = index++;
-            optionsIndex = index++;
-        } else {
-            appThreadIndex = index++;
-            callingPageIndex = index++;
-            intentIndex = index++;
-            resolvedTypeIndex = index++;
-            resultToIndex = index++;
-            resultWhoIndex = index++;
-            requestCodeIndex = index++;
-            flagsIndex = index++;
-            profilerInfoIndex = index++;
-            optionsIndex = index++;
-        }
+        appThreadIndex = index++;
+        callingPageIndex = index++;
+        callingFeatureIdIndex = index++;
+        intentIndex = index++;
+        resolvedTypeIndex = index++;
+        resultToIndex = index++;
+        resultWhoIndex = index++;
+        requestCodeIndex = index++;
+        flagsIndex = index++;
+        profilerInfoIndex = index++;
+        optionsIndex = index++;
     }
 
     public static Object getIApplicationThread(Object[] args) {

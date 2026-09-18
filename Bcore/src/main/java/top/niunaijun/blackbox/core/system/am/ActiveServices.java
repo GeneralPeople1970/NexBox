@@ -1,6 +1,5 @@
 package top.niunaijun.blackbox.core.system.am;
 
-import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -29,7 +28,6 @@ import top.niunaijun.blackbox.proxy.ProxyManifest;
 import top.niunaijun.blackbox.proxy.record.ProxyServiceRecord;
 
 
-@SuppressLint("NewApi")
 public class ActiveServices {
     public static final String TAG = "ActiveServices";
 

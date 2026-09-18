@@ -3,7 +3,6 @@ package com.nexbox.app.app.rocker
 import android.app.Activity
 import android.app.Application
 import android.content.Context
-import android.os.Build
 import android.util.Log
 import android.view.Gravity
 import android.widget.FrameLayout
@@ -181,11 +180,7 @@ object RockerManager {
     fun checkPermissions(context: Context): Boolean {
         return try {
             
-            val hasOverlayPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                android.provider.Settings.canDrawOverlays(context)
-            } else {
-                true
-            }
+            val hasOverlayPermission = android.provider.Settings.canDrawOverlays(context)
             if (!hasOverlayPermission) {
                 Log.w(
                         TAG,

@@ -3,8 +3,6 @@ package top.niunaijun.blackbox.utils.compat;
 import android.content.ContentProviderClient;
 import android.content.Context;
 import android.net.Uri;
-import android.os.Build;
-import android.os.Build.VERSION;
 import android.os.Bundle;
 import android.os.RemoteException;
 import android.os.SystemClock;
@@ -12,10 +10,6 @@ import android.os.SystemClock;
 public class BzContentProviderCompat {
 
     public static Bundle call(Context context, Uri uri, String method, String arg, Bundle extras, int retryCount) throws IllegalAccessException {
-        if (VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            return context.getContentResolver().call(uri, method, arg, extras);
-        }
-
         ProviderClientLease lease = ProviderClientLease.acquireUri(context, uri, retryCount);
         if (lease == null) {
             throw new IllegalAccessException("Failed to acquire provider client for " + uri);
@@ -78,16 +72,10 @@ public class BzContentProviderCompat {
 
         private static ContentProviderClient tryAcquireClient(Context context, Uri uri, String name) {
             try {
-                if (VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-                    if (uri != null) {
-                        return context.getContentResolver().acquireUnstableContentProviderClient(uri);
-                    }
-                    return context.getContentResolver().acquireUnstableContentProviderClient(name);
-                }
                 if (uri != null) {
-                    return context.getContentResolver().acquireContentProviderClient(uri);
+                    return context.getContentResolver().acquireUnstableContentProviderClient(uri);
                 }
-                return context.getContentResolver().acquireContentProviderClient(name);
+                return context.getContentResolver().acquireUnstableContentProviderClient(name);
             } catch (SecurityException ignored) {
                 return null;
             }
@@ -104,11 +92,7 @@ public class BzContentProviderCompat {
                 return;
             }
             try {
-                if (VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    client.close();
-                } else {
-                    client.release();
-                }
+                client.close();
             } catch (Throwable ignored) {
             }
         }

@@ -94,7 +94,6 @@ import top.niunaijun.blackbox.fake.service.context.ContentServiceStub;
 import top.niunaijun.blackbox.fake.service.context.RestrictionsManagerStub;
 import top.niunaijun.blackbox.fake.service.libcore.OsStub;
 import top.niunaijun.blackbox.utils.Slog;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.fake.service.ISettingsProviderProxy;
 import top.niunaijun.blackbox.fake.service.FeatureFlagUtilsProxy;
 import top.niunaijun.blackbox.fake.service.WorkManagerProxy;
@@ -195,51 +194,31 @@ public class HookManager {
             addInjector(new ApkAssetsProxy());
             addInjector(new ResourcesManagerProxy());
             
-            if (BuildCompat.isS()) {
-                addInjector(new IActivityClientProxy(null));
-                addInjector(new IVpnManagerProxy());
-            }
+            addInjector(new IActivityClientProxy(null));
+            addInjector(new IVpnManagerProxy());
             
-            if (BuildCompat.isS()) {
-                addInjector(new ISensitiveContentProtectionManagerProxy());
-            }
+            addInjector(new ISensitiveContentProtectionManagerProxy());
             
-            if (BuildCompat.isR()) {
-                addInjector(new IPermissionManagerProxy());
-            }
+            addInjector(new IPermissionManagerProxy());
             
-            if (BuildCompat.isQ()) {
-                addInjector(new IActivityTaskManagerProxy());
-                addInjector(new IRoleManagerProxy());
-            }
+            addInjector(new IActivityTaskManagerProxy());
+            addInjector(new IRoleManagerProxy());
             
-            if (BuildCompat.isPie()) {
-                addInjector(new ISystemUpdateProxy());
-            }
+            addInjector(new ISystemUpdateProxy());
             
-            if (BuildCompat.isOreo()) {
-                addInjector(new IAutofillManagerProxy());
-                addInjector(new IDeviceIdentifiersPolicyProxy());
-                addInjector(new IStorageStatsManagerProxy());
-            }
+            addInjector(new IAutofillManagerProxy());
+            addInjector(new IDeviceIdentifiersPolicyProxy());
+            addInjector(new IStorageStatsManagerProxy());
             
-            if (BuildCompat.isN_MR1()) {
             addInjector(new IUiModeManagerProxy());
-                addInjector(new IShortcutManagerProxy());
-            }
+            addInjector(new IShortcutManagerProxy());
             
-            if (BuildCompat.isN()) {
-                addInjector(new INetworkManagementServiceProxy());
-            }
+            addInjector(new INetworkManagementServiceProxy());
             
-            if (BuildCompat.isM()) {
-                addInjector(new IFingerprintManagerProxy());
-                addInjector(new IGraphicsStatsProxy());
-            }
+            addInjector(new IFingerprintManagerProxy());
+            addInjector(new IGraphicsStatsProxy());
             
-            if (BuildCompat.isL()) {
-                addInjector(new IJobServiceProxy());
-            }
+            addInjector(new IJobServiceProxy());
         }
         injectAll();
     }

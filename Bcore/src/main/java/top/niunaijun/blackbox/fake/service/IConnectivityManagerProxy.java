@@ -49,31 +49,10 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     
     private static Object createNetworkInfo(int type, int subType, String typeName, String subTypeName) {
         try {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                
-                NetworkInfo networkInfo = new NetworkInfo(type, subType, typeName, subTypeName);
-                networkInfo.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
-                return networkInfo;
-            } else {
-                
-                try {
-                    Class<?> networkInfoClass = Class.forName("android.net.NetworkInfo");
-                    Constructor<?> constructor = networkInfoClass.getDeclaredConstructor(int.class, int.class, String.class, String.class);
-                    constructor.setAccessible(true);
-                    
-                    Object networkInfo = constructor.newInstance(type, subType, typeName, subTypeName);
-                    
-                    
-                    Method setDetailedStateMethod = networkInfoClass.getDeclaredMethod("setDetailedState", 
-                        NetworkInfo.DetailedState.class, String.class, String.class);
-                    setDetailedStateMethod.invoke(networkInfo, NetworkInfo.DetailedState.CONNECTED, null, null);
-                    
-                    return networkInfo;
-                } catch (Exception e) {
-                    Slog.w(TAG, "Failed to create NetworkInfo via reflection: " + e.getMessage());
-                    return null;
-                }
-            }
+
+            NetworkInfo networkInfo = new NetworkInfo(type, subType, typeName, subTypeName);
+            networkInfo.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
+            return networkInfo;
         } catch (Exception e) {
             Slog.e(TAG, "Failed to create NetworkInfo: " + e.getMessage());
             return null;
@@ -83,41 +62,12 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     
     private static Object createNetworkInfoArray() {
         try {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                
-                NetworkInfo wifi = new NetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
-                wifi.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
-                NetworkInfo mobile = new NetworkInfo(ConnectivityManager.TYPE_MOBILE, 0, "MOBILE", "");
-                mobile.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
-                return new NetworkInfo[] { wifi, mobile };
-            } else {
-                
-                try {
-                    Class<?> networkInfoClass = Class.forName("android.net.NetworkInfo");
-                    Constructor<?> constructor = networkInfoClass.getDeclaredConstructor(int.class, int.class, String.class, String.class);
-                    constructor.setAccessible(true);
-                    
-                    
-                    Object wifi = constructor.newInstance(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
-                    Method setDetailedStateMethod = networkInfoClass.getDeclaredMethod("setDetailedState", 
-                        NetworkInfo.DetailedState.class, String.class, String.class);
-                    setDetailedStateMethod.invoke(wifi, NetworkInfo.DetailedState.CONNECTED, null, null);
-                    
-                    
-                    Object mobile = constructor.newInstance(ConnectivityManager.TYPE_MOBILE, 0, "MOBILE", "");
-                    setDetailedStateMethod.invoke(mobile, NetworkInfo.DetailedState.CONNECTED, null, null);
-                    
-                    
-                    Object[] networkInfoArray = (Object[]) java.lang.reflect.Array.newInstance(networkInfoClass, 2);
-                    java.lang.reflect.Array.set(networkInfoArray, 0, wifi);
-                    java.lang.reflect.Array.set(networkInfoArray, 1, mobile);
-                    
-                    return networkInfoArray;
-                } catch (Exception e) {
-                    Slog.w(TAG, "Failed to create NetworkInfo array via reflection: " + e.getMessage());
-                    return new Object[0];
-                }
-            }
+
+            NetworkInfo wifi = new NetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
+            wifi.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
+            NetworkInfo mobile = new NetworkInfo(ConnectivityManager.TYPE_MOBILE, 0, "MOBILE", "");
+            mobile.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
+            return new NetworkInfo[] { wifi, mobile };
         } catch (Exception e) {
             Slog.e(TAG, "Failed to create fallback NetworkInfo array: " + e.getMessage());
             return new Object[0];
@@ -331,37 +281,35 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     public static class GetNetworkCapabilities extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (android.os.Build.VERSION.SDK_INT >= 21) {
-                try {
-                    MethodParameterUtils.replaceFirstAppPkg(args);
-                    
-                    Object result = method.invoke(who, args);
-                    if (result != null) {
-                        
-                        try {
-                            Method addCapabilityMethod = result.getClass().getMethod("addCapability", int.class);
-                            addCapabilityMethod.setAccessible(true);
-                            addCapabilityMethod.invoke(result, 12); 
-                            addCapabilityMethod.invoke(result, 16); 
-                        } catch (Exception e) {
-                             
-                            e.printStackTrace();
-                        }
-                        return result;
-                    }
+            try {
+                MethodParameterUtils.replaceFirstAppPkg(args);
 
-                    
-                    Object nc;
-                    
-                    nc = IConnectivityManagerProxy.createNetworkCapabilities();
-                    
-                    if (nc != null) {
-                        Slog.d(TAG, "Created enhanced NetworkCapabilities for sandboxed app (fallback)");
-                        return nc;
+                Object result = method.invoke(who, args);
+                if (result != null) {
+
+                    try {
+                        Method addCapabilityMethod = result.getClass().getMethod("addCapability", int.class);
+                        addCapabilityMethod.setAccessible(true);
+                        addCapabilityMethod.invoke(result, 12);
+                        addCapabilityMethod.invoke(result, 16);
+                    } catch (Exception e) {
+
+                        e.printStackTrace();
                     }
-                } catch (Exception e) {
-                    Slog.w(TAG, "Error creating NetworkCapabilities: " + e.getMessage());
+                    return result;
                 }
+
+
+                Object nc;
+
+                nc = IConnectivityManagerProxy.createNetworkCapabilities();
+
+                if (nc != null) {
+                    Slog.d(TAG, "Created enhanced NetworkCapabilities for sandboxed app (fallback)");
+                    return nc;
+                }
+            } catch (Exception e) {
+                Slog.w(TAG, "Error creating NetworkCapabilities: " + e.getMessage());
             }
             return method.invoke(who, args);
         }
@@ -372,38 +320,36 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     public static class GetActiveNetwork extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (android.os.Build.VERSION.SDK_INT >= 21) {
-                try {
-                    
-                    Object result = method.invoke(who, args);
-                    if (result != null) {
-                        return result;
-                    }
+            try {
 
-                    
-                    
-                    android.net.Network network;
-                    try {
-                        
-                        Constructor<android.net.Network> constructor = android.net.Network.class.getConstructor(int.class);
-                        network = constructor.newInstance(1);
-                    } catch (Exception e) {
-                        
-                        try {
-                            Constructor<android.net.Network> defaultConstructor = android.net.Network.class.getDeclaredConstructor();
-                            defaultConstructor.setAccessible(true);
-                            network = defaultConstructor.newInstance();
-                        } catch (Exception e2) {
-                            
-                            Slog.w(TAG, "Could not create Network object, falling back to original method");
-                            return method.invoke(who, args);
-                        }
-                    }
-                    Slog.d(TAG, "Created mock Network object for sandboxed app (fallback)");
-                    return network;
-                } catch (Exception e) {
-                    Slog.w(TAG, "Error creating Network object: " + e.getMessage());
+                Object result = method.invoke(who, args);
+                if (result != null) {
+                    return result;
                 }
+
+
+
+                android.net.Network network;
+                try {
+
+                    Constructor<android.net.Network> constructor = android.net.Network.class.getConstructor(int.class);
+                    network = constructor.newInstance(1);
+                } catch (Exception e) {
+
+                    try {
+                        Constructor<android.net.Network> defaultConstructor = android.net.Network.class.getDeclaredConstructor();
+                        defaultConstructor.setAccessible(true);
+                        network = defaultConstructor.newInstance();
+                    } catch (Exception e2) {
+
+                        Slog.w(TAG, "Could not create Network object, falling back to original method");
+                        return method.invoke(who, args);
+                    }
+                }
+                Slog.d(TAG, "Created mock Network object for sandboxed app (fallback)");
+                return network;
+            } catch (Exception e) {
+                Slog.w(TAG, "Error creating Network object: " + e.getMessage());
             }
             return method.invoke(who, args);
         }
@@ -441,24 +387,22 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     public static class GetLinkProperties extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (android.os.Build.VERSION.SDK_INT >= 21) {
-                try {
-                    
-                    Object result = method.invoke(who, args);
-                    if (result != null) {
-                        return result;
-                    }
+            try {
 
-                    
-                    Object linkProperties = IConnectivityManagerProxy.createLinkProperties();
-                    
-                    if (linkProperties != null) {
-                        Slog.d(TAG, "Created LinkProperties with DNS configuration for sandboxed app (fallback)");
-                        return linkProperties;
-                    }
-                } catch (Exception e) {
-                    Slog.w(TAG, "Error creating LinkProperties: " + e.getMessage());
+                Object result = method.invoke(who, args);
+                if (result != null) {
+                    return result;
                 }
+
+
+                Object linkProperties = IConnectivityManagerProxy.createLinkProperties();
+
+                if (linkProperties != null) {
+                    Slog.d(TAG, "Created LinkProperties with DNS configuration for sandboxed app (fallback)");
+                    return linkProperties;
+                }
+            } catch (Exception e) {
+                Slog.w(TAG, "Error creating LinkProperties: " + e.getMessage());
             }
             return method.invoke(who, args);
         }
@@ -544,13 +488,11 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             try {
                 
                 
-                if (android.os.Build.VERSION.SDK_INT >= 21) {
-                    
-                    Class<?> networkRequestClass = Class.forName("android.net.NetworkRequest");
-                    if (networkRequestClass != null) {
-                        Slog.d(TAG, "Created fallback NetworkRequest for internet access");
-                        return null; 
-                    }
+
+                Class<?> networkRequestClass = Class.forName("android.net.NetworkRequest");
+                if (networkRequestClass != null) {
+                    Slog.d(TAG, "Created fallback NetworkRequest for internet access");
+                    return null;
                 }
             } catch (Exception e) {
                 Slog.w(TAG, "Could not create NetworkRequest fallback: " + e.getMessage());
@@ -716,31 +658,29 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 }
                 
                 
-                if (android.os.Build.VERSION.SDK_INT >= 21) {
+                try {
+
+                    android.net.Network network;
                     try {
-                        
-                        android.net.Network network;
-                        try {
-                            
-                            Constructor<android.net.Network> constructor = android.net.Network.class.getConstructor(int.class);
-                            network = constructor.newInstance(1);
-                        } catch (Exception e) {
-                            
-                            try {
-                                Constructor<android.net.Network> defaultConstructor = android.net.Network.class.getDeclaredConstructor();
-                                defaultConstructor.setAccessible(true);
-                                network = defaultConstructor.newInstance();
-                            } catch (Exception e2) {
-                                
-                                Slog.w(TAG, "Could not create Network object, returning null");
-                                return null;
-                            }
-                        }
-                        Slog.d(TAG, "Created fallback Network for type");
-                        return network;
+
+                        Constructor<android.net.Network> constructor = android.net.Network.class.getConstructor(int.class);
+                        network = constructor.newInstance(1);
                     } catch (Exception e) {
-                        Slog.w(TAG, "Failed to create fallback Network: " + e.getMessage());
+
+                        try {
+                            Constructor<android.net.Network> defaultConstructor = android.net.Network.class.getDeclaredConstructor();
+                            defaultConstructor.setAccessible(true);
+                            network = defaultConstructor.newInstance();
+                        } catch (Exception e2) {
+
+                            Slog.w(TAG, "Could not create Network object, returning null");
+                            return null;
+                        }
                     }
+                    Slog.d(TAG, "Created fallback Network for type");
+                    return network;
+                } catch (Exception e) {
+                    Slog.w(TAG, "Failed to create fallback Network: " + e.getMessage());
                 }
                 
                 return null;

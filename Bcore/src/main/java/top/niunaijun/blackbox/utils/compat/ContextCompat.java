@@ -122,21 +122,19 @@ public class ContextCompat {
                 Slog.w(TAG, "Failed to fix content resolver: " + e.getMessage());
             }
 
-            if (BuildCompat.isS()) {
+            try {
+                int uid = -1;
                 try {
-                    int uid = -1;
-                    try {
-                        uid = BActivityThread.getUid();
-                    } catch (Throwable ignored) {
-                    }
-                    if (uid <= 0) {
-                        uid = BlackBoxCore.getHostUid();
-                    }
-
-                    fixAttributionSourceState(BRContextImpl.get(context).getAttributionSource(), pkg, uid);
-                } catch (Exception e) {
-                    Slog.w(TAG, "Failed to fix attribution source state: " + e.getMessage());
+                    uid = BActivityThread.getUid();
+                } catch (Throwable ignored) {
                 }
+                if (uid <= 0) {
+                    uid = BlackBoxCore.getHostUid();
+                }
+
+                fixAttributionSourceState(BRContextImpl.get(context).getAttributionSource(), pkg, uid);
+            } catch (Exception e) {
+                Slog.w(TAG, "Failed to fix attribution source state: " + e.getMessage());
             }
         } catch (Exception e) {
             Slog.e(TAG, "Error in ContextCompat.fix: " + e.getMessage());

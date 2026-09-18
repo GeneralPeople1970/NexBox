@@ -11,7 +11,6 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.service.base.PkgMethodProxy;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
 import top.niunaijun.blackbox.utils.Reflector;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 public class IPermissionManagerProxy extends BinderInvocationStub {
@@ -47,12 +46,10 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
         addMethodHook(new ValueMethodProxy("removeOnPermissionsChangeListener", 0));
         addMethodHook(new ValueMethodProxy("checkDeviceIdentifierAccess", false));
         addMethodHook(new PkgMethodProxy("shouldShowRequestPermissionRationale"));
-        if (BuildCompat.isOreo()) {
-            addMethodHook(new ValueMethodProxy("notifyDexLoad", 0));
-            addMethodHook(new ValueMethodProxy("notifyPackageUse", 0));
-            addMethodHook(new ValueMethodProxy("setInstantAppCookie", false));
-            addMethodHook(new ValueMethodProxy("isInstantApp", false));
-        }
+        addMethodHook(new ValueMethodProxy("notifyDexLoad", 0));
+        addMethodHook(new ValueMethodProxy("notifyPackageUse", 0));
+        addMethodHook(new ValueMethodProxy("setInstantAppCookie", false));
+        addMethodHook(new ValueMethodProxy("isInstantApp", false));
     }
 
     @Override

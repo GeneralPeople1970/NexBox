@@ -20,9 +20,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Objects;
 
-import black.android.app.BRActivityManagerNative;
 import black.android.app.BRActivityManagerOreo;
-import black.android.app.BRIActivityManagerContentProviderHolder;
 import black.android.app.BRLoadedApkReceiverDispatcher;
 import black.android.app.BRLoadedApkReceiverDispatcherInnerReceiver;
 import black.android.app.BRLoadedApkServiceDispatcher;
@@ -79,22 +77,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     @Override
     protected Object getWho() {
         Object iActivityManager = null;
-        if (BuildCompat.isOreo()) {
-            iActivityManager = BRActivityManagerOreo.get().IActivityManagerSingleton();
-        } else if (BuildCompat.isL()) {
-            iActivityManager = BRActivityManagerNative.get().gDefault();
-        }
+        iActivityManager = BRActivityManagerOreo.get().IActivityManagerSingleton();
         return BRSingleton.get(iActivityManager).get();
     }
 
     @Override
     protected void inject(Object base, Object proxy) {
         Object iActivityManager = null;
-        if (BuildCompat.isOreo()) {
-            iActivityManager = BRActivityManagerOreo.get().IActivityManagerSingleton();
-        } else if (BuildCompat.isL()) {
-            iActivityManager = BRActivityManagerNative.get().gDefault();
-        }
+        iActivityManager = BRActivityManagerOreo.get().IActivityManagerSingleton();
         BRSingleton.get(iActivityManager)._set_mInstance(proxy);
     }
 
@@ -151,9 +141,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     return method.invoke(who, args);
                 }
 
-                if (BuildCompat.isQ()) {
-                    args[1] = BlackBoxCore.getHostPkg();
-                }
+                args[1] = BlackBoxCore.getHostPkg();
 
                 if ("media".equals(auth)) {
                     args[authIndex] = ProxyManifest.getMediaProviderAuthority();
@@ -167,16 +155,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                             Reflector.with(content).field("info").set(providerInfo);
                         }
 
-                        IInterface provider = BuildCompat.isOreo()
-                                ? BRContentProviderHolderOreo.get(content).provider()
-                                : BRIActivityManagerContentProviderHolder.get(content).provider();
+                        IInterface provider = BRContentProviderHolderOreo.get(content).provider();
                         if (provider != null) {
                             IInterface wrapped = new VirtualMediaProviderStub().wrapper(provider, BlackBoxCore.getHostPkg());
-                            if (BuildCompat.isOreo()) {
-                                BRContentProviderHolderOreo.get(content)._set_provider(wrapped);
-                            } else {
-                                BRIActivityManagerContentProviderHolder.get(content)._set_provider(wrapped);
-                            }
+                            BRContentProviderHolderOreo.get(content)._set_provider(wrapped);
                         }
                     }
                     return content;
@@ -269,11 +251,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         protected int getAuthIndex() {
             
-            if (BuildCompat.isQ()) {
-                return 2;
-            } else {
-                return 1;
-            }
+            return 2;
         }
 
         protected int getUserIndex() {
@@ -337,10 +315,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
 
         public int getRequireForeground() {
-            if (BuildCompat.isOreo()) {
-                return 3;
-            }
-            return -1;
+            return 3;
         }
     }
 
@@ -647,11 +622,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     return i;
                 }
             }
-            if (BuildCompat.isR()) {
-                return 6;
-            } else {
-                return 5;
-            }
+            return 6;
         }
     }
 
@@ -826,17 +797,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
 
         public int getReceiverIndex() {
-            if (BuildCompat.isS()) {
-                return 4;
-            }
-            return 3;
+            return 4;
         }
 
         public int getPermissionIndex() {
-            if (BuildCompat.isS()) {
-                return 6;
-            }
-            return 5;
+            return 6;
         }
 
         public int getUserIdIndex() {

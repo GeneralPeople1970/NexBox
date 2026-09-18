@@ -32,7 +32,6 @@ import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.utils.BzArrayUtils;
 import top.niunaijun.blackbox.utils.BzFileUtils;
-import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 
 @SuppressLint({"SdCardPath", "NewApi"})
@@ -202,15 +201,13 @@ public class PackageManagerCompat {
                 pi.signatures = base.signatures;
             }
         }
-        if (BuildCompat.isPie()) {
-            if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
-                if (base == null) {
-                    PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
-                    BRPackageParserSigningDetails.get(signingDetails)._set_signatures(p.mSigningDetails.signatures);
-                    pi.signingInfo = BRSigningInfo.get()._new(signingDetails);
-                } else {
-                    pi.signingInfo = base.signingInfo;
-                }
+        if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
+            if (base == null) {
+                PackageParser.SigningDetails signingDetails = PackageParser.SigningDetails.UNKNOWN;
+                BRPackageParserSigningDetails.get(signingDetails)._set_signatures(p.mSigningDetails.signatures);
+                pi.signingInfo = BRSigningInfo.get()._new(signingDetails);
+            } else {
+                pi.signingInfo = base.signingInfo;
             }
         }
         return pi;
@@ -322,26 +319,22 @@ public class PackageManagerCompat {
         hydrateSplitApkPathsFromHost(ai);
 
 
-        if (BuildCompat.isL()) {
-            BRApplicationInfoL.get(ai)._set_primaryCpuAbi(Build.CPU_ABI);
-            BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
-            BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
-        }
-        if (BuildCompat.isN()) {
-            ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, userId).getAbsolutePath();
+        BRApplicationInfoL.get(ai)._set_primaryCpuAbi(Build.CPU_ABI);
+        BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
+        BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
+        ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, userId).getAbsolutePath();
 
-            if (BRApplicationInfoN.get(ai)._check_deviceEncryptedDataDir() != null) {
-                BRApplicationInfoN.get(ai)._set_deviceEncryptedDataDir(ai.deviceProtectedDataDir);
-            }
-            if (BRApplicationInfoN.get(ai)._check_credentialEncryptedDataDir() != null) {
-                BRApplicationInfoN.get(ai)._set_credentialEncryptedDataDir(ai.dataDir);
-            }
-            if (BRApplicationInfoN.get(ai)._check_deviceProtectedDataDir() != null) {
-                BRApplicationInfoN.get(ai)._set_deviceProtectedDataDir(ai.deviceProtectedDataDir);
-            }
-            if (BRApplicationInfoN.get(ai)._check_credentialProtectedDataDir() != null) {
-                BRApplicationInfoN.get(ai)._set_credentialProtectedDataDir(ai.dataDir);
-            }
+        if (BRApplicationInfoN.get(ai)._check_deviceEncryptedDataDir() != null) {
+            BRApplicationInfoN.get(ai)._set_deviceEncryptedDataDir(ai.deviceProtectedDataDir);
+        }
+        if (BRApplicationInfoN.get(ai)._check_credentialEncryptedDataDir() != null) {
+            BRApplicationInfoN.get(ai)._set_credentialEncryptedDataDir(ai.dataDir);
+        }
+        if (BRApplicationInfoN.get(ai)._check_deviceProtectedDataDir() != null) {
+            BRApplicationInfoN.get(ai)._set_deviceProtectedDataDir(ai.deviceProtectedDataDir);
+        }
+        if (BRApplicationInfoN.get(ai)._check_credentialProtectedDataDir() != null) {
+            BRApplicationInfoN.get(ai)._set_credentialProtectedDataDir(ai.dataDir);
         }
         fixJar(ai);
         return ai;
@@ -415,14 +408,10 @@ public class PackageManagerCompat {
         String APACHE_LEGACY_JAR = "/system/framework/org.apache.http.legacy.boot.jar";
         String APACHE_LEGACY_JAR_Q = "/system/framework/org.apache.http.legacy.jar";
         Set<String> sharedLibraryFileList = new HashSet<>();
-        if (BuildCompat.isQ()) {
-            if (!BzFileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
-                sharedLibraryFileList.add(APACHE_LEGACY_JAR);
-            } else {
-                sharedLibraryFileList.add(APACHE_LEGACY_JAR_Q);
-            }
-        } else {
+        if (!BzFileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
             sharedLibraryFileList.add(APACHE_LEGACY_JAR);
+        } else {
+            sharedLibraryFileList.add(APACHE_LEGACY_JAR_Q);
         }
 
 

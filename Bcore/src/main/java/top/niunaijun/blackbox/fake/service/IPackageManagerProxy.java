@@ -603,10 +603,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 if (shouldHideHostSamsungAccountForSamsungHealthCaller()) {
                     resolves = filterOutSamsungAccountActivities(resolves);
                 }
-                if (BuildCompat.isN()) {
-                    return ParceledListSliceCompat.create(resolves);
-                }
-                return resolves;
+                return ParceledListSliceCompat.create(resolves);
             }
 
             MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
@@ -630,10 +627,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             if (hostList == null) {
                 return hostOut;
             }
-            if (BuildCompat.isN()) {
-                return ParceledListSliceCompat.create(hostList);
-            }
-            return hostList;
+            return ParceledListSliceCompat.create(hostList);
         }
     }
 
@@ -648,12 +642,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             Slog.d(TAG, "queryIntentReceivers count=" + (resolves == null ? 0 : resolves.size()));
 
             
-            if (BuildCompat.isN()) {
-                return ParceledListSliceCompat.create(resolves);
-            }
-
-            
-            return resolves;
+            return ParceledListSliceCompat.create(resolves);
         }
     }
 

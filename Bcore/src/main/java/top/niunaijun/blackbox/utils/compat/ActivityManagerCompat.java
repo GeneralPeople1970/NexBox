@@ -2,13 +2,11 @@ package top.niunaijun.blackbox.utils.compat;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.os.Build;
 import android.os.IBinder;
 
 import black.android.app.BRActivity;
 import black.android.app.BRActivityManagerNative;
 import black.android.app.BRIActivityManager;
-import black.android.app.BRIActivityManagerL;
 import black.android.app.BRIActivityManagerN;
 
 public class ActivityManagerCompat {
@@ -63,14 +61,8 @@ public class ActivityManagerCompat {
 	public static final int START_FLAG_NATIVE_DEBUGGING = 1<<3;
 
 	public static boolean finishActivity(IBinder token, int code, Intent data) {
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-			return BRIActivityManagerN.get(BRActivityManagerNative.get().getDefault()).finishActivity(
-					token, code, data, 0);
-		} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-			return BRIActivityManagerL.get(BRActivityManagerNative.get().getDefault()).finishActivity(
-						token, code, data, false);
-		}
-		return false;
+		return BRIActivityManagerN.get(BRActivityManagerNative.get().getDefault()).finishActivity(
+				token, code, data, 0);
 	}
 
 
