@@ -24,8 +24,8 @@
 ## Features
 
 1.0 is the consolidated initial baseline. See the [1.0 release notes](docs/releases/1.0.md) for
-artifacts and verification boundaries, and the [test checklist](docs/testing-1.0.md) for the
-independent **NexProbe** diagnostic app plan (both in Chinese).
+artifacts and verification boundaries, and the [testing strategy](docs/testing.md) for the
+split between NexBox self-tests and the independent **NexProbe** project (both in Chinese).
 
 - **App Cloning**: Clone apps into independent user spaces inside the sandbox, fully isolated from each other, with desktop shortcuts supported.
 - **Device Spoofing**: Built-in library of real-device profiles; one-click random generation of Android ID, IMEI, MAC address, Serial and OAID; per-app device identities.
@@ -49,11 +49,15 @@ See the [appearance integration notes](docs/appearance.md) and the [documentatio
 
 ```
 NexBox/
-├── app/                  # Main app: Compose UI, navigation and business logic
-├── Bcore/                # Virtualization core: AMS/PMS proxies, process management and hook engine (with C/C++ native layer)
-├── black-reflection/     # Hidden API reflection enhancement library
-├── compiler/             # Compile-time annotation processor (generates proxy code for black-reflection)
-└── nexbox-gallery-stub/  # Virtual gallery guest stub (installed into the sandbox as an APK)
+├── app/                  # Host UI/business logic, unit and host instrumentation tests
+├── Bcore/                # Virtualization core, service proxies and native hooks
+├── xposed-runtime/       # Production Xposed runtime, not a test app
+├── nexbox-gallery-stub/  # Production guest gallery, required by the host build
+├── black-reflection/     # Hidden API reflection library
+├── compiler/             # Compile-time reflection proxy processor
+├── branding/             # Shared brand source and production icons
+├── docs/                 # Current contracts, testing strategy and release notes
+└── scripts/              # Maintenance tools such as device catalogue import
 ```
 
 ## Build and Run
@@ -79,7 +83,8 @@ cd NexBox
 - The first build compiles Bcore's native code via the Android NDK and takes a while (install the NDK via SDK Manager).
 - APKs are written to `build/debug` and `build/release` (split by ABI, universal package included). Release signing reads `NEXBOX_KEYSTORE_PATH`, `NEXBOX_KEYSTORE_PASSWORD`, `NEXBOX_KEY_ALIAS`, and `NEXBOX_KEY_PASSWORD` from `local.properties`. If no valid keystore is configured, the build warns and falls back to debug signing for local testing only. Never commit keys or `local.properties`.
 - The displayed version is `1.0`; internal `versionCode` is `102`, above the previous test build's `101`. In-place upgrades also require the same signing certificate; resetting the displayed version does not require deleting clone data.
-- Downloaded third-party documentation mirrors remain local. Rebuild them with the scripts described in [the reference guide](docs/reference/README.md); they are not required to build the app.
+- Only [official reference links](docs/reference/README.md) are retained; documentation mirrors, screenshots, recordings and scraping tools are not build dependencies and are no longer maintained here.
+- Guest application acceptance belongs to the independent **NexProbe** project. NexBox does not build or embed its test APKs. JVM, host UI and standalone native-hook self-tests remain here; generated test artifacts belong under the ignored `build/` directory.
 
 ## Contributing
 

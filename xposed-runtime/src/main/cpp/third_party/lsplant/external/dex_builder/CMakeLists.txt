@@ -29,10 +29,6 @@ set(DB_MODULES
     include/dex_builder.ixx
     include/dex_helper.ixx)
 
-set(TEST_SOURCES
-        dex_testcase_generator.cc
-        )
-
 set(CFLAGS
         -flto
         -fvisibility=default

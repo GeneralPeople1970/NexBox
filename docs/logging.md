@@ -50,13 +50,5 @@ adb shell am instrument -w -e class com.nexbox.app.view.setting.LogScreenUiTest,
 
 设备测试必须在安装对应 Debug APK 与测试 APK 后运行。编译测试 APK 不等于设备验证通过。
 
-### 2026-09-21 验证结果
-
-- JBR 21 下 Debug 与 AndroidTest APK 构建通过；应用 JVM 测试 112 项通过，其中日志采集测试 10 项。
-- MuMu Android 15 / API 35、1080×1920、480 dpi：32 项日志页 UI 测试和 2 项实际文件导出测试全部通过。
-- 已查看两套皮肤浅/深色的默认、记录中、日志列表、筛选菜单和紧凑大字体截图。修复了 Miuix
-  禁用清空按钮缺少禁用语义、警告文字与底色相同，以及日志行使用了不合适容器色的问题。
-- 固定 APK、原始测试输出、单元测试 XML 和截图位于 `build/ui-verification/2026-09-21-logging/`。
-  `instrumentation-final.txt` 是最终通过记录；同目录早期失败记录用于保留修复过程。
-- 本轮未构建 Release，未测试真实 USB/无线调试连接、全部 Android 版本或沙盒/Bcore 日志。
-  UI 用例不清空真实日志，不修改用户调试/外观偏好；模拟器覆盖安装保留应用数据。
+历史日志、截图和 APK 副本已清理。日志组件单测与宿主 UI/导出测试仍保留；运行结果写入 `build/`。
+NexProbe 的报告不能代替 NexBox 内核日志，联合排查方式见 [测试策略](testing.md)。

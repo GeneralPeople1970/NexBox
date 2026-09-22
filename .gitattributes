@@ -39,3 +39,5 @@ gradlew text eol=lf
 # 避免 Dobby / xDL 等上游代码污染 GitHub 语言统计
 Bcore/src/main/cpp/Dobby/** linguist-vendored
 Bcore/src/main/cpp/xdl/** linguist-vendored
+xposed-runtime/src/main/cpp/third_party/** linguist-vendored
+xposed-runtime/src/main/java/external/** linguist-vendored

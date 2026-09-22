@@ -5,6 +5,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(DEBUG_SYMBOLS_PATH "${CMAKE_CURRENT_BINARY_DIR}/symbols")
 set(LSPLANT_BUILD_SHARED ON CACHE BOOL "Build replaceable LGPL shared library" FORCE)
+# NexBox vendors runtime headers/sources, not upstream test and example projects.
+set(PHMAP_BUILD_TESTS OFF CACHE BOOL "Vendored runtime only" FORCE)
+set(PHMAP_BUILD_EXAMPLES OFF CACHE BOOL "Vendored runtime only" FORCE)
 add_subdirectory(third_party/lsplant)
 
 if(NOT DEFINED NEXBOX_CORE_DIR)

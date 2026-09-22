@@ -1,7 +1,6 @@
 package com.nexbox.xposed.tests;
 
 public class HookTargets {
-    public static String fromModule(String value) { return value; }
     public static int increment(int value) { return value + 1; }
     public static String mixed() { return "origin"; }
     public static String replacement() { return "origin"; }

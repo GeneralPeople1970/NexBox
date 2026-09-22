@@ -91,7 +91,7 @@ public class DeviceSpoofManagerTest {
     }
 
     // Pure JVM tests exercise field logic without Android assets or BlackBoxCore initialization.
-    // DeviceSpoofingTest covers the bundled catalogue and generateRandomProfile on Android.
+    // DeviceCatalogIntegrationTest covers the bundled catalogue and generateRandomProfile on Android.
     private static DeviceSpoofProfile presetFixture() {
         return new DeviceSpoofProfile("FixtureMaker", "fixturebrand", "Fixture Model", "fixture_device",
                 "fixture_product", "fixturebrand/fixture_product/fixture_device:14/TEST/1:user/release-keys",

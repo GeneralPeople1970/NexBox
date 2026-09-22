@@ -1,6 +1,6 @@
 XP runtime license provenance
-Pinned revisions are the ones recorded in the XP implementation plan and match the vendored
-sources under src/main/cpp/third_party/. Re-check the upstream file before updating a revision.
+Pinned revisions are recorded below and match the vendored runtime subset under
+src/main/cpp/third_party/. Re-check the upstream file before updating a revision.
 
 libxposed API 102.0.0
 Artifact: io.github.libxposed:api:102.0.0 (unmodified published AAR)
@@ -46,8 +46,8 @@ Commit: 0cd57d29a959256ed66b2afdd1009928fc625d09
 License: Apache-2.0
 Bundled text: parallel-hashmap-Apache-2.0.txt
 Vendored under lsplant/external/dex_builder/external/parallel_hashmap/. Built only as a
-dependency of DexBuilder; its own tests/examples are not compiled (PHMAP_BUILD_TESTS and
-PHMAP_BUILD_EXAMPLES default to off for a subdirectory build, so no test framework is fetched).
+dependency of DexBuilder. Its website, benchmarks, tests, examples and CI files are omitted;
+the parent CMake project explicitly sets PHMAP_BUILD_TESTS and PHMAP_BUILD_EXAMPLES to off.
 
 xDL
 Project: https://github.com/hexhacking/xdl

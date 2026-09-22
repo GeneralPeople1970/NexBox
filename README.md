@@ -24,7 +24,7 @@
 ## 核心特性
 
 1.0 是整理后的首发基线。安装包、验证结果与兼容性边界见 [1.0 发布说明](docs/releases/1.0.md)；
-完整回归范围与独立测试 App **NexProbe** 的约定见 [测试清单](docs/testing-1.0.md)。
+本仓库自测与独立测试 App **NexProbe** 的分工见 [测试策略](docs/testing.md)。
 
 - **多开分身**：将应用克隆至沙盒内的独立用户空间运行，各分身数据完全隔离，并支持创建桌面快捷方式。
 - **设备伪装**：内置真实设备 Profile 库，一键随机生成 Android ID、IMEI、MAC 地址、Serial、OAID 等参数，支持为单个应用独立指定设备身份。
@@ -48,11 +48,15 @@
 
 ```
 NexBox/
-├── app/                  # 主应用：Compose 界面、导航与业务逻辑
-├── Bcore/                # 虚拟化内核：AMS/PMS 代理、进程管理与 Hook 引擎（含 C/C++ 原生层）
-├── black-reflection/     # 隐藏 API 反射增强库
-├── compiler/             # 编译期注解处理器（配合 black-reflection 生成代理代码）
-└── nexbox-gallery-stub/  # 虚拟相册访客端存根（作为 APK 安装进沙盒）
+├── app/                  # 宿主界面与业务；保留单元测试和宿主仪器测试
+├── Bcore/                # 虚拟化内核、系统服务代理、原生 Hook
+├── xposed-runtime/       # 正式 Xposed 运行时，不是测试 App
+├── nexbox-gallery-stub/  # 正式内置相册访客端，必须随宿主构建
+├── black-reflection/     # 隐藏 API 反射库
+├── compiler/             # 反射代理的编译期注解处理器
+├── branding/             # 共享品牌源稿与生产图标
+├── docs/                 # 当前功能约定、测试分工与发布说明
+└── scripts/              # 设备目录导入等维护工具
 ```
 
 ## 构建与运行
@@ -78,7 +82,8 @@ cd NexBox
 - 首次构建需通过 Android NDK 编译 Bcore 原生库，耗时较长（请在 SDK Manager 中安装 NDK）。
 - APK 输出于 `build/debug` 与 `build/release`（按 ABI 拆分，含 universal 包）。Release 优先读取 `local.properties` 中的 `NEXBOX_KEYSTORE_PATH`、`NEXBOX_KEYSTORE_PASSWORD`、`NEXBOX_KEY_ALIAS`、`NEXBOX_KEY_PASSWORD`；未配置有效密钥库时会明确警告并回退 Debug 签名，该回退包仅供本地测试。不要提交密钥或 `local.properties`。
 - 显示版本为 `1.0`；内部 `versionCode` 为 `102`，高于旧测试版的 `101`。覆盖安装还要求签名一致，不需要为了版本号重置清除现有分身数据。
-- 第三方离线资料镜像留在本地，不随源码上传；可用 [文档同步脚本](docs/reference/README.md#重新联网更新) 重建，不影响应用构建。
+- 第三方资料只保留 [官方参考入口](docs/reference/README.md)，不保存下载镜像、截图、录像或抓取脚本；应用构建不依赖这些资料。
+- 分身内功能验收由独立 **NexProbe** 项目负责。NexBox 不构建或嵌入其测试 APK；本仓库的 JVM、宿主 UI 和独立原生 Hook 自测仍保留。测试输出统一放在被忽略的 `build/` 下。
 
 ## 参与贡献
 

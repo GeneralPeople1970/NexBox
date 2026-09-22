@@ -84,10 +84,6 @@ android {
             res.srcDir(rootProject.file("branding/res"))
             assets.srcDir(layout.buildDirectory.dir("generated/nexboxGalleryAssets"))
         }
-        androidTest {
-            assets.srcDir(layout.buildDirectory.dir("generated/lifecycleTestAssets"))
-            assets.srcDir(layout.buildDirectory.dir("generated/xposedTestAssets"))
-        }
     }
     kotlinOptions {
         jvmTarget = '21'
@@ -133,35 +129,6 @@ tasks.register("copyNexBoxGuestGalleryApk", Copy) {
 tasks.named("preBuild").configure {
     dependsOn("copyNexBoxGuestGalleryApk")
 }
-
-// Dedicated test APK: never place this fixture in main or release assets.
-def lifecycleTestAssetsDir = layout.buildDirectory.dir("generated/lifecycleTestAssets")
-tasks.register("copyLifecycleTestFixtureApk", Copy) {
-    dependsOn(":lifecycle-test-fixture:assembleDebug")
-    from(project(":lifecycle-test-fixture").layout.buildDirectory.file(
-            "outputs/apk/debug/lifecycle-test-fixture-debug.apk"))
-    rename { "lifecycle-fixture.apk" }
-    into(lifecycleTestAssetsDir)
-}
-
-tasks.matching { it.name == "preDebugAndroidTestBuild" }.configureEach {
-    dependsOn("copyLifecycleTestFixtureApk")
-}
-
-tasks.register('copyXposedIntegrationFixtures', Copy) {
-    dependsOn(':xposed-test-module:assembleDebug', ':xposed-test-target:assembleScopedDebug', ':xposed-test-target:assembleOutsideDebug')
-    from(project(':xposed-test-module').layout.buildDirectory.file('outputs/apk/debug/xposed-test-module-debug.apk')) {
-        rename { 'xposed-module.apk' }
-    }
-    from(project(':xposed-test-target').layout.buildDirectory.file('outputs/apk/scoped/debug/xposed-test-target-scoped-debug.apk')) {
-        rename { 'xposed-target.apk' }
-    }
-    from(project(':xposed-test-target').layout.buildDirectory.file('outputs/apk/outside/debug/xposed-test-target-outside-debug.apk')) {
-        rename { 'xposed-outside.apk' }
-    }
-    into(layout.buildDirectory.dir('generated/xposedTestAssets'))
-}
-tasks.matching { it.name == 'preDebugAndroidTestBuild' }.configureEach { dependsOn('copyXposedIntegrationFixtures') }
 
 dependencies {
     implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])

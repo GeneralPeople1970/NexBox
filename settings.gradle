@@ -46,7 +46,3 @@ include ':black-reflection'
 include ':compiler'
 include ':Bcore'
 include ':xposed-runtime'
-include ':lifecycle-test-fixture'
-// Test-only modern module; never packaged in the production app.
-include ':xposed-test-module'
-include ':xposed-test-target'

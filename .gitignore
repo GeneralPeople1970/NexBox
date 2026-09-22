@@ -1,7 +1,7 @@
 # ============================================================
 # NexBox .gitignore
-# 仅忽略构建产物、IDE 与本地环境文件；源码、内置依赖（app/libs、
-# Bcore/src/main/cpp 下的 *.aar / *.jar / *.a）以及文档均需纳入版本管理。
+# 保留运行源码、生产资源、必要内置依赖、自测源码与当前项目文档。
+# 构建/测试产物、第三方离线资料、IDE 与本地环境文件不上传。
 # ============================================================
 
 # ---------- Gradle ----------
@@ -63,13 +63,18 @@ __pycache__/
 .venv/
 .tmp_*
 
-# 第三方离线镜像约 4.4 GB，保留本地，不随应用源码发布。
-# 原有整理稿、入口说明和 scripts/docs/ 同步器仍纳入版本管理。
-/docs/reference/material3/
-/docs/reference/miuix/
-/docs/reference/liquid-glass/
-/docs/reference/catalog.jsonl
-/docs/reference/TOKEN_INDEX.jsonl
-/docs/reference/llms.txt
-/docs/reference/SNAPSHOT.json
-/docs/reference/VERIFICATION.json
+# 第三方参考只维护官方入口，不保存下载镜像、生成索引和视觉对照图。
+/docs/reference/*
+!/docs/reference/README.md
+/docs/images/style-showcase/
+
+# 临时验收文件应写到 build/；根目录的临时副本同样不上传。
+/test-artifacts/
+/test-results/
+/test-reports/
+/screenshots/
+/recordings/
+/ui-review/
+/ui-verification/
+/xposed-verification/
+/release-verification/

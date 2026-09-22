@@ -33,16 +33,7 @@ android {
     }
     testOptions { unitTests.returnDefaultValues = true }
     buildFeatures { buildConfig false }
-    sourceSets.androidTest.assets.srcDir(layout.buildDirectory.dir('generated/xposedTestAssets'))
 }
-
-tasks.register('copyXposedTestModuleApk', Copy) {
-    dependsOn(':xposed-test-module:assembleDebug')
-    from(project(':xposed-test-module').layout.buildDirectory.file('outputs/apk/debug/xposed-test-module-debug.apk'))
-    rename { 'modern-module.apk' }
-    into(layout.buildDirectory.dir('generated/xposedTestAssets'))
-}
-tasks.matching { it.name == 'preDebugAndroidTestBuild' }.configureEach { dependsOn('copyXposedTestModuleApk') }
 
 dependencies {
     // Framework implementation: ship the actual public ABI, not hand-written API stubs.
