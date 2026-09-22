@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Inline settings groups and concise feature descriptions. -->
+    <string name="settings_title">設定</string>
+
+    <string name="settings_category_sandbox">沙盒</string>
+    <string name="settings_category_permission">執行環境</string>
+    <string name="sandbox_device_summary">修改應用程式讀取的裝置資訊</string>
+    <string name="sandbox_location_summary">設定應用程式讀取的位置</string>
+    <string name="sandbox_gms_summary">管理 Google 服務</string>
+    <string name="sandbox_modules_summary">管理模組與作用範圍</string>
+    <string name="sandbox_gallery_summary">管理沙盒內的照片</string>
+    <string name="settings_runtime_summary">隱藏 Root、應用程式凍結等</string>
+    <string name="about_check_updates">檢查更新</string>
+    <string name="about_updates_unavailable">尚未開放</string>
+    <string name="about_source_code">查看原始碼</string>
+</resources>

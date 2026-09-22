@@ -1,0 +1,53 @@
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'com.nexbox.xposed.runtime'
+    compileSdk rootProject.ext.compileSdkVersion
+    ndkVersion '29.0.14206865'
+
+    defaultConfig {
+        minSdk 31
+        consumerProguardFiles 'consumer-rules.pro'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_shared',
+                        '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                        "-DNEXBOX_CORE_DIR=${rootProject.file('Bcore/src/main/cpp').absolutePath.replace('\\', '/')}"
+                targets 'nexbox_xposed', 'lsplant'
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.31.6'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    testOptions { unitTests.returnDefaultValues = true }
+    buildFeatures { buildConfig false }
+    sourceSets.androidTest.assets.srcDir(layout.buildDirectory.dir('generated/xposedTestAssets'))
+}
+
+tasks.register('copyXposedTestModuleApk', Copy) {
+    dependsOn(':xposed-test-module:assembleDebug')
+    from(project(':xposed-test-module').layout.buildDirectory.file('outputs/apk/debug/xposed-test-module-debug.apk'))
+    rename { 'modern-module.apk' }
+    into(layout.buildDirectory.dir('generated/xposedTestAssets'))
+}
+tasks.matching { it.name == 'preDebugAndroidTestBuild' }.configureEach { dependsOn('copyXposedTestModuleApk') }
+
+dependencies {
+    // Framework implementation: ship the actual public ABI, not hand-written API stubs.
+    api 'io.github.libxposed:api:102.0.0'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+}

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_mode_host">宿主设备信息</string>
+    <string name="device_mode_template">附加机型模板（未经真机核验）</string>
+    <string name="device_mode_basic">基础信息模拟</string>
+    <string name="device_mode_legacy">已有设备信息</string>
+    <string name="device_catalog_open">从机型目录选择</string>
+    <string name="device_catalog_search">搜索品牌、型号或设备代号</string>
+    <string name="device_catalog_templates_only">仅显示带固件模板的机型</string>
+    <string name="device_catalog_compatible_only">排除明确不兼容的 ABI</string>
+    <string name="device_catalog_count">%1$d 个手机候选</string>
+    <string name="device_catalog_failed">无法加载机型目录。</string>
+    <string name="device_catalog_fallback">主目录不可用，当前仅显示附加模板。</string>
+    <string name="device_catalog_random">从当前结果随机选一个</string>
+    <string name="device_catalog_use">使用此机型</string>
+    <string name="device_basic_warning">仅模拟基础机型信息。目录商品名不一定是真实 Build.MODEL；产品名和固件指纹保留宿主值，不改变硬件及 Android 版本。</string>
+    <string name="device_template_warning">使用原有整组设备字段，但未经真机核验，也不保证与宿主 Android 版本匹配。</string>
+    <string name="device_sdk_hint">目录未列出当前 SDK。SDK 列表是观测记录，不是完整固件历史。</string>
+    <string name="device_randomize_ids">仅随机五类标识</string>
+    <string name="device_identity_independent">选择机型不会改变标识和 SIM 配置；保存后重启目标应用生效。</string>
+    <string name="sim_profile_title">虚拟 SIM 档案</string>
+    <string name="sim_profile_hint">关闭时沿用原有 SIM 行为；开启后提供只读的虚拟 SIM 信息，不开通真实订阅、移动网络或短信服务。</string>
+    <string name="sim_none">无卡</string>
+    <string name="sim_single">单卡</string>
+    <string name="sim_dual">双卡</string>
+    <string name="sim_card_count">SIM 配置</string>
+    <string name="sim_slot_title">卡槽 %1$d · 订阅 %2$d</string>
+    <string name="sim_home_carrier">SIM 归属运营商</string>
+    <string name="sim_network_carrier">漫游网络运营商</string>
+    <string name="sim_phone">可选虚拟手机号</string>
+    <string name="sim_phone_hint">留空表示号码不可用；填写时须以 %1$s 开头并使用完整国际号码。不能用于接收短信。</string>
+    <string name="sim_roaming">漫游</string>
+    <string name="sim_randomize_ids">重新生成虚拟 IMSI / ICCID</string>
+    <string name="sim_default_option">卡槽 %1$d · %2$s</string>
+    <string name="sim_default_voice">默认通话卡</string>
+    <string name="sim_default_data">默认数据卡</string>
+    <string name="sim_default_sms">默认短信卡</string>
+    <string name="sim_profile_invalid">请检查 SIM 配置：手机号须符合所属国家的国际号码格式，默认订阅须对应有效卡槽。</string>
+</resources>

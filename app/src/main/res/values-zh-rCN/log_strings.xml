@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="logs_title">日志调试</string>
+    <string name="logs_entry_summary">管理日志记录、ADB 输出与导出</string>
+    <string name="logs_clear">清空日志</string>
+    <string name="logs_export">导出全部</string>
+    <string name="logs_empty">等待日志</string>
+    <string name="logs_empty_hint">已开启记录。请在 NexBox 中复现问题，再回到这里查看。</string>
+    <string name="logs_filter_all">全部等级</string>
+    <string name="logs_share_title">分享日志</string>
+    <string name="logs_export_failed">无法导出或分享日志</string>
+    <string name="logs_recording_title">日志调试</string>
+    <string name="logs_recording_summary">在本地记录宿主日志，供查看和导出。关闭后保留已收集日志。</string>
+    <string name="logs_adb_title">ADB 日志输出</string>
+    <string name="logs_adb_summary">独立输出宿主日志到 Logcat，不会开启系统 USB 或无线调试。</string>
+    <string name="logs_scope_hint">仅控制 NexBox 结构化宿主日志，沙盒、系统及其他 Logcat 输出不受影响。两个开关独立保存，默认关闭。</string>
+    <string name="logs_session_title">本次运行</string>
+    <string name="logs_recording_status">记录中 · 显示 %1$d / %2$d 条 · 最新在前</string>
+    <string name="logs_stopped_status">已停止记录 · 显示 %1$d / %2$d 条 · 最新在前</string>
+    <string name="logs_filter_hint">全部等级 · 最多保留最近 3,000 条</string>
+    <string name="logs_filter_threshold">%1$s及以上 · 仅影响显示</string>
+    <string name="logs_filter_action">筛选日志等级</string>
+    <string name="logs_level_verbose">详细</string>
+    <string name="logs_level_debug">调试</string>
+    <string name="logs_level_information">信息</string>
+    <string name="logs_level_warning">警告</string>
+    <string name="logs_level_error">错误</string>
+    <string name="logs_filtered_empty">没有符合等级的日志</string>
+    <string name="logs_filtered_empty_hint">已有日志低于当前筛选等级，可选择更低等级或查看全部。</string>
+    <string name="logs_reset_filter">显示全部等级</string>
+    <string name="logs_recording_off">日志调试未开启</string>
+    <string name="logs_recording_off_hint">请先开启记录，再复现问题。仅开启 ADB 输出不会在此保存日志。</string>
+    <string name="logs_enable_recording">开启日志调试</string>
+    <string name="logs_exporting">导出中…</string>
+    <string name="logs_clear_title">清空已收集的日志？</string>
+    <string name="logs_clear_message">将清空全部等级的记录与本地日志文件（含轮转备份），且无法恢复。开关状态、已分享文件和系统 Logcat 不受影响。</string>
+    <string name="logs_settings_failed">无法保存调试设置</string>
+</resources>

@@ -1,0 +1,14 @@
+[
+  {"manufacturer":"Xiaomi","brand":"xiaomi","model":"Xiaomi 14 Ultra","device":"aurora","product":"aurora","fingerprint":"Xiaomi/aurora/aurora:14/UKQ1.230917.001/V816.0.12.0.UNACNXM:user/release-keys"},
+  {"manufacturer":"Xiaomi","brand":"xiaomi","model":"Xiaomi 13 Pro","device":"nuwa","product":"nuwa","fingerprint":"Xiaomi/nuwa/nuwa:13/TKQ1.221114.001/V14.0.22.0.TMBCNXM:user/release-keys"},
+  {"manufacturer":"Redmi","brand":"redmi","model":"Redmi K70 Pro","device":"manet","product":"manet","fingerprint":"Redmi/manet/manet:14/UKQ1.230917.001/V816.0.8.0.UNNCNXM:user/release-keys"},
+  {"manufacturer":"Samsung","brand":"samsung","model":"Galaxy S24 Ultra","device":"e3q","product":"e3q","fingerprint":"samsung/e3q/e3q:14/UP1A.231005.007/S928BXXU1AWM9:user/release-keys"},
+  {"manufacturer":"Samsung","brand":"samsung","model":"Galaxy S23+","device":"dm2q","product":"dm2q","fingerprint":"samsung/dm2q/dm2q:13/TP1A.220624.014/S916BXXU1AWA6:user/release-keys"},
+  {"manufacturer":"Huawei","brand":"HUAWEI","model":"Mate 60 Pro","device":"ALN-AL00","product":"ALN-AL00","fingerprint":"HUAWEI/ALN-AL00/ALN-AL00:12/HUAWEIALN-AL00/4.0.0.120:user/release-keys"},
+  {"manufacturer":"HONOR","brand":"HONOR","model":"Magic6 Pro","device":"BVP-AN10","product":"BVP-AN10","fingerprint":"HONOR/BVP-AN10/BVP-AN10:14/HONORBVP-AN10/8.0.0.120:user/release-keys"},
+  {"manufacturer":"OPPO","brand":"OPPO","model":"Find X7 Ultra","device":"PHY110","product":"PHY110","fingerprint":"OPPO/PHY110/PHY110:14/UKQ1.230917.001/14.0.1.300:user/release-keys"},
+  {"manufacturer":"vivo","brand":"vivo","model":"X100 Pro","device":"V2309A","product":"V2309A","fingerprint":"vivo/V2309A/V2309A:14/UP1A.231005.007/comp0105:user/release-keys"},
+  {"manufacturer":"OnePlus","brand":"OnePlus","model":"OnePlus 12","device":"PJD110","product":"PJD110","fingerprint":"OnePlus/PJD110/PJD110:14/UKQ1.230917.001/14.0.0.301:user/release-keys"},
+  {"manufacturer":"Google","brand":"google","model":"Pixel 8 Pro","device":"husky","product":"husky","fingerprint":"google/husky/husky:14/UD1A.230803.041/10808127:user/release-keys"},
+  {"manufacturer":"Nubia","brand":"REDMAGIC","model":"REDMAGIC 9 Pro","device":"NX769J","product":"NX769J","fingerprint":"nubia/NX769J/NX769J:14/UKQ1.230917.001/NX769J_V1.18:user/release-keys"}
+]

@@ -1,0 +1,75 @@
+# ============================================================
+# NexBox .gitignore
+# 仅忽略构建产物、IDE 与本地环境文件；源码、内置依赖（app/libs、
+# Bcore/src/main/cpp 下的 *.aar / *.jar / *.a）以及文档均需纳入版本管理。
+# ============================================================
+
+# ---------- Gradle ----------
+.gradle/
+.kotlin/
+build/
+**/build/
+
+# ---------- 本地环境 ----------
+local.properties
+
+# 签名密钥库（正式密钥建议放在仓库之外，这里是纵深防御）
+*.jks
+*.keystore
+
+# ---------- IDE / 编辑器 ----------
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+captures/
+*.hprof
+
+# ---------- Android 构建产物 ----------
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+output.json
+app/release/
+
+# ---------- 原生层构建产物 ----------
+.cxx/
+**/.cxx/
+.externalNativeBuild/
+**/.externalNativeBuild/
+
+# ---------- 日志与临时文件 ----------
+*.log
+*.logcat
+logs/
+
+# ---------- 操作系统 ----------
+.DS_Store
+Thumbs.db
+
+# ---------- Claude Code 本地会话状态 ----------
+.claude/
+
+# MCP 配置（由工具自动生成，不入库）
+.mcp.json
+
+# ---------- 可重建的工具依赖与缓存 ----------
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.tmp_*
+
+# 第三方离线镜像约 4.4 GB，保留本地，不随应用源码发布。
+# 原有整理稿、入口说明和 scripts/docs/ 同步器仍纳入版本管理。
+/docs/reference/material3/
+/docs/reference/miuix/
+/docs/reference/liquid-glass/
+/docs/reference/catalog.jsonl
+/docs/reference/TOKEN_INDEX.jsonl
+/docs/reference/llms.txt
+/docs/reference/SNAPSHOT.json
+/docs/reference/VERIFICATION.json

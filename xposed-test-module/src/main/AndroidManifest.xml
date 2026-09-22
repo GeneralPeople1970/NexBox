@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="NexBox API 102 test module" android:hasCode="true" />
+</manifest>

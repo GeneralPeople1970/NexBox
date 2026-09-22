@@ -1,0 +1,63 @@
+XP runtime license provenance
+Pinned revisions are the ones recorded in the XP implementation plan and match the vendored
+sources under src/main/cpp/third_party/. Re-check the upstream file before updating a revision.
+
+libxposed API 102.0.0
+Artifact: io.github.libxposed:api:102.0.0 (unmodified published AAR)
+Project: https://github.com/libxposed/api
+Artifact and sources: https://repo.maven.apache.org/maven2/io/github/libxposed/api/102.0.0/
+License: Apache-2.0, as declared by the published 102.0.0 POM.
+Bundled text: libxposed-Apache-2.0.txt (standard Apache License, Version 2.0)
+The NexBox adapter implements the published interface; it does not replace API classes with stubs.
+
+XYNXposed
+Project: https://github.com/Katana-Official/XYNXposed
+Commit: ec8b64304ce0652f4714b9f9832222d1522679e7
+License: MIT  (despite the historical "Apache" wording in older notes and in this
+               directory's previous file name)
+Bundled text: XYNXposed-MIT.txt
+Used as the reference for the traditional Xposed API compatibility layer under
+src/main/java/de/robv/android/xposed/. The bridge implementation was rewritten; see the
+comments in XposedBridge for the deliberate differences (stable callback ordering,
+per-invocation hook params, non-native unhook).
+
+LSPlant
+Project: https://github.com/LSPosed/LSPlant
+Commit: d8b5d1dbb664abc606644036822e4bb64547edf6
+License: LGPL-3.0
+Bundled text: LSPlant-LGPL-3.0.txt
+Vendored at src/main/cpp/third_party/lsplant/ and built as the shared library liblsplant.so
+(LSPLANT_BUILD_SHARED=ON) so the LGPL library stays replaceable.
+NexBox modifications (2026-09-21): added ArtMethod::Size() and GetClassInitializer() to
+reflect an ART class initializer without running it first. The extension uses the method
+stride discovered by LSPlant and JNI access to Class.methods/Executable fields. Modified
+source is included alongside the shared library build, under the same LGPL-3.0 license.
+
+DexBuilder
+Project: https://github.com/LSPosed/DexBuilder
+Commit: ac7fb2230954ee311808bad469b0db501f31bfb8
+License: LGPL-3.0
+Bundled text: DexBuilder-LGPL-3.0.txt
+Vendored under lsplant/external/dex_builder/ and linked statically into liblsplant.so.
+
+parallel-hashmap
+Project: https://github.com/greg7mdp/parallel-hashmap
+Commit: 0cd57d29a959256ed66b2afdd1009928fc625d09
+License: Apache-2.0
+Bundled text: parallel-hashmap-Apache-2.0.txt
+Vendored under lsplant/external/dex_builder/external/parallel_hashmap/. Built only as a
+dependency of DexBuilder; its own tests/examples are not compiled (PHMAP_BUILD_TESTS and
+PHMAP_BUILD_EXAMPLES default to off for a subdirectory build, so no test framework is fetched).
+
+xDL
+Project: https://github.com/hexhacking/xdl
+License: MIT
+Bundled text: NOT INCLUDED — known gap.
+This tree carries a copy of the xDL sources already vendored in Bcore with one NexBox
+addition: nexbox_xdl_sym_prefix() in xdl.c/xdl.h, a strict starts-with resolver used for
+LSPlant's art_symbol_prefix_resolver. The upstream project is MIT-licensed; the license
+text is not bundled here or in Bcore. Add it before distributing.
+
+Dobby
+Source: Bcore/src/main/cpp/Dobby/<abi>/libdobby.a (prebuilt static archive, reused by this
+module). Dobby is Apache-2.0. Its license text is not bundled in this repository either.

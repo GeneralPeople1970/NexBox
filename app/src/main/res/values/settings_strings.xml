@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Inline settings groups and concise feature descriptions. -->
+    <string name="settings_title">Settings</string>
+
+    <string name="settings_category_sandbox">Sandbox</string>
+    <string name="settings_category_permission">Runtime</string>
+    <string name="sandbox_device_summary">Device identity for sandbox apps</string>
+    <string name="sandbox_location_summary">Set the location seen by apps</string>
+    <string name="sandbox_gms_summary">Manage Google services</string>
+    <string name="sandbox_modules_summary">Manage modules and app scope</string>
+    <string name="sandbox_gallery_summary">Manage sandbox photos</string>
+    <string name="settings_runtime_summary">Hide Root, app freezing and more</string>
+    <string name="about_check_updates">Check for updates</string>
+    <string name="about_updates_unavailable">Coming soon</string>
+    <string name="about_source_code">View source code</string>
+</resources>

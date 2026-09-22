@@ -1,0 +1,221 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.jetbrains.kotlin.android)
+    alias(libs.plugins.compose.compiler)
+}
+
+// ---------------------------------------------------------------------------
+// Release 签名配置
+//
+// 凭据从 local.properties 读取（该文件已在 .gitignore 中）。若未配置或指定的
+// 密钥库文件不存在，则 release 自动回退到 debug 签名——这样刚克隆仓库的人
+// 依然能构建，而不是被一个缺失的密钥库卡住。
+// ---------------------------------------------------------------------------
+def keystoreProps = new Properties()
+def keystorePropsFile = rootProject.file("local.properties")
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+def releaseStorePath = keystoreProps.getProperty("NEXBOX_KEYSTORE_PATH")
+def hasReleaseKeystore = releaseStorePath != null && file(releaseStorePath).exists()
+
+android {
+
+    namespace 'com.nexbox.app'
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.nexbox.app"
+        minSdk rootProject.ext.minSdk
+        targetSdk rootProject.ext.targetSdkVersion
+        versionCode rootProject.ext.versionCode
+        versionName rootProject.ext.versionName
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        splits {
+            abi {
+                enable true
+                reset()
+                
+                include 'armeabi-v7a', "arm64-v8a"
+                universalApk true
+            }
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile file(releaseStorePath)
+                storePassword keystoreProps.getProperty("NEXBOX_KEYSTORE_PASSWORD")
+                keyAlias keystoreProps.getProperty("NEXBOX_KEY_ALIAS")
+                keyPassword keystoreProps.getProperty("NEXBOX_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // 未配置密钥库时回退 debug 签名，保证构建不会中断；
+            // 此时 assembleRelease 会打印显式警告，而不是静默产出 debug 签名的包。
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    packaging {
+        jniLibs {
+            // The universal APK must not advertise an ABI unsupported by libblackbox.
+            excludes += ['**/x86/**', '**/x86_64/**']
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    buildFeatures {
+        viewBinding true
+        compose true
+    }
+    sourceSets {
+        main {
+            // One launcher identity shared with the embedded guest gallery.
+            res.srcDir(rootProject.file("branding/res"))
+            assets.srcDir(layout.buildDirectory.dir("generated/nexboxGalleryAssets"))
+        }
+        androidTest {
+            assets.srcDir(layout.buildDirectory.dir("generated/lifecycleTestAssets"))
+            assets.srcDir(layout.buildDirectory.dir("generated/xposedTestAssets"))
+        }
+    }
+    kotlinOptions {
+        jvmTarget = '21'
+    }
+
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach { output ->
+            output.outputFileName = "NexBox_${variant.versionName}_${output.baseName}.apk"
+        }
+        def buildTypeName = variant.buildType.name
+        variant.assembleProvider.configure { assembleTask ->
+            assembleTask.doLast {
+                copy {
+                    from variant.outputs.collect { it.outputFile }
+                    into file("$rootDir/build/$buildTypeName")
+                }
+            }
+        }
+    }
+}
+
+def nexboxGalleryAssetsDir = layout.buildDirectory.dir("generated/nexboxGalleryAssets")
+
+// 让「release 包其实是 debug 签名」这件事变得显式，而不是静默产出
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doFirst {
+        if (!hasReleaseKeystore) {
+            logger.warn("NexBox: 未找到 release 密钥库（local.properties 的 NEXBOX_KEYSTORE_PATH），" +
+                    "本次 release APK 将使用 DEBUG 签名，不可用于正式分发。")
+        }
+    }
+}
+
+tasks.register("copyNexBoxGuestGalleryApk", Copy) {
+    dependsOn(":nexbox-gallery-stub:assembleDebug")
+    from("$rootDir/nexbox-gallery-stub/build/outputs/apk/debug") {
+        include("*.apk")
+        rename { "blackbox-gallery-stub.apk" }
+    }
+    into(nexboxGalleryAssetsDir)
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("copyNexBoxGuestGalleryApk")
+}
+
+// Dedicated test APK: never place this fixture in main or release assets.
+def lifecycleTestAssetsDir = layout.buildDirectory.dir("generated/lifecycleTestAssets")
+tasks.register("copyLifecycleTestFixtureApk", Copy) {
+    dependsOn(":lifecycle-test-fixture:assembleDebug")
+    from(project(":lifecycle-test-fixture").layout.buildDirectory.file(
+            "outputs/apk/debug/lifecycle-test-fixture-debug.apk"))
+    rename { "lifecycle-fixture.apk" }
+    into(lifecycleTestAssetsDir)
+}
+
+tasks.matching { it.name == "preDebugAndroidTestBuild" }.configureEach {
+    dependsOn("copyLifecycleTestFixtureApk")
+}
+
+tasks.register('copyXposedIntegrationFixtures', Copy) {
+    dependsOn(':xposed-test-module:assembleDebug', ':xposed-test-target:assembleScopedDebug', ':xposed-test-target:assembleOutsideDebug')
+    from(project(':xposed-test-module').layout.buildDirectory.file('outputs/apk/debug/xposed-test-module-debug.apk')) {
+        rename { 'xposed-module.apk' }
+    }
+    from(project(':xposed-test-target').layout.buildDirectory.file('outputs/apk/scoped/debug/xposed-test-target-scoped-debug.apk')) {
+        rename { 'xposed-target.apk' }
+    }
+    from(project(':xposed-test-target').layout.buildDirectory.file('outputs/apk/outside/debug/xposed-test-target-outside-debug.apk')) {
+        rename { 'xposed-outside.apk' }
+    }
+    into(layout.buildDirectory.dir('generated/xposedTestAssets'))
+}
+tasks.matching { it.name == 'preDebugAndroidTestBuild' }.configureEach { dependsOn('copyXposedIntegrationFixtures') }
+
+dependencies {
+    implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])
+    implementation project(':Bcore')
+    // Host module discovery directly reads ModuleMetadata; Bcore's implementation
+    // dependency supplies it at runtime, but does not expose it on this compile classpath.
+    implementation project(':xposed-runtime')
+    implementation libs.appcompat
+    // Miuix window dialogs require the NavigationEventDispatcherOwner provided by Activity 1.12+.
+    implementation libs.activity.compose
+    implementation libs.material
+    implementation libs.constraintlayout
+    implementation libs.core.ktx
+    testImplementation libs.junit
+    androidTestImplementation libs.ext.junit
+    androidTestImplementation libs.espresso.core
+    androidTestImplementation "androidx.test:core:1.6.1"
+
+    // Compose & Material 3
+    implementation platform(libs.compose.bom)
+    implementation libs.compose.ui
+    implementation libs.compose.ui.graphics
+    implementation libs.compose.ui.tooling.preview
+    implementation libs.compose.animation
+    implementation libs.compose.foundation
+    implementation libs.compose.runtime.livedata
+    implementation libs.compose.material3
+    implementation libs.compose.material.icons.extended
+    implementation libs.miuix
+    implementation libs.backdrop
+    debugImplementation libs.compose.ui.tooling
+    debugImplementation libs.compose.ui.test.manifest
+    androidTestImplementation platform(libs.compose.bom)
+    androidTestImplementation libs.compose.ui.test.junit4
+
+    // Adaptive & Navigation
+    implementation libs.compose.material3.adaptive
+    implementation libs.compose.material3.adaptive.layout
+    implementation libs.compose.material3.adaptive.navigation
+    implementation libs.compose.material3.adaptive.navigation.suite
+    implementation libs.navigation.compose
+
+    // Lifecycle & ViewModel Compose
+    implementation libs.lifecycle.runtime.ktx
+    implementation libs.lifecycle.runtime.compose
+    implementation libs.lifecycle.viewmodel.ktx
+    implementation libs.lifecycle.viewmodel.compose
+
+    // Coil & DataStore & WorkManager
+    implementation libs.coil.compose
+    implementation libs.datastore.preferences
+    implementation libs.kotlinx.coroutines.android
+    implementation libs.work.runtime
+
+    // Map & Location
+    implementation 'org.osmdroid:osmdroid-android:6.1.11'
+}

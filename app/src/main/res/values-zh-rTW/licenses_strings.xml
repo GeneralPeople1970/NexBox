@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="license_appearance_intro">NexBox 使用的介面程式庫。授權全文可離線檢視；原始碼連結會開啟瀏覽器。</string>
+    <string name="license_xposed_intro">Xposed 模組執行階段所用的程式庫。LSPlant 與 DexBuilder 採用 LGPL-3.0，以可替換的共用程式庫形式隨附。</string>
+    <string name="license_source_code">原始碼</string>
+    <string name="license_view_text">檢視授權</string>
+    <string name="license_hide_text">收起授權</string>
+    <string name="license_read_failed">無法讀取隨附的授權全文。請改用原始碼連結查看上游授權。</string>
+    <string name="license_link_failed">沒有應用程式可以開啟此連結。</string>
+</resources>

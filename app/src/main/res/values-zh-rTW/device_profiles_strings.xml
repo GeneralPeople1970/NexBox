@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_mode_host">宿主裝置資訊</string>
+    <string name="device_mode_template">附加機型範本（未經實機驗證）</string>
+    <string name="device_mode_basic">基本資訊模擬</string>
+    <string name="device_mode_legacy">既有裝置資訊</string>
+    <string name="device_catalog_open">從機型目錄選擇</string>
+    <string name="device_catalog_search">搜尋品牌、型號或裝置代號</string>
+    <string name="device_catalog_templates_only">只顯示具有韌體範本的機型</string>
+    <string name="device_catalog_compatible_only">排除已知不相容的 ABI</string>
+    <string name="device_catalog_count">%1$d 個手機候選</string>
+    <string name="device_catalog_failed">無法載入機型目錄。</string>
+    <string name="device_catalog_fallback">主目錄無法使用，目前僅顯示附加範本。</string>
+    <string name="device_catalog_random">從目前結果隨機選取</string>
+    <string name="device_catalog_use">使用此機型</string>
+    <string name="device_basic_warning">僅模擬基本機型資訊。商品名稱不一定是真實 Build.MODEL；產品名稱及韌體指紋保留宿主值，不變更硬體及 Android 版本。</string>
+    <string name="device_template_warning">使用既有整組裝置欄位，但未經實機驗證，也不保證符合宿主 Android 版本。</string>
+    <string name="device_sdk_hint">目錄未列出目前 SDK。SDK 清單是觀測記錄，不是完整韌體歷史。</string>
+    <string name="device_randomize_ids">僅隨機五類識別碼</string>
+    <string name="device_identity_independent">選擇機型不會變更識別碼與 SIM 設定；儲存後重新啟動目標應用程式生效。</string>
+    <string name="sim_profile_title">虛擬 SIM 設定檔</string>
+    <string name="sim_profile_hint">關閉時沿用原有 SIM 行為；開啟後提供唯讀虛擬 SIM 資訊，不開通真實訂閱、行動網路或簡訊服務。</string>
+    <string name="sim_none">無卡</string>
+    <string name="sim_single">單卡</string>
+    <string name="sim_dual">雙卡</string>
+    <string name="sim_card_count">SIM 設定</string>
+    <string name="sim_slot_title">卡槽 %1$d · 訂閱 %2$d</string>
+    <string name="sim_home_carrier">SIM 所屬業者</string>
+    <string name="sim_network_carrier">漫遊網路業者</string>
+    <string name="sim_phone">選填虛擬手機號碼</string>
+    <string name="sim_phone_hint">留空表示號碼無法取得；填寫時須以 %1$s 開頭並使用完整國際號碼。無法接收簡訊。</string>
+    <string name="sim_roaming">漫遊</string>
+    <string name="sim_randomize_ids">重新產生虛擬 IMSI / ICCID</string>
+    <string name="sim_default_option">卡槽 %1$d · %2$s</string>
+    <string name="sim_default_voice">預設通話卡</string>
+    <string name="sim_default_data">預設數據卡</string>
+    <string name="sim_default_sms">預設簡訊卡</string>
+    <string name="sim_profile_invalid">請檢查 SIM 設定：手機號碼須符合所屬國家的國際號碼格式，預設訂閱須對應有效卡槽。</string>
+</resources>

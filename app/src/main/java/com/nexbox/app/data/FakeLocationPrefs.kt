@@ -1,0 +1,134 @@
+package com.nexbox.app.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.nexbox.app.app.App
+import java.util.concurrent.CancellationException
+import top.niunaijun.blackbox.fake.frameworks.BUserManager
+
+/** Host preferences belong to a profile generation, never to a recyclable numeric id alone. */
+object FakeLocationPrefs {
+    private const val PREFS_NAME = "fake_location"
+    internal val stateStore: FakeLocationPreferenceStore by lazy {
+        FakeLocationPreferenceStore(App.getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+    }
+
+    /** IO-only strict lookup: null means no valid profile; service failures are thrown, not hidden. */
+    fun userIdentity(userId: Int): Long? {
+        if (userId < 0) return null
+        val service = checkNotNull(BUserManager.get().service) { "User service unavailable" }
+        return service.getUserInfo(userId)?.createTime?.takeIf { it > 0 }
+    }
+
+    fun isEnabled(userId: Int): Boolean = withCurrentUser(userId, false) { created ->
+        stateStore.read(userId, created).enabled
+    }
+
+    fun point(userId: Int): Pair<Double, Double>? = withCurrentUser(userId, null) { created ->
+        stateStore.read(userId, created).point?.let { it.latitude to it.longitude }
+    }
+
+    fun setEnabled(userId: Int, enabled: Boolean): Boolean = withCurrentUser(userId, false) { created ->
+        stateStore.save(userId, created, stateStore.read(userId, created).copy(enabled = enabled))
+    }
+
+    fun setPoint(userId: Int, latitude: Double, longitude: Double): Boolean = withCurrentUser(userId, false) { created ->
+        stateStore.save(userId, created, stateStore.read(userId, created).copy(point = FakeLocationPoint(latitude, longitude)))
+    }
+
+    /** Call only after confirmed deletion. An optional generation avoids clearing a reused id. */
+    fun clearUser(userId: Int, createTime: Long? = null): Boolean = try {
+        stateStore.clearUser(userId, createTime)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun <T> withCurrentUser(userId: Int, fallback: T, action: (Long) -> T): T = try {
+        val created = userIdentity(userId)
+        if (userId < 0 || created == null || created <= 0) fallback else action(created)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        fallback
+    }
+}
+
+internal data class SavedFakeLocation(val enabled: Boolean = false, val point: FakeLocationPoint? = null)
+
+internal interface FakeLocationStateStore {
+    fun read(userId: Int, createTime: Long): SavedFakeLocation
+    fun save(userId: Int, createTime: Long, state: SavedFakeLocation): Boolean
+}
+
+/** Pure storage logic. Legacy enabled_$id/lat_$id/lon_$id values have no trustworthy owner. */
+internal class FakeLocationPreferenceStore(private val preferences: SharedPreferences) : FakeLocationStateStore {
+    override fun read(userId: Int, createTime: Long): SavedFakeLocation = synchronized(preferences) {
+        if (userId < 0 || createTime <= 0) return@synchronized SavedFakeLocation()
+        val values = preferences.all
+        val prefix = prefix(userId, createTime)
+        val lat = (values["${prefix}lat"] as? String)?.toDoubleOrNull()
+        val lon = (values["${prefix}lon"] as? String)?.toDoubleOrNull()
+        val point = if (lat != null && lon != null) FakeLocationPoint(lat, lon).takeIf { it.isValid } else null
+        SavedFakeLocation(enabled = values["${prefix}enabled"] as? Boolean ?: false, point = point)
+    }
+
+    override fun save(userId: Int, createTime: Long, state: SavedFakeLocation): Boolean {
+        if (userId < 0 || createTime <= 0 || state.point?.isValid == false) return false
+        val prefix = prefix(userId, createTime)
+        val keys = setOf("${prefix}enabled", "${prefix}lat", "${prefix}lon")
+        return editChecked(keys) {
+            putBoolean("${prefix}enabled", state.enabled)
+            putString("${prefix}lat", state.point?.latitude?.toString())
+            putString("${prefix}lon", state.point?.longitude?.toString())
+        }
+    }
+
+    fun clearUser(userId: Int, createTime: Long? = null): Boolean = synchronized(preferences) {
+        val ownedPrefix = if (createTime == null) "user_${userId}_" else prefix(userId, createTime)
+        val legacy = setOf("enabled_$userId", "lat_$userId", "lon_$userId")
+        val keys = preferences.all.keys.filter { it.startsWith(ownedPrefix) || it in legacy }.toSet()
+        editChecked(keys) { keys.forEach(::remove) }
+    }
+
+    private fun editChecked(keys: Set<String>, edit: SharedPreferences.Editor.() -> Unit): Boolean = synchronized(preferences) {
+        val previous = try {
+            preferences.all
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@synchronized false
+        }
+        var cancellation: CancellationException? = null
+        try {
+            if (preferences.edit().apply(edit).commit()) return@synchronized true
+        } catch (cancelled: CancellationException) {
+            cancellation = cancelled
+        } catch (_: Exception) {
+            // Restore only our keys: commit(false) may still have updated SharedPreferences memory.
+        }
+        try {
+            val rollback = preferences.edit()
+            keys.forEach { key ->
+                when (val value = previous[key]) {
+                    is String -> rollback.putString(key, value)
+                    is Boolean -> rollback.putBoolean(key, value)
+                    is Int -> rollback.putInt(key, value)
+                    is Long -> rollback.putLong(key, value)
+                    is Float -> rollback.putFloat(key, value)
+                    else -> rollback.remove(key)
+                }
+            }
+            rollback.commit()
+        } catch (cancelled: CancellationException) {
+            if (cancellation == null) cancellation = cancelled
+        } catch (_: Exception) {
+            // Failure remains explicit even when the best-effort rollback cannot reach storage.
+        }
+        cancellation?.let { throw it }
+        false
+    }
+
+    private fun prefix(userId: Int, createTime: Long) = "user_${userId}_${createTime}_"
+}
