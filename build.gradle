@@ -17,3 +17,12 @@ ext {
     xVersion = '1.0.0'
     hiddenApiBypass = '4.3'
 }
+
+// Local builds retain both ARM ABIs; CI can request only the ABI it needs.
+def supportedAbis = ['armeabi-v7a', 'arm64-v8a']
+def requestedAbis = providers.gradleProperty('nexboxAbis')
+        .orElse(supportedAbis.join(',')).get().split(',').collect { it.trim() }.unique()
+if (requestedAbis.isEmpty() || requestedAbis.any { !supportedAbis.contains(it) }) {
+    throw new GradleException('nexboxAbis must contain armeabi-v7a and/or arm64-v8a, separated by commas')
+}
+ext.nexboxAbis = requestedAbis

@@ -36,9 +36,22 @@ Configure `sdk.dir` in your local `local.properties`, then run:
 .\gradlew.bat :app:assembleRelease
 ```
 
-Use `./gradlew` on Linux/macOS. APKs are written to `build/debug` and `build/release`, with ABI-specific and universal packages.
-Release signing reads `local.properties`; without a valid keystore, the build warns and uses a debug signature for testing only.
+Use `bash ./gradlew` on Linux/macOS. APKs are written to `build/debug` and `build/release`, with ABI-specific and universal packages by default;
+pass `-PnexboxAbis=arm64-v8a` or `-PnexboxAbis=armeabi-v7a` to compile a single ABI only.
+Release signing reads environment variables first, then `local.properties`; without valid signing settings, local builds warn and use a debug signature for testing only.
 Different signatures cannot be updated in place; do not uninstall an existing app containing important profile data merely to switch builds.
+
+### GitHub Actions
+
+[Android build](.github/workflows/android-build.yml) runs JVM tests and builds ARM64 Debug APKs on pushes to `main` and pull requests.
+Actions → Android build → Run workflow supports `debug` / `release` and ARM64 / v7a / `all`; `all` also includes a universal APK.
+APKs, checksums and build provenance are kept in Actions Artifacts for 7 days; GitHub Releases are not modified automatically.
+Debug builds use a runner-generated test key, so signatures can change between runs and cannot update published release builds.
+
+Signed releases are manual, from `main` only. Configure the repository Actions secrets `NEXBOX_KEYSTORE_BASE64` (the existing release keystore as Base64),
+`NEXBOX_KEYSTORE_PASSWORD`, `NEXBOX_KEY_ALIAS` and `NEXBOX_KEY_PASSWORD`; missing secrets fail the build instead of falling back to a debug key.
+Do not regenerate the release key or commit keys, passwords or `local.properties`. Release obfuscation mappings are retained separately for 30 days for crash analysis.
+Android 12+ does not mean 64-bit-only. A v7a build needs a system with 32-bit support; the current container cannot run native guest apps of a different bitness.
 
 ## Repository scope
 

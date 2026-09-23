@@ -36,9 +36,22 @@ Xposed 支持传统 API 93 / 现代 API 101–102，仅作用于分身应用，�
 .\gradlew.bat :app:assembleRelease
 ```
 
-Linux/macOS 使用 `./gradlew`。APK 输出到 `build/debug` 与 `build/release`，按 ABI 拆分并提供通用包。
-正式签名从 `local.properties` 读取；未配置有效密钥库时会警告并回退 Debug 签名，该包只供测试。
+Linux/macOS 使用 `bash ./gradlew`。APK 输出到 `build/debug` 与 `build/release`，默认按 ABI 拆分并提供通用包；
+加 `-PnexboxAbis=arm64-v8a` 或 `-PnexboxAbis=armeabi-v7a` 可仅编译单一架构。
+正式签名优先读取环境变量，其次读取 `local.properties`；未配置有效密钥库时会警告并回退 Debug 签名，该包只供测试。
 不同签名不能直接覆盖安装；不要为换包而直接卸载含重要分身数据的旧版本。
+
+### GitHub Actions
+
+[Android build](.github/workflows/android-build.yml) 在推送到 `main` 或提交 PR 时运行 JVM 测试并生成 ARM64 Debug APK。
+在 Actions → Android build → Run workflow 可选择 `debug` / `release` 和 ARM64 / v7a / `all`；
+`all` 额外提供通用包。APK、校验和及构建信息保存在 Actions Artifacts（7 天），不会自动修改 GitHub Release。
+Debug 包使用运行器生成的测试签名，不保证不同运行之间可以覆盖安装，也不能覆盖正式发布包。
+
+正式包只允许从 `main` 手动构建，需在仓库 Actions secrets 配置 `NEXBOX_KEYSTORE_BASE64`（现有正式密钥库的 Base64）、
+`NEXBOX_KEYSTORE_PASSWORD`、`NEXBOX_KEY_ALIAS`、`NEXBOX_KEY_PASSWORD`；缺失时直接失败，不回退测试签名。
+不要重新生成正式密钥，不要将密钥、密码或 `local.properties` 提交到仓库；Release 混淆映射单独保留 30 天供崩溃分析。
+Android 12+ 不等于只支持 64 位；32 位包仅用于支持 32 位的系统，当前容器不能跨位数运行含原生库的应用。
 
 ## 仓库范围
 
