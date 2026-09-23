@@ -38,20 +38,40 @@ Xposed 支持传统 API 93 / 现代 API 101–102，仅作用于分身应用，�
 
 Linux/macOS 使用 `bash ./gradlew`。APK 输出到 `build/debug` 与 `build/release`，默认按 ABI 拆分并提供通用包；
 加 `-PnexboxAbis=arm64-v8a` 或 `-PnexboxAbis=armeabi-v7a` 可仅编译单一架构。
+文件名统一为 `NexBox-<版本>-<架构>-<debug或release>.apk`，例如 `NexBox-1.0-arm64-v8a-debug.apk`；
+架构使用 `arm64-v8a`、`armeabi-v7a` 或 `universal`。
 正式签名优先读取环境变量，其次读取 `local.properties`；未配置有效密钥库时会警告并回退 Debug 签名，该包只供测试。
 不同签名不能直接覆盖安装；不要为换包而直接卸载含重要分身数据的旧版本。
 
 ### GitHub Actions
 
-[Android build](.github/workflows/android-build.yml) 在推送到 `main` 或提交 PR 时运行 JVM 测试并生成 ARM64 Debug APK。
-在 Actions → Android build → Run workflow 可选择 `debug` / `release` 和 ARM64 / v7a / `all`；
-`all` 额外提供通用包。APK、校验和及构建信息保存在 Actions Artifacts（7 天），不会自动修改 GitHub Release。
-Debug 包使用运行器生成的测试签名，不保证不同运行之间可以覆盖安装，也不能覆盖正式发布包。
+[Build and publish APKs](.github/workflows/publish-builds.yml) 在每次推送 `main` 时自动构建并发布到 GitHub Releases；
+包括只修改文档的推送。本地仅执行 Git commit 而未推送时，不会触发云端构建。
 
-正式包只允许从 `main` 手动构建，需在仓库 Actions secrets 配置 `NEXBOX_KEYSTORE_BASE64`（现有正式密钥库的 Base64）、
-`NEXBOX_KEYSTORE_PASSWORD`、`NEXBOX_KEY_ALIAS`、`NEXBOX_KEY_PASSWORD`；缺失时直接失败，不回退测试签名。
-不要重新生成正式密钥，不要将密钥、密码或 `local.properties` 提交到仓库；Release 混淆映射单独保留 30 天供崩溃分析。
-Android 12+ 不等于只支持 64 位；32 位包仅用于支持 32 位的系统，当前容器不能跨位数运行含原生库的应用。
+每次在同一个运行器中生成六个 APK，并一起上传到同一个 **Pre-release**：
+
+- Debug：`arm64-v8a`、`armeabi-v7a`、`universal`。
+- Release：`arm64-v8a`、`armeabi-v7a`、`universal`，保留优化和混淆。
+- 统一命名为 `NexBox-<版本>-<架构>-<debug或release>.apk`，例如 `NexBox-1.0-universal-release.apk`。
+
+当前所有包只供测试：工作流显式传入 `-PnexboxTestSigning=true`，六个 APK 共用该运行器的临时 Debug 密钥，
+不读取本地或环境变量中的正式签名，不需要 Actions signing Secrets。不同运行的测试签名可能变化，
+不能保证覆盖安装旧测试包，也不能覆盖旧正式签名包。正式发版时再单独生成并保管正式密钥、调整签名与发布策略；
+不要把密钥、密码或 `local.properties` 提交到仓库，换签名前务必妥善保管重要分身数据。
+
+工作流默认不运行测试。手动运行时勾选 `run_tests` 才执行发布脚本自测和三个模块的 JVM 测试，不连接设备；
+取消 `publish_test_release` 则只构建和上传 Actions Artifact，不发布。手动运行也仅允许选择 `main`。
+本地需要强制使用测试签名时，也可以给构建命令添加 `-PnexboxTestSigning=true`；
+它不能与正式构建要求的 `-PnexboxRequireReleaseSigning=true` 同时使用。
+
+发布前校验六个 APK 的签名一致性、ABI、版本、完整性和混淆映射；全部附件上传到草稿成功后才发布。
+标签 `v<版本>-test.<run-id>.<attempt>` 对每次运行/重试独立，不覆盖现有 `v1.0`、旧测试版或正式版的 Latest 标记，
+也不自动修改 `versionName` / `versionCode`。更新日志从同一历史上最近的已发布版本之后的提交生成，
+正文最多展示最近 100 个提交，并提供完整差异链接；不必另行上传说明文档。
+
+同一发布中包含六个 APK、`SHA256SUMS`、构建信息和 Release 混淆映射。
+Actions Artifact 保留 7 天；**Release 附件不随该期限过期**，保留发布和附件即可继续下载。
+Android 12+ 不等于只支持 64 位；32 位包需要支持 32 位的系统，当前容器不能跨位数运行含原生库的应用。
 
 ## 仓库范围
 

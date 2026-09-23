@@ -1,0 +1,211 @@
+name: Build and publish APKs
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: 'Run JVM and release-tooling tests before building (no device tests)'
+        type: boolean
+        default: false
+      publish_test_release:
+        description: 'Publish all six APKs together as a test pre-release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Each push keeps its own run, including when several commits arrive close together.
+concurrency:
+  group: nexbox-apks-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Debug and Release for both ARM ABIs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RUN_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests && 'true' || 'false' }}
+    outputs:
+      version: ${{ steps.bundle.outputs.version }}
+      artifact_name: ${{ steps.bundle.outputs.artifact_name }}
+      build_attempt: ${{ steps.bundle.outputs.build_attempt }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Require main
+        run: |
+          if [[ "$GITHUB_REF" != 'refs/heads/main' ]]; then
+            echo '::error::This test-release workflow must run from main.'
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle and validate wrapper
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          cmdline-tools-version: '16111833'
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install pinned Android toolchains
+        run: |
+          sdkmanager \
+            'platforms;android-37.0' \
+            'build-tools;35.0.0' \
+            'ndk;27.0.12077973' \
+            'ndk;29.0.14206865' \
+            'cmake;3.31.6'
+
+      - name: Run release-tooling tests
+        if: env.RUN_TESTS == 'true'
+        run: python3 -m unittest discover -s .github/tests -v
+
+      - name: Run JVM tests
+        if: env.RUN_TESTS == 'true'
+        run: |
+          bash ./gradlew --no-daemon --stacktrace --console=plain --max-workers=2 \
+            -PnexboxAbis=armeabi-v7a,arm64-v8a -PnexboxTestSigning=true \
+            :app:testDebugUnitTest :Bcore:testDebugUnitTest :xposed-runtime:testDebugUnitTest
+
+      - name: Build all six APKs using the same temporary test key
+        run: |
+          bash ./gradlew --no-daemon --stacktrace --console=plain --max-workers=2 \
+            -PnexboxAbis=armeabi-v7a,arm64-v8a -PnexboxTestSigning=true \
+            :app:assembleDebug :app:assembleRelease
+
+      - name: Verify APK signatures and common signing certificate
+        id: signing
+        run: |
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/{debug,release}/*.apk)
+          if (( ${#apks[@]} != 6 )); then
+            echo '::error::Expected exactly six APKs (Debug + Release, each with three architectures).'
+            exit 1
+          fi
+          certificate=''
+          for apk in "${apks[@]}"; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" |
+              tee "$RUNNER_TEMP/nexbox-apk-signature.txt"
+            digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/nexbox-apk-signature.txt")
+            if [[ ! "$digest" =~ ^[0-9a-f]{64}$ || ( -n "$certificate" && "$certificate" != "$digest" ) ]]; then
+              echo '::error::APK signing certificates do not match.'
+              exit 1
+            fi
+            certificate="$digest"
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" |
+              sed -n -E '/^(package|sdkVersion|targetSdkVersion|native-code):/p'
+          done
+          printf 'certificate=%s\n' "$certificate" >> "$GITHUB_OUTPUT"
+
+      - name: Validate and collect the complete release bundle
+        id: bundle
+        env:
+          SIGNING_CERT_SHA256: ${{ steps.signing.outputs.certificate }}
+        run: |
+          python3 .github/scripts/release_bundle.py collect \
+            --apk-root app/build/outputs/apk --output-dir build/ci-release \
+            --mapping app/build/outputs/mapping/release/mapping.txt
+          {
+            printf '### NexBox Debug + Release\n\n'
+            printf 'Six APKs: arm64-v8a, armeabi-v7a and universal for both build types.\n\n'
+            printf 'All use the same temporary Debug signing key; Release still enables optimization and obfuscation.\n\n'
+            printf 'Tests requested: `%s`. No device tests are run.\n' "$RUN_TESTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the complete APK bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.bundle.outputs.artifact_name }}
+          path: build/ci-release/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload requested test results
+        if: always() && env.RUN_TESTS == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NexBox-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            Bcore/build/test-results/testDebugUnitTest/
+            xposed-runtime/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 7
+
+  publish:
+    name: Publish all APKs to one test release
+    needs: build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || inputs.publish_test_release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      NEXBOX_VERSION: ${{ needs.build.outputs.version }}
+      NEXBOX_BUILD_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact commit and release history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the complete bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: release-artifacts
+
+      - name: Verify every attachment checksum
+        working-directory: release-artifacts
+        run: sha256sum --check --strict SHA256SUMS
+
+      - name: Validate provenance and generate commit-based notes
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/release_bundle.py notes --bundle-dir release-artifacts
+
+      - name: Upload all attachments before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.notes.outputs.tag }}
+        run: |
+          # Unique run/attempt tags never overwrite v1.0 or an earlier test release.
+          # If any upload fails, the release remains an unpublished draft.
+          gh release create "$RELEASE_TAG" release-artifacts/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "NexBox $NEXBOX_VERSION - Debug + Release #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            --notes-file "$RUNNER_TEMP/nexbox-release-notes.md" \
+            --draft --prerelease --latest=false
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          {
+            printf '### Test release published\n\n'
+            printf '[%s](%s/%s/releases/tag/%s)\n\n' "$RELEASE_TAG" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RELEASE_TAG"
+            printf 'Debug and Release APKs share this release. Release attachments do not expire with the 7-day Actions artifact.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

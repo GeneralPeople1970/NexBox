@@ -10,14 +10,16 @@ plugins {
 // CI 优先读取环境变量，本地仍可使用已忽略的 local.properties。
 // 普通本地构建缺少签名时保留 debug 回退；正式 CI 构建必须传入
 // -PnexboxRequireReleaseSigning=true，禁止误产出 debug 签名的 release 包。
+// 测试发布显式传入 -PnexboxTestSigning=true；忽略正式签名配置，两个构建类型共用 Debug 密钥。
 // ---------------------------------------------------------------------------
+def useTestSigning = providers.gradleProperty('nexboxTestSigning').orElse('false').get().toBoolean()
 def keystoreProps = new Properties()
 def keystorePropsFile = rootProject.file("local.properties")
-if (keystorePropsFile.exists()) {
+if (!useTestSigning && keystorePropsFile.exists()) {
     keystorePropsFile.withInputStream { keystoreProps.load(it) }
 }
 def signingValue = { String name ->
-    providers.environmentVariable(name).orNull ?: keystoreProps.getProperty(name)
+    useTestSigning ? null : (providers.environmentVariable(name).orNull ?: keystoreProps.getProperty(name))
 }
 def releaseStorePath = signingValue("NEXBOX_KEYSTORE_PATH")
 def releaseStorePassword = signingValue("NEXBOX_KEYSTORE_PASSWORD")
@@ -102,7 +104,8 @@ android {
 
     applicationVariants.configureEach { variant ->
         variant.outputs.configureEach { output ->
-            output.outputFileName = "NexBox_${variant.versionName}_${output.baseName}.apk"
+            def abi = output.getFilter(com.android.build.OutputFile.ABI) ?: 'universal'
+            output.outputFileName = "NexBox-${variant.versionName}-${abi}-${variant.buildType.name}.apk"
         }
         def buildTypeName = variant.buildType.name
         variant.assembleProvider.configure { assembleTask ->
@@ -121,7 +124,9 @@ def nexboxGalleryAssetsDir = layout.buildDirectory.dir("generated/nexboxGalleryA
 // 让「release 包其实是 debug 签名」这件事变得显式，而不是静默产出
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     doFirst {
-        if (!hasReleaseKeystore) {
+        if (useTestSigning) {
+            logger.warn("NexBox: 本次 Release 使用显式指定的 DEBUG 测试签名，保留优化与混淆，不可用于正式分发。")
+        } else if (!hasReleaseKeystore) {
             logger.warn("NexBox: 缺少有效 release 签名配置（环境变量或 local.properties 的 NEXBOX_*），" +
                     "本次 release APK 将使用 DEBUG 签名，不可用于正式分发。")
         }
