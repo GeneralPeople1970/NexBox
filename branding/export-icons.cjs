@@ -86,7 +86,8 @@ async function main() {
   // Match the launcher's 72/108 visible viewport, not the padded adaptive layer.
   const raster = (input, size) => sharp(Buffer.from(input), { density: 384 })
     .resize(size, size).png({ compressionLevel: 9 }).toBuffer();
-  await emit('docs/images/icon.png', await raster(source, 1024));
+  // Local documentation is not versioned, so source checks must not require its preview.
+  if (!check) await emit('docs/images/icon.png', await raster(source, 1024));
   // Store artwork must be full bleed: Google Play applies its own corner mask.
   await emit('branding/icon-512.png', await raster(source.replace('rx="16"', 'rx="0"'), 512));
 

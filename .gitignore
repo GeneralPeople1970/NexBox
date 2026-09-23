@@ -1,7 +1,7 @@
 # ============================================================
 # NexBox .gitignore
-# 保留运行源码、生产资源、必要内置依赖、自测源码与当前项目文档。
-# 构建/测试产物、第三方离线资料、IDE 与本地环境文件不上传。
+# Git 只维护源码、自测代码、必要资源/依赖、构建工具、许可证和根目录 README。
+# 项目指导文档、个人笔记、测试报告、构建产物及本地环境文件仅保存在本地。
 # ============================================================
 
 # ---------- Gradle ----------
@@ -63,10 +63,14 @@ __pycache__/
 .venv/
 .tmp_*
 
-# 第三方参考只维护官方入口，不保存下载镜像、生成索引和视觉对照图。
-/docs/reference/*
-!/docs/reference/README.md
-/docs/images/style-showcase/
+# 本地项目指导资料：不上传，也不要为取消跟踪而删除本地文件。
+/docs/
+/notes/
+/plans/
+/reports/
+AGENTS.md
+CLAUDE.md
+/xposed-runtime/src/main/cpp/third_party/README.md
 
 # 临时验收文件应写到 build/；根目录的临时副本同样不上传。
 /test-artifacts/
