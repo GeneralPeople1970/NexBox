@@ -1,8 +1,9 @@
 package com.nexbox.app.view.base
 
+import com.nexbox.app.util.NexLog
+
 import android.app.Application
 import android.net.Uri
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,7 @@ class NexBoxImportViewModel(application: Application) : AndroidViewModel(applica
         if (mutableState.value.importing) return false
         if (mutableState.value.uris.isNotEmpty() && !replace) return true
         mutableState.value = NexBoxImportState(kind = kind, uris = uris.distinct())
+        NexLog.i("MediaImport", "action=prepare count=${uris.distinct().size} kind=$kind replace=$replace")
         return true
     }
 
@@ -65,6 +67,7 @@ class NexBoxImportViewModel(application: Application) : AndroidViewModel(applica
         if (request.importing || request.completed || request.uris.isEmpty()) return
         mutableState.value = request.copy(userId = userId, importing = true)
         viewModelScope.launch {
+            val operation = NexLog.operation("MediaImport", "importBatch", "userId=$userId count=${request.uris.size} kind=${request.kind}")
             var successful = 0
             try {
                 withContext(Dispatchers.IO) {
@@ -79,10 +82,11 @@ class NexBoxImportViewModel(application: Application) : AndroidViewModel(applica
                                 NexBoxImportKind.APK -> BlackBoxCore.get().installPackageAsUser(uri, userId).success
                             }
                             if (imported) successful++
+                            operation.step("item", "index=${index + 1} success=$imported")
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            Log.w("NexBoxImport", "Could not import item ${index + 1}", e)
+                            NexLog.w("MediaImport", "op=${operation.id} userId=$userId item=${index + 1} failed", e)
                         }
                         mutableState.value = mutableState.value.copy(processed = index + 1)
                     }
@@ -92,10 +96,12 @@ class NexBoxImportViewModel(application: Application) : AndroidViewModel(applica
                     }
                 }
             } catch (e: CancellationException) {
+                operation.fail(e)
                 throw e
             } catch (e: Exception) {
-                Log.w("NexBoxImport", "Could not finalize import", e)
+                operation.fail(e, "successful=$successful")
             } finally {
+                operation.finish(successful == request.uris.size, "successful=$successful total=${request.uris.size}")
                 mutableState.value = mutableState.value.copy(
                     importing = false, completed = true,
                     result = NexBoxImportResult(userId, successful)

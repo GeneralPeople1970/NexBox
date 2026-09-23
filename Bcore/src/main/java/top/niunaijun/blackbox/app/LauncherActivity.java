@@ -12,7 +12,6 @@ import androidx.annotation.Nullable;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.R;
 import top.niunaijun.blackbox.utils.Slog;
-import android.util.Log;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.view.animation.OvershootInterpolator;
@@ -98,7 +97,7 @@ public class LauncherActivity extends Activity {
                     if (label != null) appName = label.toString();
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Failed to load app icon or name for " + packageName + ": " + e.getMessage());
+                Slog.w(TAG, "Failed to load app icon or name for " + packageName + ": " + e.getMessage(), e);
             }
             setContentView(R.layout.activity_launcher);
             ImageView iconView = findViewById(R.id.iv_icon);
@@ -147,14 +146,14 @@ public class LauncherActivity extends Activity {
             
             return BlackBoxCore.getBPackageManager().getPackageInfo(packageName, 0, userId);
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to get package info for " + packageName + " (attempt 1): " + e.getMessage());
+            Slog.w(TAG, "Failed to get package info for " + packageName + " (attempt 1): " + e.getMessage(), e);
             
             try {
                 
                 return BlackBoxCore.getBPackageManager().getPackageInfo(packageName, 
                     android.content.pm.PackageManager.GET_META_DATA, userId);
             } catch (Exception e2) {
-                Slog.w(TAG, "Failed to get package info for " + packageName + " (attempt 2): " + e2.getMessage());
+                Slog.w(TAG, "Failed to get package info for " + packageName + " (attempt 2): " + e2.getMessage(), e2);
                 
                 try {
                     
@@ -175,7 +174,7 @@ public class LauncherActivity extends Activity {
                         return fallbackInfo;
                     }
                 } catch (Exception e3) {
-                    Slog.w(TAG, "Failed to get application info for " + packageName + ": " + e3.getMessage());
+                    Slog.w(TAG, "Failed to get application info for " + packageName + ": " + e3.getMessage(), e3);
                 }
             }
         }
@@ -203,7 +202,7 @@ public class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     try {
                         
-                        Slog.e(TAG, "Failed to launch app: " + e.getMessage());
+                        Slog.e(TAG, "Failed to launch app: " + e.getMessage(), e);
                     } catch (Exception uiException) {
                         Slog.e(TAG, "Error showing error message", uiException);
                     }

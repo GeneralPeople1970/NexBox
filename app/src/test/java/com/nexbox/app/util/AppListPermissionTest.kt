@@ -10,6 +10,30 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class AppListPermissionTest {
+    @Test fun unsupportedRomsNeverCheckOrRequestTheVendorPermission() {
+        var checked = false
+        val result = AppListPermission.inspectMiui({ false }, { checked = true; false })
+        assertEquals(MiuiAppListPermission.UNSUPPORTED, result)
+        assertFalse(checked)
+        assertTrue(HostAppListAccess(AppListPermissionState.UNKNOWN, result).canEnumerate)
+    }
+
+    @Test fun supportedPermissionMustBeGrantedBeforeHostEnumeration() {
+        listOf(false, true).forEach { granted ->
+            val state = AppListPermission.inspectMiui({ true }, { granted })
+            assertEquals(granted, HostAppListAccess(AppListPermissionState.GRANTED, state).canEnumerate)
+            assertEquals(if (granted) MiuiAppListPermission.GRANTED else MiuiAppListPermission.DENIED, state)
+        }
+    }
+
+    @Test fun failedCapabilityLookupIsNotTreatedAsUnsupportedAndCancellationEscapes() {
+        val state = AppListPermission.inspectMiui({ throw SecurityException("unavailable") }, { true })
+        assertEquals(MiuiAppListPermission.UNKNOWN, state)
+        assertFalse(HostAppListAccess(AppListPermissionState.GRANTED, state).canEnumerate)
+        val cancellation = CancellationException("gone")
+        try { AppListPermission.inspectMiui({ throw cancellation }, { true }); fail("must escape") }
+        catch (actual: CancellationException) { assertSame(cancellation, actual) }
+    }
     @Test
     fun oldAndroidDoesNotCheckANonexistentQueryPermission() {
         var checked = false

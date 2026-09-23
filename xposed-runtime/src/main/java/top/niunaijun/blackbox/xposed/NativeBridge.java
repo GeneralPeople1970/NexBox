@@ -1,7 +1,7 @@
 package top.niunaijun.blackbox.xposed;
 
+
 import android.os.Build;
-import android.util.Log;
 
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
@@ -13,6 +13,7 @@ public final class NativeBridge {
     private static boolean attempted;
     private static boolean available;
     private static String error = "Runtime has not been initialized in a guest process";
+    private static String nativeInitializationDetail = "";
 
     private NativeBridge() {}
 
@@ -21,23 +22,25 @@ public final class NativeBridge {
         attempted = true;
         if (!RuntimeCapabilities.supportsAndroid(Build.VERSION.SDK_INT)) {
             error = "Unsupported Android API " + Build.VERSION.SDK_INT;
-            Log.w(TAG, "NativeBridge init refused: " + error);
+            RuntimeLog.w(TAG, "NativeBridge init refused: " + error);
             return false;
         }
         if (!RuntimeCapabilities.supportsDeviceAbi(Build.SUPPORTED_ABIS)) {
             error = "NexBox ART hooks require a native ARM device" + abiDiagnostic();
-            Log.w(TAG, "NativeBridge init refused: " + error);
+            RuntimeLog.w(TAG, "NativeBridge init refused: " + error);
             return false;
         }
         try {
             System.loadLibrary("nexbox_xposed");
             available = nativeReady();
-            error = available ? "" : "LSPlant could not initialize ART hooks" + abiDiagnostic();
+            error = available ? "" : (nativeInitializationDetail.isEmpty()
+                    ? "LSPlant could not initialize ART hooks" : nativeInitializationDetail) + abiDiagnostic();
         } catch (Throwable failure) {
             error = failure.getClass().getSimpleName() + ": " + failure.getMessage();
+            RuntimeLog.e(TAG, "Native library initialization failed" + abiDiagnostic(), failure);
         }
-        if (available) Log.i(TAG, "NativeBridge ready: LSPlant ART hooks initialized");
-        else Log.e(TAG, "NativeBridge init failed: " + error);
+        if (available) RuntimeLog.i(TAG, "NativeBridge ready: LSPlant ART hooks initialized");
+        else RuntimeLog.e(TAG, "NativeBridge init failed: " + error);
         return available;
     }
 
@@ -59,6 +62,13 @@ public final class NativeBridge {
     }
 
     public static synchronized String getError() { return error; }
+
+    /** JNI reports through the same gated/redacted sink, never directly to Logcat. */
+    @SuppressWarnings("unused")
+    private static void reportInitializationFailure(String detail, Throwable cause) {
+        nativeInitializationDetail = detail;
+        RuntimeLog.e(TAG, detail + abiDiagnostic(), cause);
+    }
 
     public static synchronized void requireAvailable() {
         if (!available) throw new IllegalStateException(error);

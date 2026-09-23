@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.device;
 
+import top.niunaijun.blackbox.utils.OperationLog;
+
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
@@ -108,34 +110,40 @@ public final class DeviceSpoofManager {
     }
 
     public static void initializeUser(int userId, long created) {
-        if (!generationPrefs(userId, created).edit().clear().putBoolean("initialized", true).commit()) {
-            throw new IllegalStateException("Could not initialize device profile");
-        }
+        OperationLog.call(TAG, "initializeProfile", "userId=" + userId + " generation=" + created, () -> {
+            if (!generationPrefs(userId, created).edit().clear().putBoolean("initialized", true).commit()) {
+                throw new IllegalStateException("Could not initialize device profile");
+            }
+            return null;
+        });
     }
 
     public static void removeUser(int userId) {
-        Context context = BlackBoxCore.getContext();
-        SharedPreferences old = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        SharedPreferences.Editor edit = old.edit();
-        for (String key : old.getAll().keySet()) if (belongsToUser(key, userId)) edit.remove(key);
-        if (!edit.commit()) throw new IllegalStateException("Could not clear legacy device profile");
-        File preferencesDir = new File(context.getApplicationInfo().dataDir, "shared_prefs");
-        File[] files = preferencesDir.listFiles();
-        if (files == null && preferencesDir.exists()) {
-            throw new IllegalStateException("Could not enumerate device profiles");
-        }
-        java.util.Set<String> names = new java.util.HashSet<>();
-        if (files != null) for (File file : files) {
-            String name = file.getName();
-            if (!name.startsWith(PREFS_NAME + "_" + userId + "_")) continue;
-            if (name.endsWith(".xml.bak")) names.add(name.substring(0, name.length() - 8));
-            else if (name.endsWith(".xml")) names.add(name.substring(0, name.length() - 4));
-        }
-        for (String name : names) {
-            if (!context.deleteSharedPreferences(name)) {
-                throw new IllegalStateException("Could not remove device profile " + name);
+        OperationLog.call(TAG, "removeProfile", "userId=" + userId, () -> {
+            Context context = BlackBoxCore.getContext();
+            SharedPreferences old = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences.Editor edit = old.edit();
+            for (String key : old.getAll().keySet()) if (belongsToUser(key, userId)) edit.remove(key);
+            if (!edit.commit()) throw new IllegalStateException("Could not clear legacy device profile");
+            File preferencesDir = new File(context.getApplicationInfo().dataDir, "shared_prefs");
+            File[] files = preferencesDir.listFiles();
+            if (files == null && preferencesDir.exists()) {
+                throw new IllegalStateException("Could not enumerate device profiles");
             }
-        }
+            java.util.Set<String> names = new java.util.HashSet<>();
+            if (files != null) for (File file : files) {
+                String name = file.getName();
+                if (!name.startsWith(PREFS_NAME + "_" + userId + "_")) continue;
+                if (name.endsWith(".xml.bak")) names.add(name.substring(0, name.length() - 8));
+                else if (name.endsWith(".xml")) names.add(name.substring(0, name.length() - 4));
+            }
+            for (String name : names) {
+                if (!context.deleteSharedPreferences(name)) {
+                    throw new IllegalStateException("Could not remove device profile " + name);
+                }
+            }
+            return null;
+        });
     }
 
     public static DeviceSpoofProfile getProfile(int userId) {
@@ -258,16 +266,22 @@ public final class DeviceSpoofManager {
     }
 
     public static void saveUserProfile(int userId, String manufacturer, String model, String androidId) {
-        DeviceSpoofProfile profile = editProfile(userId, getProfile(userId), manufacturer, model, androidId);
-        saveProfileInternal("", userId, profile);
+        OperationLog.call(TAG, "saveUserProfile", "userId=" + userId, () -> {
+            DeviceSpoofProfile profile = editProfile(userId, getProfile(userId), manufacturer, model, androidId);
+            saveProfileInternal("", userId, profile);
+            return null;
+        });
     }
 
     /** Saves the whole draft and its user-wide eSIM switch in one preferences transaction. */
     public static void saveUserProfile(int userId, DeviceSpoofProfile profile, boolean esimEnabled) {
-        if (!profileEditor("", userId, profile)
-                .putBoolean(KEY_ESIM_ENABLED + userId, esimEnabled).commit()) {
-            throw new IllegalStateException("Could not save device profile");
-        }
+        OperationLog.call(TAG, "saveUserProfile", "userId=" + userId + " esimEnabled=" + esimEnabled, () -> {
+            if (!profileEditor("", userId, profile)
+                    .putBoolean(KEY_ESIM_ENABLED + userId, esimEnabled).commit()) {
+                throw new IllegalStateException("Could not save device profile");
+            }
+            return null;
+        });
     }
 
     public static boolean isEsimSpoofEnabled(int userId) {
@@ -288,16 +302,22 @@ public final class DeviceSpoofManager {
     }
 
     public static void saveAppProfile(String packageName, int userId, DeviceSpoofProfile profile) {
-        if (TextUtils.isEmpty(packageName) || profile == null) {
-            return;
-        }
-        saveProfileInternal(packageName, userId, profile);
+        OperationLog.call(TAG, "saveAppProfile", "userId=" + userId + " package=" + packageName, () -> {
+            if (TextUtils.isEmpty(packageName) || profile == null) {
+                Slog.w(TAG, "action=saveAppProfile skipped=invalid_input userId=" + userId);
+                return null;
+            }
+            saveProfileInternal(packageName, userId, profile);
+            return null;
+        });
     }
 
     public static DeviceSpoofProfile randomizeAppProfile(String packageName, int userId) {
-        DeviceSpoofProfile randomProfile = generateRandomProfile().withSimProfile(getAppProfile(packageName, userId).simProfile);
-        saveAppProfile(packageName, userId, randomProfile);
-        return randomProfile;
+        return OperationLog.call(TAG, "randomizeAppProfile", "userId=" + userId + " package=" + packageName, () -> {
+            DeviceSpoofProfile randomProfile = generateRandomProfile().withSimProfile(getAppProfile(packageName, userId).simProfile);
+            saveAppProfile(packageName, userId, randomProfile);
+            return randomProfile;
+        });
     }
 
     private static void saveProfileInternal(String packageName, int userId, DeviceSpoofProfile profile) {
@@ -311,7 +331,11 @@ public final class DeviceSpoofManager {
         if (simError != null) throw new IllegalArgumentException(simError);
         String keyPrefix = TextUtils.isEmpty(packageName) ? "" : (APP_PREFIX + packageName + "_" + userId + "_");
         String suffix = TextUtils.isEmpty(packageName) ? String.valueOf(userId) : "";
-        return prefs(userId).edit()
+        long created = identity(userId);
+        Slog.i(TAG, "action=writeProfile userId=" + userId + " generation=" + created + " package=" + packageName
+                + " buildMode=" + profile.buildMode + " catalog=" + profile.catalogId
+                + " simEnabled=" + profile.simProfile.enabled + " simCards=" + profile.simProfile.cards.size());
+        return prefs(userId, created).edit()
                 .putString(keyPrefix + KEY_MANUFACTURER + suffix, profile.manufacturer)
                 .putString(keyPrefix + KEY_BRAND + suffix, profile.brand)
                 .putString(keyPrefix + KEY_MODEL + suffix, profile.model)
@@ -329,25 +353,28 @@ public final class DeviceSpoofManager {
     }
 
     public static void resetToDefaults(int userId) {
-        if (!prefs(userId).edit()
-                .remove(KEY_MANUFACTURER + userId)
-                .remove(KEY_BRAND + userId)
-                .remove(KEY_MODEL + userId)
-                .remove(KEY_DEVICE + userId)
-                .remove(KEY_PRODUCT + userId)
-                .remove(KEY_FINGERPRINT + userId)
-                .remove(KEY_SERIAL + userId)
-                .remove(KEY_ANDROID_ID + userId)
-                .remove(KEY_IMEI + userId)
-                .remove(KEY_MAC + userId)
-                .remove(KEY_OAID + userId)
-                .remove(KEY_ESIM_ENABLED + userId)
-                .remove(KEY_CATALOG_ID + userId)
-                .remove(KEY_BUILD_MODE + userId)
-                .remove(KEY_SIM_PROFILE + userId)
-                .commit()) {
-            throw new IllegalStateException("Could not reset device profile");
-        }
+        OperationLog.call(TAG, "resetProfile", "userId=" + userId, () -> {
+            if (!prefs(userId).edit()
+                    .remove(KEY_MANUFACTURER + userId)
+                    .remove(KEY_BRAND + userId)
+                    .remove(KEY_MODEL + userId)
+                    .remove(KEY_DEVICE + userId)
+                    .remove(KEY_PRODUCT + userId)
+                    .remove(KEY_FINGERPRINT + userId)
+                    .remove(KEY_SERIAL + userId)
+                    .remove(KEY_ANDROID_ID + userId)
+                    .remove(KEY_IMEI + userId)
+                    .remove(KEY_MAC + userId)
+                    .remove(KEY_OAID + userId)
+                    .remove(KEY_ESIM_ENABLED + userId)
+                    .remove(KEY_CATALOG_ID + userId)
+                    .remove(KEY_BUILD_MODE + userId)
+                    .remove(KEY_SIM_PROFILE + userId)
+                    .commit()) {
+                throw new IllegalStateException("Could not reset device profile");
+            }
+            return null;
+        });
     }
 
     public static void applyToCurrentProcess(int userId) {
@@ -371,7 +398,7 @@ public final class DeviceSpoofManager {
             SimPropertySpoofer.apply(profile.simProfile);
             Slog.d(TAG, "Applied device spoof for package " + appPackage + " (user " + userId + "): " + profile.manufacturer + " " + profile.model);
         } catch (Throwable e) {
-            Slog.w(TAG, "Failed to apply device spoof for user " + userId + ": " + e.getMessage());
+            Slog.w(TAG, "Failed to apply device spoof for user " + userId + ": " + e.getMessage(), e);
         }
     }
 

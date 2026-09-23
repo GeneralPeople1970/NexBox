@@ -59,7 +59,7 @@ public class IXiaomiSettingsProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Xiaomi getStringForUser hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Xiaomi getStringForUser hook: " + e.getMessage(), e);
                 
                 return getSafeDefaultForXiaomiSettings();
             }
@@ -86,7 +86,7 @@ public class IXiaomiSettingsProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Xiaomi getString hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Xiaomi getString hook: " + e.getMessage(), e);
                 
                 return getSafeDefaultForXiaomiSettings();
             }
@@ -113,7 +113,7 @@ public class IXiaomiSettingsProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Xiaomi getIntForUser hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Xiaomi getIntForUser hook: " + e.getMessage(), e);
                 
                 return getSafeDefaultIntForXiaomiSettings();
             }
@@ -140,7 +140,7 @@ public class IXiaomiSettingsProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Xiaomi getInt hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Xiaomi getInt hook: " + e.getMessage(), e);
                 
                 return getSafeDefaultIntForXiaomiSettings();
             }
@@ -167,7 +167,7 @@ public class IXiaomiSettingsProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Xiaomi Global.getStringForUser hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Xiaomi Global.getStringForUser hook: " + e.getMessage(), e);
                 
                 return getSafeDefaultForXiaomiSettings();
             }
@@ -194,7 +194,7 @@ public class IXiaomiSettingsProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Xiaomi Global.getString hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Xiaomi Global.getString hook: " + e.getMessage(), e);
                 
                 return getSafeDefaultForXiaomiSettings();
             }

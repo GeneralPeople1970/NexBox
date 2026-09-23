@@ -1,8 +1,9 @@
 package com.nexbox.app.util
 
+import com.nexbox.app.util.NexLog
+
 import android.app.ActivityManager
 import android.content.Context
-import android.util.Log
 import com.nexbox.app.app.App
 
 /**
@@ -87,7 +88,7 @@ object MemoryManager {
             cachedAt = now
             mi
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting memory info: ${e.message}")
+            NexLog.e(TAG, "Error getting memory info: ${e.message}", e)
             null
         }
     }

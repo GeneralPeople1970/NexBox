@@ -1,9 +1,12 @@
 package com.nexbox.app.data
 
+import com.nexbox.app.util.NexLog
+import com.nexbox.app.util.LogPrivacy
+
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.ContentResolver
 import android.net.Uri
-import android.util.Log
 import androidx.lifecycle.MutableLiveData
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
@@ -11,15 +14,20 @@ import top.niunaijun.blackbox.fake.frameworks.BUserManager
 import top.niunaijun.blackbox.utils.AbiUtils
 import com.nexbox.app.R
 import com.nexbox.app.app.AppManager
+import com.nexbox.app.app.App
 import com.nexbox.app.bean.AppInfo
 import com.nexbox.app.bean.InstalledAppBean
 import com.nexbox.app.util.MemoryManager
+import com.nexbox.app.util.AppListPermission
+import com.nexbox.app.util.HostAppListAccessException
+import java.util.concurrent.atomic.AtomicLong
 import com.nexbox.app.util.getString
 
 
 class AppsRepository {
     val TAG: String = "AppsRepository"
-    private var mInstalledList = mutableListOf<AppInfo>()
+    private val mInstalledList = mutableListOf<InstalledAppBean>()
+    private val hostVersion = HostPreviewVersion()
 
     /**
      * 宿主应用列表是否已扫描过。
@@ -28,17 +36,19 @@ class AppsRepository {
      * 以进程级单例持有，而 ViewModel 是按导航条目创建的——放在 ViewModel 里会导致
      * 每次进入应用选择器都重新遍历一遍所有 APK 读 ABI，而列表内容是一样的。
      */
-    @Volatile
-    private var mHostPreviewLoaded = false
+    fun isHostPreviewLoaded(): Boolean = hostVersion.isLoaded
 
-    fun isHostPreviewLoaded(): Boolean = mHostPreviewLoaded
+    /** Invalidate without waiting for a blocking APK scan on the UI thread. */
+    fun invalidateHostPreview() {
+        hostVersion.invalidate()
+    }
 
 
     private fun safeLoadAppLabel(applicationInfo: ApplicationInfo): String {
         return try {
             BlackBoxCore.getPackageManager().getApplicationLabel(applicationInfo).toString()
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to load label for ${applicationInfo.packageName}: ${e.message}")
+            NexLog.w(TAG, "Failed to load label for ${applicationInfo.packageName}: ${e.message}", e)
             applicationInfo.packageName
         }
     }
@@ -50,7 +60,7 @@ class AppsRepository {
         return try {
 
             if (MemoryManager.shouldSkipIconLoading()) {
-                Log.w(
+                NexLog.w(
                         TAG,
                         "Memory pressure, deferring icon for ${applicationInfo.packageName}"
                 )
@@ -73,9 +83,9 @@ class AppsRepository {
                                 scaledBitmap
                         )
                     } catch (e: Exception) {
-                        Log.w(
+                        NexLog.w(
                                 TAG,
-                                "Failed to scale icon for ${applicationInfo.packageName}: ${e.message}"
+                                "Failed to scale icon for ${applicationInfo.packageName}: ${e.message}", e
                         )
                         icon
                     }
@@ -86,63 +96,72 @@ class AppsRepository {
                 icon
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to load icon for ${applicationInfo.packageName}: ${e.message}")
+            NexLog.w(TAG, "Failed to load icon for ${applicationInfo.packageName}: ${e.message}", e)
             null
         }
     }
 
     fun previewInstallList(): Boolean {
         return try {
+            AppListPermission.requireHostAccess(App.getContext())
+            val revision = hostVersion.current
             synchronized(mInstalledList) {
-                val installedApplications: List<ApplicationInfo?> =
-                        BlackBoxCore.getPackageManager().getInstalledApplications(0)
-                val installedList = mutableListOf<AppInfo>()
+                val installedPackages: List<PackageInfo?> =
+                        BlackBoxCore.getPackageManager().getInstalledPackages(0)
+                val installedList = mutableListOf<InstalledAppBean>()
 
-                for (installedApplication in validPackageEntries(installedApplications) { it.packageName }) {
+                for (installedPackage in validPackageEntries(installedPackages) { it.packageName }) {
+                    val installedApplication = installedPackage.applicationInfo ?: continue
                     try {
-                        val file = File(installedApplication.sourceDir)
-
-                        if ((installedApplication.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
-                                continue
+                        val source = installedApplication.sourceDir ?: continue
+                        val file = File(source)
 
                         if (!AbiUtils.isSupport(file)) continue
 
 
                         if (BlackBoxCore.get().isBlackBoxApp(installedApplication.packageName)) {
-                            Log.d(
+                            NexLog.d(
                                     TAG,
                                     "Filtering out NexBox app: ${installedApplication.packageName}"
                             )
                             continue
                         }
 
-                        val isXpModule = false
-
                         val info =
-                                AppInfo(
+                                InstalledAppBean(
                                         safeLoadAppLabel(installedApplication),
                                         safeLoadAppIcon(
                                                 installedApplication
                                         ),
                                         installedApplication.packageName,
-                                        installedApplication.sourceDir,
-                                        isXpModule
+                                        source,
+                                        isSystemApp = (installedApplication.flags and
+                                            (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,
+                                        apkSizeBytes = installedApkSize(source, installedApplication.splitSourceDirs),
+                                        firstInstallTime = installedPackage.firstInstallTime.takeIf { it > 0 },
+                                        lastUpdateTime = installedPackage.lastUpdateTime.takeIf { it > 0 }
                                 )
                         installedList.add(info)
                     } catch (e: Exception) {
-                        Log.e(
+                        NexLog.e(
                                 TAG,
-                                "Error processing app ${installedApplication.packageName}: ${e.message}"
+                                "Error processing app ${installedApplication.packageName}: ${e.message}", e
                         )
                     }
                 }
+                AppListPermission.requireHostAccess(App.getContext())
+                check(hostVersion.current == revision) { "Host application access changed during scan" }
                 this.mInstalledList.clear()
                 this.mInstalledList.addAll(installedList)
-                mHostPreviewLoaded = true
+                // An invalidation between the check and this publication must still win.
+                hostVersion.markLoaded(revision)
             }
             true
+        } catch (e: HostAppListAccessException) {
+            invalidateHostPreview()
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Error in previewInstallList: ${e.message}")
+            NexLog.e(TAG, "Error in previewInstallList: ${e.message}", e)
             false
         }
     }
@@ -156,7 +175,7 @@ class AppsRepository {
             loadingLiveData.postValue(true)
             appsLiveData.postValue(getInstalledAppList(userID))
         } catch (e: Exception) {
-            Log.e(TAG, "Error in getInstalledAppList: ${e.message}")
+            NexLog.e(TAG, "Error in getInstalledAppList: ${e.message}", e)
             appsLiveData.postValue(emptyList())
         } finally {
             loadingLiveData.postValue(false)
@@ -165,6 +184,8 @@ class AppsRepository {
 
     /** Metadata stays cached, but a temporarily deferred icon is never a permanent cache hit. */
     fun getInstalledAppList(userID: Int): List<InstalledAppBean> = synchronized(mInstalledList) {
+        AppListPermission.requireHostAccess(App.getContext())
+        check(isHostPreviewLoaded()) { "Host application list needs a fresh scan" }
         retryMissingEntries(
             entries = mInstalledList,
             canRetry = { !MemoryManager.shouldSkipIconLoading() },
@@ -174,15 +195,17 @@ class AppsRepository {
                     val info = BlackBoxCore.getPackageManager().getApplicationInfo(app.packageName, 0)
                     app.copy(icon = safeLoadAppIcon(info))
                 } catch (e: Exception) {
-                    Log.w(TAG, "Could not retry icon for ${app.packageName}: ${e.message}")
+                    NexLog.w(TAG, "Could not retry icon for ${app.packageName}: ${e.message}", e)
                     app
                 }
             }
         )
         val blackBoxCore = BlackBoxCore.get()
         mInstalledList.map {
-            InstalledAppBean(it.name, it.icon, it.packageName, it.sourceDir,
-                blackBoxCore.isInstalled(it.packageName, userID))
+            it.copy(isInstalled = blackBoxCore.isInstalled(it.packageName, userID))
+        }.also {
+            AppListPermission.requireHostAccess(App.getContext())
+            check(isHostPreviewLoaded()) { "Host application access changed during badge loading" }
         }
     }
 
@@ -190,7 +213,7 @@ class AppsRepository {
         try {
 
             if (MemoryManager.isMemoryCritical()) {
-                Log.w(
+                NexLog.w(
                         TAG,
                         "Memory critical (${MemoryManager.getMemoryUsagePercentage()}%), forcing garbage collection"
                 )
@@ -201,8 +224,8 @@ class AppsRepository {
 
 
             val users = blackBoxCore.users.orEmpty().filterNotNull()
-            Log.d(TAG, "getVmInstallList: userId=$userId, total users=${users.size}")
-            users.forEach { user -> Log.d(TAG, "User: id=${user.id}, name=${user.name}") }
+            NexLog.d(TAG, "getVmInstallList: userId=$userId, total users=${users.size}")
+            users.forEach { user -> NexLog.d(TAG, "User: userId=${user.id} generation=${user.createTime}") }
 
             val sortListData = AppManager.mRemarkSharedPreferences.getString("AppList$userId", "")
             val sortList = sortListData?.split(",")
@@ -216,7 +239,7 @@ class AppsRepository {
                 try {
                     applicationList = blackBoxCore.getInstalledApplications(0, userId)
                     if (applicationList == null) {
-                        Log.w(
+                        NexLog.w(
                                 TAG,
                                 "getVmInstallList: Attempt ${retryCount + 1} returned null, retrying..."
                         )
@@ -224,9 +247,9 @@ class AppsRepository {
                         Thread.sleep(100)
                     }
                 } catch (e: Exception) {
-                    Log.e(
+                    NexLog.e(
                             TAG,
-                            "getVmInstallList: Error getting applications on attempt ${retryCount + 1}: ${e.message}"
+                            "getVmInstallList: Error getting applications on attempt ${retryCount + 1}: ${e.message}", e
                     )
                     retryCount++
                     if (retryCount < maxRetries) {
@@ -237,7 +260,7 @@ class AppsRepository {
 
 
             if (applicationList == null) {
-                Log.e(
+                NexLog.e(
                         TAG,
                         "getVmInstallList: applicationList is null for userId=$userId after $maxRetries attempts"
                 )
@@ -246,15 +269,15 @@ class AppsRepository {
             }
 
 
-            Log.d(
+            NexLog.d(
                     TAG,
                     "getVmInstallList: userId=$userId, applicationList.size=${applicationList.size}"
             )
             val validApplications = validPackageEntries(applicationList) { it.packageName }
             if (validApplications.isNotEmpty()) {
-                Log.d(TAG, "First app: ${validApplications.first().packageName}")
+                NexLog.d(TAG, "First app: ${validApplications.first().packageName}")
             } else {
-                Log.w(TAG, "getVmInstallList: No applications found for userId=$userId")
+                NexLog.w(TAG, "getVmInstallList: No applications found for userId=$userId")
             }
 
             val appInfoList = mutableListOf<AppInfo>()
@@ -265,7 +288,7 @@ class AppsRepository {
                         try {
                             validApplications.sortedWith(AppsSortComparator(sortList))
                         } catch (e: Exception) {
-                            Log.e(TAG, "getVmInstallList: Error sorting applications: ${e.message}")
+                            NexLog.e(TAG, "getVmInstallList: Error sorting applications: ${e.message}", e)
                             validApplications
                         }
                     } else {
@@ -278,14 +301,14 @@ class AppsRepository {
 
                     if (index > 0 && index % 25 == 0) {
                         if (MemoryManager.isMemoryCritical()) {
-                            Log.w(TAG, "Memory critical during processing, forcing GC")
+                            NexLog.w(TAG, "Memory critical during processing, forcing GC")
                             MemoryManager.forceGarbageCollectionIfNeeded()
                         }
                     }
 
 
                     if (applicationInfo.packageName.isNullOrBlank()) {
-                        Log.w(
+                        NexLog.w(
                                 TAG,
                                 "getVmInstallList: Skipping app with null/blank package name at index $index"
                         )
@@ -307,21 +330,21 @@ class AppsRepository {
 
 
                     if (index > 0 && index % 50 == 0) {
-                        Log.d(
+                        NexLog.d(
                                 TAG,
                                 "getVmInstallList: Processed $index/${sortedApplicationList.size} apps - ${MemoryManager.getMemoryInfo()}"
                         )
                     }
                 } catch (e: Exception) {
-                    Log.e(
+                    NexLog.e(
                             TAG,
-                            "getVmInstallList: Error processing app at index $index (${applicationInfo.packageName}): ${e.message}"
+                            "getVmInstallList: Error processing app at index $index (${applicationInfo.packageName}): ${e.message}", e
                     )
 
                 }
             }
 
-            Log.d(
+            NexLog.d(
                     TAG,
                     "getVmInstallList: processed ${appInfoList.size} apps - ${MemoryManager.getMemoryInfo()}"
             )
@@ -329,12 +352,12 @@ class AppsRepository {
 
 
             if (appInfoList.isEmpty()) {
-                Log.d(
+                NexLog.d(
                         TAG,
                         "getVmInstallList: No virtual apps found for userId=$userId, showing empty list (correct for new users)"
                 )
             } else {
-                Log.d(
+                NexLog.d(
                         TAG,
                         "getVmInstallList: Showing ${appInfoList.size} virtual apps for userId=$userId"
                 )
@@ -344,10 +367,10 @@ class AppsRepository {
             try {
                 appsLiveData.postValue(appInfoList)
             } catch (e: Exception) {
-                Log.e(TAG, "getVmInstallList: Error posting to LiveData: ${e.message}")
+                NexLog.e(TAG, "getVmInstallList: Error posting to LiveData: ${e.message}", e)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "getVmInstallList: Critical error: ${e.message}")
+            NexLog.e(TAG, "getVmInstallList: Critical error: ${e.message}", e)
             appsLiveData.postValue(emptyList())
         }
     }
@@ -362,11 +385,11 @@ class AppsRepository {
                     list.add(AppInfo(safeLoadAppLabel(applicationInfo), safeLoadAppIcon(applicationInfo),
                         applicationInfo.packageName, applicationInfo.sourceDir ?: "", false))
                 } catch (e: Exception) {
-                    Log.w(TAG, "Could not read virtual app ${applicationInfo.packageName}: ${e.message}")
+                    NexLog.w(TAG, "Could not read virtual app ${applicationInfo.packageName}: ${e.message}", e)
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error in getVmInstallListSync: ${e.message}")
+            NexLog.e(TAG, "Error in getVmInstallListSync: ${e.message}", e)
         }
         return list
     }
@@ -381,6 +404,7 @@ class AppsRepository {
             resultLiveData: MutableLiveData<String?>,
             onSuccess: (() -> Unit)? = null
     ) = synchronized(UsersRepository.mutationLock) {
+        val operation = NexLog.operation(TAG, "legacyInstall", "userId=$userId source=${LogPrivacy.source(source)}")
         try {
             UsersRepository.prepareInstall(userId)
             val normalizedSource = normalizeApkSource(source)
@@ -395,11 +419,11 @@ class AppsRepository {
             val isLocalFilePath = localFile?.exists() == true || looksLikeApkPath
             val isContentOrFileUri = scheme == ContentResolver.SCHEME_CONTENT || scheme == ContentResolver.SCHEME_FILE
 
-            Log.i(
+            NexLog.i(
                 TAG,
                 "installApk: userId=$userId scheme=${scheme ?: "<none>"} " +
                     "isContentOrFileUri=$isContentOrFileUri isLocalFilePath=$isLocalFilePath " +
-                    "source=$normalizedSource"
+                    "source=${LogPrivacy.source(normalizedSource)}"
             )
 
 
@@ -425,12 +449,13 @@ class AppsRepository {
                                 resultLiveData.postValue(
                                         "Cannot install NexBox from within NexBox. This would create infinite recursion and is not allowed for security reasons."
                                 )
+                                operation.finish(false, "reason=self_install")
                                 return@synchronized
                             }
                         }
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Could not verify if this is NexBox app: ${e.message}")
+                    NexLog.w(TAG, "Could not verify if this is NexBox app: ${e.message}", e)
                 }
             }
 
@@ -453,6 +478,7 @@ class AppsRepository {
             }
 
             val installedPackage = installResult.packageName
+            operation.step("receipt", "package=$installedPackage success=${installResult.success} reason=${installResult.msg}")
             val userService = checkNotNull(BUserManager.get().service) { "User manager service unavailable" }
             val installedUser = if (installResult.success) userService.getUserInfo(userId) else null
             val confirmed = completeInstallAfterScan(
@@ -473,12 +499,13 @@ class AppsRepository {
                     onSuccess?.invoke()
                 }
             )
+            operation.finish(confirmed, "package=$installedPackage generation=${installedUser?.createTime} readBackConfirmed=$confirmed")
             if (!confirmed) {
                 resultLiveData.postValue(getString(R.string.install_fail,
                     installResult.msg ?: getString(R.string.install_not_confirmed)))
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error installing APK: ${e.message}")
+            operation.fail(e)
             resultLiveData.postValue("Installation failed: ${e.message}")
         }
     }
@@ -506,33 +533,39 @@ class AppsRepository {
     }
 
     fun unInstall(packageName: String, userID: Int, resultLiveData: MutableLiveData<String?>) {
+        val operation = NexLog.operation(TAG, "legacyUninstall", "package=$packageName userId=$userID")
         try {
             BlackBoxCore.get().uninstallPackageAsUser(packageName, userID)
             updateAppSortList(userID, packageName, false)
             scanUser()
             resultLiveData.postValue(getString(R.string.uninstall_success))
+            operation.finish(detail = "stageResult=request_returned")
         } catch (e: Exception) {
-            Log.e(TAG, "Error uninstalling APK: ${e.message}")
+            operation.fail(e)
             resultLiveData.postValue("Uninstallation failed: ${e.message}")
         }
     }
 
     fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
+        val operation = NexLog.operation(TAG, "launchApp", "package=$packageName userId=$userId")
         try {
             val result = BlackBoxCore.get().launchApk(packageName, userId)
             launchLiveData.postValue(result)
+            operation.finish(result, "stageResult=dispatch_returned")
         } catch (e: Exception) {
-            Log.e(TAG, "Error launching APK: ${e.message}")
+            operation.fail(e)
             launchLiveData.postValue(false)
         }
     }
 
     fun clearApkData(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
+        val operation = NexLog.operation(TAG, "legacyClearAppData", "package=$packageName userId=$userID")
         try {
             BlackBoxCore.get().clearPackage(packageName, userID)
             resultLiveData.postValue(getString(R.string.clear_success))
+            operation.finish(detail = "stageResult=request_returned")
         } catch (e: Exception) {
-            Log.e(TAG, "Error clearing APK data: ${e.message}")
+            operation.fail(e)
             resultLiveData.postValue("Clear failed: ${e.message}")
         }
     }
@@ -541,6 +574,7 @@ class AppsRepository {
     private fun scanUser() = UsersRepository.pruneEmptyUsers()
 
     private fun updateAppSortList(userID: Int, pkg: String, isAdd: Boolean) {
+        NexLog.d(TAG, "action=updateSortList userId=$userID package=$pkg add=$isAdd")
         try {
             val savedSortList = AppManager.mRemarkSharedPreferences.getString("AppList$userID", "")
 
@@ -560,21 +594,33 @@ class AppsRepository {
                 apply()
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error updating app sort list: ${e.message}")
+            NexLog.e(TAG, "Error updating app sort list: ${e.message}", e)
         }
     }
 
 
     fun updateApkOrder(userID: Int, dataList: List<AppInfo>) {
+        val operation = NexLog.operation(TAG, "reorderApps", "userId=$userID count=${dataList.size}")
         try {
             AppManager.mRemarkSharedPreferences.edit().apply {
                 putString("AppList$userID", dataList.joinToString(",") { it.packageName })
                 apply()
             }
+            operation.finish()
         } catch (e: Exception) {
-            Log.e(TAG, "Error updating APK order: ${e.message}")
+            operation.fail(e)
         }
     }
+}
+
+/** A stale scan cannot revalidate the cache after access was revoked, even at publication time. */
+internal class HostPreviewVersion {
+    private val revision = AtomicLong()
+    @Volatile private var loadedRevision = -1L
+    val current: Long get() = revision.get()
+    val isLoaded: Boolean get() = loadedRevision == current
+    fun invalidate() { revision.incrementAndGet() }
+    fun markLoaded(version: Long) { loadedRevision = version }
 }
 
 /** Binder/PackageManager lists are platform types and may contain malformed null entries. */

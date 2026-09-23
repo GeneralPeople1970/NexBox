@@ -30,6 +30,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -50,6 +51,7 @@ import top.yukonga.miuix.kmp.basic.NavigationRailItem as MiuixNavigationRailItem
 fun NexBoxNavigationScaffold(
     selectedDestination: NavDestination,
     onNavigate: (NavDestination) -> Unit,
+    showNavigation: Boolean = true,
     content: @Composable () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -57,7 +59,8 @@ fun NexBoxNavigationScaffold(
         val wide = maxWidth >= 600.dp
         val glass = isNexBoxGlassActive()
         val miuix = usesMiuix()
-        val showBottomNavigation = !wide && WindowInsets.ime.getBottom(LocalDensity.current) == 0
+        val showRail = showNavigation && wide
+        val showBottomNavigation = showNavigation && !wide && WindowInsets.ime.getBottom(LocalDensity.current) == 0
         val navigationHeight = if (miuix) NexBoxSpacing.navBarHeightMiuix else NexBoxSpacing.navBarHeightMaterial
         val navigationColor = if (miuix || wide) MaterialTheme.colorScheme.surface
             else NavigationBarDefaults.containerColor
@@ -66,12 +69,12 @@ fun NexBoxNavigationScaffold(
             NexBoxSpacing.navBarHeightGlass + NexBoxSpacing.navGlassVerticalGap * 2)
         val contentPadding = PaddingValues(bottom = if (showBottomNavigation) navBarExtent else 0.dp)
         CompositionLocalProvider(LocalNavigationPadding provides contentPadding) {
-            Box(Modifier.fillMaxSize().padding(start = if (wide) NexBoxSpacing.navRailWidth else 0.dp)) { content() }
+            Box(Modifier.fillMaxSize().padding(start = if (showRail) NexBoxSpacing.navRailWidth else 0.dp)) { content() }
         }
-        if (wide) {
+        if (showRail) {
             // 侧边栏不是「底栏」，不参与液态玻璃——玻璃只作用于底部导航。
             val chromeModifier = Modifier.align(Alignment.CenterStart).fillMaxHeight()
-                .width(NexBoxSpacing.navRailWidth)
+                .width(NexBoxSpacing.navRailWidth).testTag("nexbox-navigation-rail")
             if (miuix) {
                 MiuixNavigationRail(modifier = chromeModifier, color = navigationColor,
                     showDivider = true) {
@@ -104,7 +107,7 @@ fun NexBoxNavigationScaffold(
         } else if (showBottomNavigation) {
             // 液态玻璃只作用于底栏。玻璃开启时底栏浮起为胶囊、半透明并采样身后的内容；
             // 关闭时贴边满宽、不透明。两种形态都落在 navBarExtent 之内，内容不会因此移动。
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+            Box(Modifier.testTag("nexbox-navigation-bar").align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
                 .padding(
                     horizontal = if (glass) NexBoxSpacing.navGlassHorizontalGap else 0.dp,
                     vertical = if (glass) NexBoxSpacing.navGlassVerticalGap else 0.dp

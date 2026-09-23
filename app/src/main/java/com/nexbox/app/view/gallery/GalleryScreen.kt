@@ -52,6 +52,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.nexbox.app.R
+import com.nexbox.app.util.NexLog
 import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.IconButton
 import com.nexbox.app.ui.components.LinearProgressIndicator
@@ -97,6 +98,7 @@ fun GalleryScreen(userId: Int = 0, onBack: () -> Unit = {}) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(userId, refresh) {
+        val operation = NexLog.operation("Gallery", "load", "userId=$userId")
         loading = true
         try {
             entries = withContext(Dispatchers.IO) {
@@ -104,9 +106,12 @@ fun GalleryScreen(userId: Int = 0, onBack: () -> Unit = {}) {
                 BlackBoxMediaStore.listMediaEntries(userId)
             }
             error = null
+            operation.finish(detail = "count=${entries.size}")
         } catch (e: CancellationException) {
+            operation.fail(e)
             throw e
         } catch (e: Exception) {
+            operation.fail(e)
             error = e.localizedMessage ?: e.javaClass.simpleName
         } finally {
             loading = false
@@ -127,6 +132,7 @@ fun GalleryScreen(userId: Int = 0, onBack: () -> Unit = {}) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        NexLog.e("Gallery", "action=openGuest userId=$userId", e)
                         Toast.makeText(context, R.string.nexbox_gallery_open_guest_failed, Toast.LENGTH_SHORT).show()
                     } finally {
                         openingGuest = false
@@ -202,7 +208,7 @@ private fun GalleryThumbnail(entry: BlackBoxMediaEntry, modifier: Modifier) {
             runCatching {
                 @Suppress("DEPRECATION")
                 ThumbnailUtils.createVideoThumbnail(entry.filePath, MediaStore.Images.Thumbnails.MINI_KIND)
-            }.getOrNull()
+            }.onFailure { NexLog.w("Gallery", "action=thumbnail mediaId=${entry.id}", it) }.getOrNull()
         }
     }
     thumbnail?.let {

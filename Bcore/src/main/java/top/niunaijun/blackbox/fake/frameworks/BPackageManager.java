@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.frameworks;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -12,7 +14,6 @@ import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.RemoteException;
-import android.util.Log;
 
 import java.io.File;
 import java.util.Collections;
@@ -40,7 +41,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     
     public void resetTransactionThrottler() {
         transactionThrottler.reset();
-        Log.d(TAG, "Transaction throttler reset");
+        Slog.d(TAG, "Transaction throttler reset");
     }
     
     
@@ -60,7 +61,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
 
     
     public void forceReinitialize() {
-        Log.d(TAG, "Force reinitializing PackageManager service");
+        Slog.d(TAG, "Force reinitializing PackageManager service");
         clearServiceCache();
         resetTransactionThrottler();
         
@@ -68,12 +69,12 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             IBPackageManagerService service = getService();
             if (service != null) {
-                Log.d(TAG, "Successfully reinitialized PackageManager service");
+                Slog.d(TAG, "Successfully reinitialized PackageManager service");
             } else {
-                Log.w(TAG, "Failed to reinitialize PackageManager service");
+                Slog.w(TAG, "Failed to reinitialize PackageManager service");
             }
         } catch (Exception e) {
-            Log.e(TAG, "Error during service reinitialization", e);
+            Slog.e(TAG, "Error during service reinitialization", e);
         }
     }
 
@@ -81,7 +82,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     public IBPackageManagerService getServiceWithFallback() {
         IBPackageManagerService service = getService();
         if (service == null) {
-            Log.w(TAG, "PackageManager service is null, attempting reinitialization");
+            Slog.w(TAG, "PackageManager service is null, attempting reinitialization");
             forceReinitialize();
             service = getService();
         }
@@ -96,7 +97,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     public Intent getLaunchIntentForPackage(String packageName, int userId) {
         
         if (shouldUseFallbackMode()) {
-            Log.w(TAG, "Using fallback launch intent for " + packageName + " due to service failures");
+            Slog.w(TAG, "Using fallback launch intent for " + packageName + " due to service failures");
             return createFallbackLaunchIntent(packageName);
         }
         
@@ -139,7 +140,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 return intent;
             }
         } catch (Exception e) {
-            Log.w(TAG, "Fallback launch intent failed for " + packageName, e);
+            Slog.w(TAG, "Fallback launch intent failed for " + packageName, e);
         }
         
         
@@ -153,7 +154,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     public ResolveInfo resolveService(Intent intent, int flags, String resolvedType, int userId) {
         
         if (transactionThrottler.shouldThrottle()) {
-            Log.w(TAG, "Throttling resolveService due to recent failures");
+            Slog.w(TAG, "Throttling resolveService due to recent failures");
             return null;
         }
         
@@ -165,10 +166,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 transactionThrottler.reset();
                 return result;
             } else {
-                Log.w(TAG, "PackageManager service is null, returning null for resolveService");
+                Slog.w(TAG, "PackageManager service is null, returning null for resolveService");
             }
         } catch (android.os.DeadObjectException e) {
-            Log.w(TAG, "PackageManager service died during resolveService, clearing service and retrying", e);
+            Slog.w(TAG, "PackageManager service died during resolveService, clearing service and retrying", e);
             transactionThrottler.recordFailure();
             
             clearServiceCache();
@@ -181,14 +182,14 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                     return result;
                 }
             } catch (Exception retryException) {
-                Log.e(TAG, "Retry failed for resolveService", retryException);
+                Slog.e(TAG, "Retry failed for resolveService", retryException);
                 transactionThrottler.recordFailure();
             }
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in resolveService", e);
+            Slog.e(TAG, "RemoteException in resolveService", e);
             transactionThrottler.recordFailure();
         } catch (Exception e) {
-            Log.e(TAG, "Unexpected error in resolveService", e);
+            Slog.e(TAG, "Unexpected error in resolveService", e);
             transactionThrottler.recordFailure();
         }
         return null;
@@ -197,7 +198,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     public ResolveInfo resolveActivity(Intent intent, int flags, String resolvedType, int userId) {
         
         if (transactionThrottler.shouldThrottle()) {
-            Log.w(TAG, "Throttling resolveActivity due to recent failures");
+            Slog.w(TAG, "Throttling resolveActivity due to recent failures");
             return null;
         }
         
@@ -209,10 +210,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 transactionThrottler.reset();
                 return result;
             } else {
-                Log.w(TAG, "PackageManager service is null, returning null for resolveActivity");
+                Slog.w(TAG, "PackageManager service is null, returning null for resolveActivity");
             }
         } catch (android.os.DeadObjectException e) {
-            Log.w(TAG, "PackageManager service died during resolveActivity, clearing service and retrying", e);
+            Slog.w(TAG, "PackageManager service died during resolveActivity, clearing service and retrying", e);
             transactionThrottler.recordFailure();
             
             clearServiceCache();
@@ -225,14 +226,14 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                     return result;
                 }
             } catch (Exception retryException) {
-                Log.e(TAG, "Retry failed for resolveActivity", retryException);
+                Slog.e(TAG, "Retry failed for resolveActivity", retryException);
                 transactionThrottler.recordFailure();
             }
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in resolveActivity", e);
+            Slog.e(TAG, "RemoteException in resolveActivity", e);
             transactionThrottler.recordFailure();
         } catch (Exception e) {
-            Log.e(TAG, "Unexpected error in resolveActivity", e);
+            Slog.e(TAG, "Unexpected error in resolveActivity", e);
             transactionThrottler.recordFailure();
         }
         return null;
@@ -241,7 +242,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     public ProviderInfo resolveContentProvider(String authority, int flags, int userId) {
         
         if (transactionThrottler.shouldThrottle()) {
-            Log.w(TAG, "Throttling resolveContentProvider due to recent failures");
+            Slog.w(TAG, "Throttling resolveContentProvider due to recent failures");
             return null;
         }
         
@@ -253,10 +254,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 transactionThrottler.reset();
                 return result;
             } else {
-                Log.w(TAG, "PackageManager service is null, returning null for resolveContentProvider");
+                Slog.w(TAG, "PackageManager service is null, returning null for resolveContentProvider");
             }
         } catch (android.os.DeadObjectException e) {
-            Log.w(TAG, "PackageManager service died during resolveContentProvider, clearing service and retrying", e);
+            Slog.w(TAG, "PackageManager service died during resolveContentProvider, clearing service and retrying", e);
             transactionThrottler.recordFailure();
             
             clearServiceCache();
@@ -269,14 +270,14 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                     return result;
                 }
             } catch (Exception retryException) {
-                Log.e(TAG, "Retry failed for resolveContentProvider", retryException);
+                Slog.e(TAG, "Retry failed for resolveContentProvider", retryException);
                 transactionThrottler.recordFailure();
             }
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in resolveContentProvider", e);
+            Slog.e(TAG, "RemoteException in resolveContentProvider", e);
             transactionThrottler.recordFailure();
         } catch (Exception e) {
-            Log.e(TAG, "Unexpected error in resolveContentProvider", e);
+            Slog.e(TAG, "Unexpected error in resolveContentProvider", e);
             transactionThrottler.recordFailure();
         }
         return null;
@@ -295,15 +296,15 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             IBPackageManagerService service = getServiceWithFallback();
             if (service == null) {
-                Log.w(TAG, "PackageManager service is null for getApplicationInfo, using fallback");
+                Slog.w(TAG, "PackageManager service is null for getApplicationInfo, using fallback");
                 return createFallbackApplicationInfo(packageName, flags, userId);
             }
             return service.getApplicationInfo(packageName, flags, userId);
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in getApplicationInfo for " + packageName, e);
+            Slog.e(TAG, "RemoteException in getApplicationInfo for " + packageName, e);
             return createFallbackApplicationInfo(packageName, flags, userId);
         } catch (Exception e) {
-            Log.e(TAG, "Exception in getApplicationInfo for " + packageName, e);
+            Slog.e(TAG, "Exception in getApplicationInfo for " + packageName, e);
             return createFallbackApplicationInfo(packageName, flags, userId);
         }
     }
@@ -312,15 +313,15 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             IBPackageManagerService service = getServiceWithFallback();
             if (service == null) {
-                Log.w(TAG, "PackageManager service is null for getPackageInfo, using fallback");
+                Slog.w(TAG, "PackageManager service is null for getPackageInfo, using fallback");
                 return createFallbackPackageInfo(packageName, flags, userId);
             }
             return service.getPackageInfo(packageName, flags, userId);
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in getPackageInfo for " + packageName, e);
+            Slog.e(TAG, "RemoteException in getPackageInfo for " + packageName, e);
             return createFallbackPackageInfo(packageName, flags, userId);
         } catch (Exception e) {
-            Log.e(TAG, "Exception in getPackageInfo for " + packageName, e);
+            Slog.e(TAG, "Exception in getPackageInfo for " + packageName, e);
             return createFallbackPackageInfo(packageName, flags, userId);
         }
     }
@@ -329,15 +330,15 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             IBPackageManagerService service = getService();
             if (service == null) {
-                Log.w(TAG, "PackageManager service is null for getServiceInfo, returning null");
+                Slog.w(TAG, "PackageManager service is null for getServiceInfo, returning null");
                 return null;
             }
             return service.getServiceInfo(component, flags, userId);
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in getServiceInfo for " + component, e);
+            Slog.e(TAG, "RemoteException in getServiceInfo for " + component, e);
             return null;
         } catch (Exception e) {
-            Log.e(TAG, "Exception in getServiceInfo for " + component, e);
+            Slog.e(TAG, "Exception in getServiceInfo for " + component, e);
             return null;
         }
     }
@@ -346,15 +347,15 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             IBPackageManagerService service = getService();
             if (service == null) {
-                Log.w(TAG, "PackageManager service is null for getReceiverInfo, returning null");
+                Slog.w(TAG, "PackageManager service is null for getReceiverInfo, returning null");
                 return null;
             }
             return service.getReceiverInfo(componentName, flags, userId);
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in getReceiverInfo for " + componentName, e);
+            Slog.e(TAG, "RemoteException in getReceiverInfo for " + componentName, e);
             return null;
         } catch (Exception e) {
-            Log.e(TAG, "Exception in getReceiverInfo for " + componentName, e);
+            Slog.e(TAG, "Exception in getReceiverInfo for " + componentName, e);
             return null;
         }
     }
@@ -363,15 +364,15 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             IBPackageManagerService service = getService();
             if (service == null) {
-                Log.w(TAG, "PackageManager service is null for getActivityInfo, returning null");
+                Slog.w(TAG, "PackageManager service is null for getActivityInfo, returning null");
                 return null;
             }
             return service.getActivityInfo(component, flags, userId);
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in getActivityInfo for " + component, e);
+            Slog.e(TAG, "RemoteException in getActivityInfo for " + component, e);
             return null;
         } catch (Exception e) {
-            Log.e(TAG, "Exception in getActivityInfo for " + component, e);
+            Slog.e(TAG, "Exception in getActivityInfo for " + component, e);
             return null;
         }
     }
@@ -380,15 +381,15 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             IBPackageManagerService service = getService();
             if (service == null) {
-                Log.w(TAG, "PackageManager service is null for getProviderInfo, returning null");
+                Slog.w(TAG, "PackageManager service is null for getProviderInfo, returning null");
                 return null;
             }
             return service.getProviderInfo(component, flags, userId);
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in getProviderInfo for " + component, e);
+            Slog.e(TAG, "RemoteException in getProviderInfo for " + component, e);
             return null;
         } catch (Exception e) {
-            Log.e(TAG, "Exception in getProviderInfo for " + component, e);
+            Slog.e(TAG, "Exception in getProviderInfo for " + component, e);
             return null;
         }
     }
@@ -396,13 +397,13 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     public List<ResolveInfo> queryIntentActivities(Intent intent, int flags, String resolvedType, int userId) {
         
         if (transactionThrottler.shouldThrottle()) {
-            Log.w(TAG, "Throttling queryIntentActivities due to recent failures");
+            Slog.w(TAG, "Throttling queryIntentActivities due to recent failures");
             return Collections.emptyList();
         }
         
         
         if (transactionThrottler.getFailureCount() >= 2) {
-            Log.w(TAG, "Too many failures, returning empty list for queryIntentActivities");
+            Slog.w(TAG, "Too many failures, returning empty list for queryIntentActivities");
             return Collections.emptyList();
         }
         
@@ -414,11 +415,11 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 transactionThrottler.reset();
                 return result;
             } else {
-                Log.w(TAG, "PackageManager service is null, returning empty list for queryIntentActivities");
+                Slog.w(TAG, "PackageManager service is null, returning empty list for queryIntentActivities");
                 return Collections.emptyList();
             }
         } catch (android.os.DeadObjectException e) {
-            Log.w(TAG, "PackageManager service died during queryIntentActivities, clearing cache and retrying", e);
+            Slog.w(TAG, "PackageManager service died during queryIntentActivities, clearing cache and retrying", e);
             transactionThrottler.recordFailure();
             clearServiceCache(); 
             
@@ -433,15 +434,15 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                         return result;
                     }
                 } catch (Exception retryException) {
-                    Log.e(TAG, "Retry failed for queryIntentActivities", retryException);
+                    Slog.e(TAG, "Retry failed for queryIntentActivities", retryException);
                     transactionThrottler.recordFailure();
                 }
             } else {
-                Log.w(TAG, "Skipping retry due to too many failures");
+                Slog.w(TAG, "Skipping retry due to too many failures");
             }
             return Collections.emptyList();
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in queryIntentActivities", e);
+            Slog.e(TAG, "RemoteException in queryIntentActivities", e);
             transactionThrottler.recordFailure();
             crash(e);
         }
@@ -454,11 +455,11 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
             if (service != null) {
                 return service.queryBroadcastReceivers(intent, flags, resolvedType, userId);
             } else {
-                Log.w(TAG, "PackageManager service is null, returning empty list for queryBroadcastReceivers");
+                Slog.w(TAG, "PackageManager service is null, returning empty list for queryBroadcastReceivers");
                 return Collections.emptyList();
             }
         } catch (android.os.DeadObjectException e) {
-            Log.w(TAG, "PackageManager service died during queryBroadcastReceivers, clearing cache and retrying", e);
+            Slog.w(TAG, "PackageManager service died during queryBroadcastReceivers, clearing cache and retrying", e);
             clearServiceCache(); 
             try {
                 
@@ -467,11 +468,11 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                     return service.queryBroadcastReceivers(intent, flags, resolvedType, userId);
                 }
             } catch (Exception retryException) {
-                Log.e(TAG, "Retry failed for queryBroadcastReceivers", retryException);
+                Slog.e(TAG, "Retry failed for queryBroadcastReceivers", retryException);
             }
             return Collections.emptyList();
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in queryBroadcastReceivers", e);
+            Slog.e(TAG, "RemoteException in queryBroadcastReceivers", e);
             crash(e);
         }
         return Collections.emptyList();
@@ -483,11 +484,11 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
             if (service != null) {
                 return service.queryContentProviders(processName, uid, flags, userId);
             } else {
-                Log.w(TAG, "PackageManager service is null, returning empty list for queryContentProviders");
+                Slog.w(TAG, "PackageManager service is null, returning empty list for queryContentProviders");
                 return Collections.emptyList();
             }
         } catch (android.os.DeadObjectException e) {
-            Log.w(TAG, "PackageManager service died during queryContentProviders, clearing cache and retrying", e);
+            Slog.w(TAG, "PackageManager service died during queryContentProviders, clearing cache and retrying", e);
             clearServiceCache(); 
             try {
                 
@@ -496,11 +497,11 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                     return service.queryContentProviders(processName, uid, flags, userId);
                 }
             } catch (Exception retryException) {
-                Log.e(TAG, "Retry failed for queryContentProviders", retryException);
+                Slog.e(TAG, "Retry failed for queryContentProviders", retryException);
             }
             return Collections.emptyList();
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in queryContentProviders", e);
+            Slog.e(TAG, "RemoteException in queryContentProviders", e);
             crash(e);
         }
         return Collections.emptyList();
@@ -525,19 +526,19 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                             String packageName = packageInfo.packageName;
                             String hostPackageName = BlackBoxCore.getHostPkg();
                             if (packageName.equals(hostPackageName)) {
-                                Log.w(TAG, "Attempt to install BlackBox app detected and blocked: " + packageName);
+                                Slog.w(TAG, "Attempt to install BlackBox app detected and blocked: " + packageName);
                                 return new InstallResult().installError("Cannot clone BlackBox app from within BlackBox. This would create infinite recursion and is not allowed for security reasons.");
                             }
                         }
                     }
                 } catch (Exception e) {
-                    Log.w(TAG, "Could not verify package info for: " + file, e);
+                    Slog.w(TAG, "Could not verify package info for: " + file, e);
                 }
             }
             
             IBPackageManagerService service = getServiceWithFallback();
             if (service == null) {
-                Log.w(TAG, "PackageManager service is null in installPackageAsUser, returning install error");
+                Slog.w(TAG, "PackageManager service is null in installPackageAsUser, returning install error");
                 return new InstallResult().installError("PackageManager service unavailable");
             }
             return service.installPackageAsUser(file, option, userId);
@@ -555,7 +556,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             IBPackageManagerService service = getServiceWithFallback();
             if (service == null) {
-                Log.w(TAG, "PackageManager service is null in installExistingPackageAsUser");
+                Slog.w(TAG, "PackageManager service is null in installExistingPackageAsUser");
                 return new InstallResult().installError("PackageManager service unavailable");
             }
             return service.installExistingPackageAsUser(packageName, userId);
@@ -564,7 +565,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         } catch (RuntimeException e) {
             // The server rejects non-host callers with a SecurityException; surface it as a
             // failed result rather than letting it escape into the caller's coroutine.
-            Log.w(TAG, "installExistingPackageAsUser rejected: " + e);
+            Slog.w(TAG, "installExistingPackageAsUser rejected: " + e);
             return new InstallResult().installError(e.getMessage());
         }
         return new InstallResult().installError("Remote exception during install");
@@ -574,7 +575,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             return getService().getInstalledApplications(flags, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager", "Container operation failed", e);
         }
         return Collections.emptyList();
     }
@@ -583,7 +584,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             return getService().getInstalledPackages(flags, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager", "Container operation failed", e);
         }
         return Collections.emptyList();
     }
@@ -592,7 +593,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             getService().clearPackage(packageName, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager", "Container operation failed", e);
         }
     }
 
@@ -600,7 +601,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             getService().stopPackage(packageName, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager", "Container operation failed", e);
         }
     }
 
@@ -608,7 +609,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             getService().uninstallPackageAsUser(packageName, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager", "Container operation failed", e);
         }
     }
 
@@ -616,14 +617,14 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             getService().uninstallPackage(packageName);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager", "Container operation failed", e);
         }
     }
 
     public boolean isInstalled(String packageName, int userId) {
         
         if (shouldUseFallbackMode()) {
-            Log.w(TAG, "Using fallback isInstalled check for " + packageName + " due to service failures");
+            Slog.w(TAG, "Using fallback isInstalled check for " + packageName + " due to service failures");
             return isInstalledFallback(packageName);
         }
         
@@ -634,10 +635,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 transactionThrottler.reset(); 
                 return result;
             } else {
-                Log.w(TAG, "PackageManager service is null, returning false for isInstalled check");
+                Slog.w(TAG, "PackageManager service is null, returning false for isInstalled check");
             }
         } catch (android.os.DeadObjectException e) {
-            Log.w(TAG, "PackageManager service died during isInstalled check, clearing service and retrying", e);
+            Slog.w(TAG, "PackageManager service died during isInstalled check, clearing service and retrying", e);
             transactionThrottler.recordFailure();
             
             clearServiceCache();
@@ -650,14 +651,14 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                     return result;
                 }
             } catch (Exception retryException) {
-                Log.e(TAG, "Retry failed for isInstalled check", retryException);
+                Slog.e(TAG, "Retry failed for isInstalled check", retryException);
                 transactionThrottler.recordFailure();
             }
         } catch (RemoteException e) {
-            Log.e(TAG, "RemoteException in isInstalled check", e);
+            Slog.e(TAG, "RemoteException in isInstalled check", e);
             transactionThrottler.recordFailure();
         } catch (Exception e) {
-            Log.e(TAG, "Unexpected error in isInstalled check", e);
+            Slog.e(TAG, "Unexpected error in isInstalled check", e);
             transactionThrottler.recordFailure();
         }
         return false;
@@ -670,11 +671,11 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
             BlackBoxCore.getContext().getPackageManager().getPackageInfo(packageName, 0);
             return true;
         } catch (Exception e) {
-            Log.d(TAG, "Fallback isInstalled check failed for " + packageName + ", assuming not installed");
+            Slog.d(TAG, "Fallback isInstalled check failed for " + packageName + ", assuming not installed");
             
             if (packageName != null && (packageName.equals("com.media.bestrecorder.audiorecorder") || 
                                        packageName.startsWith("top.niunaijun.blackbox"))) {
-                Log.w(TAG, "Returning true for known app " + packageName + " despite fallback failure");
+                Slog.w(TAG, "Returning true for known app " + packageName + " despite fallback failure");
                 return true;
             }
             return false;
@@ -685,7 +686,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             return getService().getInstalledPackagesAsUser(userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager", "Container operation failed", e);
         }
         return Collections.emptyList();
     }
@@ -694,17 +695,17 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         try {
             return getService().getPackagesForUid(uid, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BPackageManager", "Container operation failed", e);
         }
         return new String[]{};
     }
 
     private void crash(Throwable e) {
-        e.printStackTrace();
+        Slog.e("BPackageManager", "Container operation failed", e);
     }
 
     private ApplicationInfo createFallbackApplicationInfo(String packageName, int flags, int userId) {
-        Log.w(TAG, "Creating fallback ApplicationInfo for " + packageName);
+        Slog.w(TAG, "Creating fallback ApplicationInfo for " + packageName);
         ApplicationInfo info = new ApplicationInfo();
         info.packageName = packageName;
         info.flags = flags;
@@ -718,7 +719,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
             info.publicSourceDir = apkPath;
         } else {
             
-            Log.w(TAG, "No APK found for " + packageName + ", using null paths to prevent I/O errors");
+            Slog.w(TAG, "No APK found for " + packageName + ", using null paths to prevent I/O errors");
             info.sourceDir = null; 
             info.publicSourceDir = null; 
         }
@@ -738,14 +739,14 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
     
     private String findActualApkPath(String packageName) {
         if (sIsFindingApkPath) {
-            Log.w(TAG, "findActualApkPath called recursively, returning null to prevent infinite loop.");
+            Slog.w(TAG, "findActualApkPath called recursively, returning null to prevent infinite loop.");
             return null;
         }
         sIsFindingApkPath = true;
         try {
             
             
-            Log.d(TAG, "Skipping PackageManager call to prevent recursion for " + packageName);
+            Slog.d(TAG, "Skipping PackageManager call to prevent recursion for " + packageName);
             
             
             String[] commonPaths = {
@@ -769,7 +770,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
             
             for (String path : commonPaths) {
                 if (isValidApkPath(path)) {
-                    Log.d(TAG, "Found existing APK at: " + path);
+                    Slog.d(TAG, "Found existing APK at: " + path);
                     return path;
                 }
             }
@@ -777,11 +778,11 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
             
             String hashBasedPath = findHashBasedApkPath(packageName);
             if (hashBasedPath != null) {
-                Log.d(TAG, "Found hash-based APK at: " + hashBasedPath);
+                Slog.d(TAG, "Found hash-based APK at: " + hashBasedPath);
                 return hashBasedPath;
             }
             
-            Log.w(TAG, "No existing APK found for " + packageName + ", using null path");
+            Slog.w(TAG, "No existing APK found for " + packageName + ", using null path");
             return null;
         } finally {
             sIsFindingApkPath = false; 
@@ -826,7 +827,7 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
                 }
             }
         } catch (Exception e) {
-            Log.d(TAG, "Error searching for hash-based APK path for " + packageName + ": " + e.getMessage());
+            Slog.d(TAG, "Error searching for hash-based APK path for " + packageName + ": " + e.getMessage());
         }
         
         return null;
@@ -847,25 +848,25 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
             
             
             if (!apkFile.canRead()) {
-                Log.d(TAG, "APK file not readable: " + path);
+                Slog.d(TAG, "APK file not readable: " + path);
                 return false;
             }
             
             long fileSize = apkFile.length();
             if (fileSize < 1024) { 
-                Log.d(TAG, "APK file too small: " + path + " (size: " + fileSize + ")");
+                Slog.d(TAG, "APK file too small: " + path + " (size: " + fileSize + ")");
                 return false;
             }
             
             return true;
         } catch (Exception e) {
-            Log.d(TAG, "Error checking APK path " + path + ": " + e.getMessage());
+            Slog.d(TAG, "Error checking APK path " + path + ": " + e.getMessage());
             return false;
         }
     }
 
     private PackageInfo createFallbackPackageInfo(String packageName, int flags, int userId) {
-        Log.w(TAG, "Creating fallback PackageInfo for " + packageName);
+        Slog.w(TAG, "Creating fallback PackageInfo for " + packageName);
         PackageInfo info = new PackageInfo();
         info.packageName = packageName;
         info.versionCode = 1; 

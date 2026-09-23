@@ -1,8 +1,9 @@
 package top.niunaijun.blackbox.fake.frameworks;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.os.IBinder;
 import android.os.IInterface;
-import android.util.Log;
 
 import java.lang.reflect.ParameterizedType;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -34,7 +35,7 @@ public abstract class BlackManager<Service extends IInterface> {
         if (mServiceCreationFailed.get()) {
             long currentTime = System.currentTimeMillis();
             if (currentTime - mLastRetryTime < RETRY_TIMEOUT_MS) {
-                Log.d(TAG, "Skipping service creation for " + getServiceName() + " due to recent failure");
+                Slog.d(TAG, "Skipping service creation for " + getServiceName() + " due to recent failure");
                 return null;
             }
             
@@ -48,27 +49,27 @@ public abstract class BlackManager<Service extends IInterface> {
         
         long currentTime = System.currentTimeMillis();
         if (currentTime - mLastServiceCreationTime < MIN_SERVICE_CREATION_INTERVAL_MS) {
-            Log.d(TAG, "Rate limiting service creation for " + getServiceName());
+            Slog.d(TAG, "Rate limiting service creation for " + getServiceName());
             return mService; 
         }
 
         try {
             IBinder binder = BlackBoxCore.get().getService(getServiceName());
             if (binder == null) {
-                Log.w(TAG, "Failed to get binder for service: " + getServiceName());
+                Slog.w(TAG, "Failed to get binder for service: " + getServiceName());
                 markServiceCreationFailed();
                 return null;
             }
             
             
             if (!binder.isBinderAlive()) {
-                Log.w(TAG, "Binder is not alive for service: " + getServiceName());
+                Slog.w(TAG, "Binder is not alive for service: " + getServiceName());
                 markServiceCreationFailed();
                 return null;
             }
             
             String stubClassName = getTClass().getName() + "$Stub";
-            Log.d(TAG, "Creating service for: " + stubClassName);
+            Slog.d(TAG, "Creating service for: " + stubClassName);
             
             mService = Reflector.on(stubClassName).method("asInterface", IBinder.class)
                     .call(binder);
@@ -77,13 +78,13 @@ public abstract class BlackManager<Service extends IInterface> {
                 
                 try {
                     if (!mService.asBinder().isBinderAlive()) {
-                        Log.w(TAG, "Service binder is not alive after creation: " + getServiceName());
+                        Slog.w(TAG, "Service binder is not alive after creation: " + getServiceName());
                         mService = null;
                         markServiceCreationFailed();
                         return null;
                     }
                 } catch (Exception e) {
-                    Log.w(TAG, "Error checking service binder health: " + getServiceName(), e);
+                    Slog.w(TAG, "Error checking service binder health: " + getServiceName(), e);
                     mService = null;
                     markServiceCreationFailed();
                     return null;
@@ -99,28 +100,28 @@ public abstract class BlackManager<Service extends IInterface> {
                                     serviceRef.asBinder().unlinkToDeath(this, 0);
                                 }
                             } catch (Exception e) {
-                                Log.w(TAG, "Error unlinking death recipient for " + getServiceName(), e);
+                                Slog.w(TAG, "Error unlinking death recipient for " + getServiceName(), e);
                             }
                             mService = null;
-                            Log.w(TAG, "Service died: " + getServiceName());
+                            Slog.w(TAG, "Service died: " + getServiceName());
                         }
                     }, 0);
                 } catch (Exception e) {
-                    Log.w(TAG, "Error linking death recipient for " + getServiceName(), e);
+                    Slog.w(TAG, "Error linking death recipient for " + getServiceName(), e);
                     
                 }
                 
-                Log.d(TAG, "Successfully created service: " + getServiceName());
+                Slog.d(TAG, "Successfully created service: " + getServiceName());
                 mServiceCreationFailed.set(false); 
                 mLastServiceCreationTime = currentTime; 
             } else {
-                Log.w(TAG, "Failed to create service instance for: " + getServiceName());
+                Slog.w(TAG, "Failed to create service instance for: " + getServiceName());
                 markServiceCreationFailed();
             }
             
             return mService;
         } catch (Throwable e) {
-            Log.e(TAG, "Error creating service for " + getServiceName(), e);
+            Slog.e(TAG, "Error creating service for " + getServiceName(), e);
             markServiceCreationFailed();
             return null;
         }
@@ -134,7 +135,7 @@ public abstract class BlackManager<Service extends IInterface> {
     
     public void clearServiceCache() {
         mService = null;
-        Log.d(TAG, "Cleared service cache for " + getServiceName());
+        Slog.d(TAG, "Cleared service cache for " + getServiceName());
     }
     
     
@@ -145,7 +146,7 @@ public abstract class BlackManager<Service extends IInterface> {
         try {
             return mService.asBinder().pingBinder() && mService.asBinder().isBinderAlive();
         } catch (Exception e) {
-            Log.w(TAG, "Service health check failed for " + getServiceName(), e);
+            Slog.w(TAG, "Service health check failed for " + getServiceName(), e);
             return false;
         }
     }

@@ -86,7 +86,7 @@ public class SocialMediaAppCrashPrevention {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error checking if app is social media: " + e.getMessage());
+            Slog.w(TAG, "Error checking if app is social media: " + e.getMessage(), e);
         }
         return false;
     }
@@ -102,7 +102,7 @@ public class SocialMediaAppCrashPrevention {
             
             Slog.d(TAG, "WebView crash prevention installed");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install WebView crash prevention: " + e.getMessage());
+            Slog.w(TAG, "Failed to install WebView crash prevention: " + e.getMessage(), e);
         }
     }
     
@@ -116,7 +116,7 @@ public class SocialMediaAppCrashPrevention {
             
             Slog.d(TAG, "WebView constructor hook prepared");
         } catch (Exception e) {
-            Slog.w(TAG, "Could not prepare WebView constructor hook: " + e.getMessage());
+            Slog.w(TAG, "Could not prepare WebView constructor hook: " + e.getMessage(), e);
         }
     }
     
@@ -142,7 +142,7 @@ public class SocialMediaAppCrashPrevention {
                 System.setProperty("webview.cookies.dir", webViewDir + "/cookies");
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Could not hook WebViewDatabase: " + e.getMessage());
+            Slog.w(TAG, "Could not hook WebViewDatabase: " + e.getMessage(), e);
         }
     }
     
@@ -152,7 +152,7 @@ public class SocialMediaAppCrashPrevention {
             
             Slog.d(TAG, "AttributionSource crash prevention installed");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install AttributionSource crash prevention: " + e.getMessage());
+            Slog.w(TAG, "Failed to install AttributionSource crash prevention: " + e.getMessage(), e);
         }
     }
     
@@ -169,7 +169,7 @@ public class SocialMediaAppCrashPrevention {
             
             Slog.d(TAG, "Context crash prevention installed");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install context crash prevention: " + e.getMessage());
+            Slog.w(TAG, "Failed to install context crash prevention: " + e.getMessage(), e);
         }
     }
     
@@ -179,7 +179,7 @@ public class SocialMediaAppCrashPrevention {
             
             Slog.d(TAG, "Permission crash prevention installed");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install permission crash prevention: " + e.getMessage());
+            Slog.w(TAG, "Failed to install permission crash prevention: " + e.getMessage(), e);
         }
     }
     
@@ -189,7 +189,7 @@ public class SocialMediaAppCrashPrevention {
             
             Slog.d(TAG, "Media crash prevention installed");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install media crash prevention: " + e.getMessage());
+            Slog.w(TAG, "Failed to install media crash prevention: " + e.getMessage(), e);
         }
     }
     
@@ -210,7 +210,7 @@ public class SocialMediaAppCrashPrevention {
                     recoveredContext = (Context) getSystemContextMethod.invoke(activityThread);
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Could not recover context from ActivityThread: " + e.getMessage());
+                Slog.w(TAG, "Could not recover context from ActivityThread: " + e.getMessage(), e);
             }
             
             if (recoveredContext != null) {
@@ -220,7 +220,7 @@ public class SocialMediaAppCrashPrevention {
             }
             
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to recover context: " + e.getMessage());
+            Slog.e(TAG, "Failed to recover context: " + e.getMessage(), e);
         }
     }
     
@@ -251,7 +251,7 @@ public class SocialMediaAppCrashPrevention {
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to apply crash prevention for " + packageName + ": " + e.getMessage());
+            Slog.w(TAG, "Failed to apply crash prevention for " + packageName + ": " + e.getMessage(), e);
         }
     }
     

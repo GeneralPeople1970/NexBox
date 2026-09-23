@@ -129,7 +129,7 @@ import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
             BzFileUtils.writeParcelToOutput(parcel, fileOutputStream);
             atomicFile.finishWrite(fileOutputStream);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("Settings", "Container operation failed", e);
             atomicFile.failWrite(fileOutputStream);
         } finally {
             parcel.recycle();
@@ -221,7 +221,7 @@ import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
             mPackages.put(bPackageSettings.pkg.packageName, bPackageSettings);
             Slog.d(TAG, "loaded Package: " + packageName);
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("Settings", "Container operation failed", e);
             
             BzFileUtils.deleteDir(app);
             removePackage(packageName);
@@ -254,7 +254,7 @@ import top.niunaijun.blackbox.utils.compat.PackageParserCompat;
             PackageParserCompat.collectCertificates(parser, aPackage, 0);
             return aPackage;
         } catch (Throwable t) {
-            t.printStackTrace();
+            Slog.e("Settings", "Container operation failed", t);
         }
         return null;
     }

@@ -11,7 +11,6 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
-import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
@@ -136,7 +135,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                         .field("mPM")
                         .set(packageManager, proxyInvocation);
             } catch (Exception e) {
-                e.printStackTrace();
+                Slog.e("IPackageManagerProxy", "Container operation failed", e);
             }
         }
     }
@@ -954,7 +953,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (SecurityException e) {
-                Slog.w(TAG, "SetSplashScreenTheme: SecurityException caught, bypassing: " + e.getMessage());
+                Slog.w(TAG, "SetSplashScreenTheme: SecurityException caught, bypassing: " + e.getMessage(), e);
                 return null;
             } catch (Exception e) {
                 
@@ -1049,7 +1048,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (SecurityException e) {
-                Slog.w(TAG, "XiaomiSecurityBypass: SecurityException in " + methodName + ", bypassing: " + e.getMessage());
+                Slog.w(TAG, "XiaomiSecurityBypass: SecurityException in " + methodName + ", bypassing: " + e.getMessage(), e);
                 
                 if (method.getReturnType() == boolean.class) {
                     return false;

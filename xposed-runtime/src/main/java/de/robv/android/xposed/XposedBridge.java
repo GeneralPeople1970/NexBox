@@ -3,7 +3,8 @@
  */
 package de.robv.android.xposed;
 
-import android.util.Log;
+import top.niunaijun.blackbox.xposed.RuntimeLog;
+
 import de.robv.android.xposed.callbacks.XC_InitPackageResources;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import java.lang.reflect.AccessibleObject;
@@ -33,8 +34,8 @@ public final class XposedBridge {
     private XposedBridge() {}
 
     public static int getXposedVersion() { return 93; }
-    public static void log(String text) { Log.i(TAG, String.valueOf(text)); }
-    public static void log(Throwable error) { Log.e(TAG, "Xposed callback failure", error); }
+    public static void log(String text) { RuntimeLog.i(TAG, String.valueOf(text)); }
+    public static void log(Throwable error) { RuntimeLog.e(TAG, "Xposed callback failure", error); }
 
     public static XC_MethodHook.Unhook hookMethod(Member target, XC_MethodHook callback) {
         Objects.requireNonNull(callback, "callback");

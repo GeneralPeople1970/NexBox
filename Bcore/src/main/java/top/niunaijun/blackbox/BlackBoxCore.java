@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox;
 
+import top.niunaijun.blackbox.utils.OperationLog;
+
 import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.app.Application;
@@ -69,7 +71,6 @@ import top.niunaijun.blackbox.utils.DexCrashPrevention;
 import top.niunaijun.blackbox.utils.NativeCrashPrevention;
 import top.niunaijun.blackbox.utils.CrashMonitor;
 import top.niunaijun.blackbox.utils.StoragePermissionHelper;
-import top.niunaijun.blackbox.utils.LogSender;
 
 
 
@@ -90,8 +91,7 @@ public class BlackBoxCore extends ClientConfiguration {
             SimpleCrashFix.installSimpleFix();
             Slog.d(TAG, "Simple crash fix installed at class loading time");
             
-            StackTraceFilter.install();
-            Slog.d(TAG, "Stack trace filter installed at class loading time");
+            // Keep original crash frames and the platform's terminal exception handler.
             
             SocialMediaAppCrashPrevention.initialize();
             Slog.d(TAG, "Social media app crash prevention initialized at class loading time");
@@ -105,7 +105,7 @@ public class BlackBoxCore extends ClientConfiguration {
             CrashMonitor.initialize();
             Slog.d(TAG, "Comprehensive crash monitoring initialized at class loading time");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install simple crash fix or stack trace filter at class loading: " + e.getMessage());
+            Slog.w(TAG, "Failed to install simple crash fix or stack trace filter at class loading: " + e.getMessage(), e);
         }
     }
     private ProcessType mProcessType;
@@ -213,7 +213,7 @@ public class BlackBoxCore extends ClientConfiguration {
             
             return originalUid;
         } catch (Exception e) {
-            Slog.e("BlackBoxCore", "Error resolving UID for " + operation + ": " + e.getMessage());
+            Slog.e("BlackBoxCore", "Error resolving UID for " + operation + ": " + e.getMessage(), e);
             return originalUid;
         }
     }
@@ -291,7 +291,7 @@ public class BlackBoxCore extends ClientConfiguration {
             
             notifyServiceAvailableCallbacks();
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to initialize services, using fallbacks: " + e.getMessage());
+            Slog.e(TAG, "Failed to initialize services, using fallbacks: " + e.getMessage(), e);
             
             try {
                 String[] serviceNames = {
@@ -397,7 +397,7 @@ public class BlackBoxCore extends ClientConfiguration {
             }
             return binder;
         } catch (Exception e) {
-            Slog.e(TAG, "Error getting service: " + name + ", creating fallback: " + e.getMessage());
+            Slog.e(TAG, "Error getting service: " + name + ", creating fallback: " + e.getMessage(), e);
             return createFallbackService(name);
         }
     }
@@ -432,7 +432,7 @@ public class BlackBoxCore extends ClientConfiguration {
                     return true;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Provider call failed: " + e.getMessage());
+                Slog.w(TAG, "Provider call failed: " + e.getMessage(), e);
             }
             
             
@@ -448,7 +448,7 @@ public class BlackBoxCore extends ClientConfiguration {
                     }
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Provider resolution failed: " + e.getMessage());
+                Slog.w(TAG, "Provider resolution failed: " + e.getMessage(), e);
             }
             
             
@@ -464,14 +464,14 @@ public class BlackBoxCore extends ClientConfiguration {
                     }
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Service check failed: " + e.getMessage());
+                Slog.w(TAG, "Service check failed: " + e.getMessage(), e);
             }
             
             Slog.d(TAG, "Black process is not running");
             return false;
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error checking black process status: " + e.getMessage());
+            Slog.w(TAG, "Error checking black process status: " + e.getMessage(), e);
             return false;
         }
     }
@@ -579,13 +579,13 @@ public class BlackBoxCore extends ClientConfiguration {
             try {
                 getContext().getPackageName();
             } catch (Exception e) {
-                Slog.w(TAG, "Package name access failed, process state invalid: " + e.getMessage());
+                Slog.w(TAG, "Package name access failed, process state invalid: " + e.getMessage(), e);
                 return false;
             }
             
             return true;
         } catch (Exception e) {
-            Slog.w(TAG, "Process state validation failed: " + e.getMessage());
+            Slog.w(TAG, "Process state validation failed: " + e.getMessage(), e);
             return false;
         }
     }
@@ -605,7 +605,7 @@ public class BlackBoxCore extends ClientConfiguration {
                         getContext().startForegroundService(intent);
                         Slog.d(TAG, "Delayed retry successful");
                     } catch (Exception e) {
-                        Slog.e(TAG, "Delayed retry failed: " + e.getMessage());
+                        Slog.e(TAG, "Delayed retry failed: " + e.getMessage(), e);
                         
                         tryAlternativeStartupMethods();
                     }
@@ -613,7 +613,7 @@ public class BlackBoxCore extends ClientConfiguration {
             }, delayMs);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule delayed retry: " + e.getMessage());
+            Slog.w(TAG, "Failed to schedule delayed retry: " + e.getMessage(), e);
             
             tryAlternativeStartupMethods();
         }
@@ -637,13 +637,13 @@ public class BlackBoxCore extends ClientConfiguration {
                             Slog.w(TAG, "Black process started but SystemCallProvider is not accessible yet");
                         }
                     } catch (Exception e) {
-                        Slog.w(TAG, "SystemCallProvider not accessible yet, will retry later: " + e.getMessage());
+                        Slog.w(TAG, "SystemCallProvider not accessible yet, will retry later: " + e.getMessage(), e);
                     }
                 }
             }, 1000); 
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule provider check: " + e.getMessage());
+            Slog.w(TAG, "Failed to schedule provider check: " + e.getMessage(), e);
         }
     }
     
@@ -652,7 +652,7 @@ public class BlackBoxCore extends ClientConfiguration {
         if (retry < maxRetries - 1) {
             Slog.w(TAG, "Service start failed, will retry. Attempt " + (retry + 1) + " of " + maxRetries);
         } else {
-            Slog.e(TAG, "Service start failed after " + maxRetries + " attempts: " + e.getMessage());
+            Slog.e(TAG, "Service start failed after " + maxRetries + " attempts: " + e.getMessage(), e);
             
             tryAlternativeStartupMethods();
         }
@@ -669,7 +669,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 scheduleProcessRecovery(retry, maxRetries);
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Process recovery failed: " + e.getMessage());
+                Slog.w(TAG, "Process recovery failed: " + e.getMessage(), e);
             }
         } else {
             Slog.e(TAG, "Process recovery failed after " + maxRetries + " attempts");
@@ -699,13 +699,13 @@ public class BlackBoxCore extends ClientConfiguration {
                         }
                         
                     } catch (Exception e) {
-                        Slog.w(TAG, "Process recovery execution failed: " + e.getMessage());
+                        Slog.w(TAG, "Process recovery execution failed: " + e.getMessage(), e);
                     }
                 }
             }, delayMs);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule process recovery: " + e.getMessage());
+            Slog.w(TAG, "Failed to schedule process recovery: " + e.getMessage(), e);
         }
     }
     
@@ -724,7 +724,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 return;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Alternative context startup failed: " + e.getMessage());
+            Slog.w(TAG, "Alternative context startup failed: " + e.getMessage(), e);
         }
         
         try {
@@ -738,7 +738,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 return;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Application context startup failed: " + e.getMessage());
+            Slog.w(TAG, "Application context startup failed: " + e.getMessage(), e);
         }
         
         Slog.e(TAG, "All alternative startup methods failed");
@@ -753,7 +753,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 return appContext;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to get application context: " + e.getMessage());
+            Slog.w(TAG, "Failed to get application context: " + e.getMessage(), e);
         }
         
         return null;
@@ -769,7 +769,7 @@ public class BlackBoxCore extends ClientConfiguration {
             
             
         } catch (Exception e) {
-            Slog.w(TAG, "Context refresh failed: " + e.getMessage());
+            Slog.w(TAG, "Context refresh failed: " + e.getMessage(), e);
         }
     }
     
@@ -790,7 +790,7 @@ public class BlackBoxCore extends ClientConfiguration {
             
             Slog.d(TAG, "Scheduled delayed service start in 5 seconds");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule delayed service start: " + e.getMessage());
+            Slog.w(TAG, "Failed to schedule delayed service start: " + e.getMessage(), e);
         }
     }
     
@@ -831,7 +831,7 @@ public class BlackBoxCore extends ClientConfiguration {
         mProcessName = processName;
         if (processName.equals(BlackBoxCore.getHostPkg())) {
             mProcessType = ProcessType.Main;
-            startLogcat();
+            // Collection is opt-in through the host diagnostic relay; never clear system Logcat.
         } else if (processName.endsWith(getContext().getString(R.string.black_box_service_name))) {
             mProcessType = ProcessType.Server;
         } else {
@@ -853,11 +853,11 @@ public class BlackBoxCore extends ClientConfiguration {
                 ignoreLeaksField.setAccessible(true);
 
             } catch (Exception e) {
-                Slog.w(TAG, "Could not access WindowManager leak field: " + e.getMessage());
+                Slog.w(TAG, "Could not access WindowManager leak field: " + e.getMessage(), e);
             }
 
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to set essential properties: " + e.getMessage());
+            Slog.w(TAG, "Failed to set essential properties: " + e.getMessage(), e);
         }
 
         installSystemHooks();
@@ -980,7 +980,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 try {
                     ServiceManager.initBlackManager();
                 } catch (Exception e) {
-                    Slog.w(TAG, "Failed to initialize ServiceManager, continuing with fallback: " + e.getMessage());
+                    Slog.w(TAG, "Failed to initialize ServiceManager, continuing with fallback: " + e.getMessage(), e);
                 }
                 
                 
@@ -1090,29 +1090,32 @@ public class BlackBoxCore extends ClientConfiguration {
     }
 
     public boolean launchApk(String packageName, int userId) {
-        onBeforeMainLaunchApk(packageName, userId);
-        
-        
-        if (!hasAllFilesAccess()) {
-            Slog.w(TAG, "All files access not granted for launching: " + packageName);
+        return OperationLog.call(TAG, "launchApp", "package=" + packageName + " userId=" + userId, () -> {
+            onBeforeMainLaunchApk(packageName, userId);
 
-            for (AppLifecycleCallback callback : mAppLifecycleCallbacks) {
-                if (callback.onStoragePermissionNeeded(packageName, userId)) {
 
-                    Slog.d(TAG, "Launch cancelled - host app handling permission request");
-                    return false;
+            if (!hasAllFilesAccess()) {
+                Slog.w(TAG, "All files access not granted for launching: " + packageName);
+
+                for (AppLifecycleCallback callback : mAppLifecycleCallbacks) {
+                    if (callback.onStoragePermissionNeeded(packageName, userId)) {
+
+                        Slog.d(TAG, "Launch cancelled - host app handling permission request");
+                        return false;
+                    }
                 }
+
+                Slog.w(TAG, "Launching without all files access - some file operations may fail");
             }
 
-            Slog.w(TAG, "Launching without all files access - some file operations may fail");
-        }
-
-        Intent launchIntentForPackage = getBPackageManager().getLaunchIntentForPackage(packageName, userId);
-        if (launchIntentForPackage == null) {
-            return false;
-        }
-        startActivity(launchIntentForPackage, userId);
-        return true;
+            Intent launchIntentForPackage = getBPackageManager().getLaunchIntentForPackage(packageName, userId);
+            if (launchIntentForPackage == null) {
+                Slog.w(TAG, "action=launchApp reason=no_launch_intent package=" + packageName + " userId=" + userId);
+                return false;
+            }
+            startActivity(launchIntentForPackage, userId);
+            return true;
+        });
     }
     public boolean isInstalled(String packageName, int userId) {
         return getBPackageManager().isInstalled(packageName, userId);
@@ -1136,7 +1139,7 @@ public class BlackBoxCore extends ClientConfiguration {
             PackageInfo packageInfo = getPackageManager().getPackageInfo(packageName, 0);
             return getBPackageManager().installPackageAsUser(packageInfo.applicationInfo.sourceDir, InstallOption.installBySystem(), userId);
         } catch (PackageManager.NameNotFoundException e) {
-            e.printStackTrace();
+            Slog.e("BlackBoxCore", "Container operation failed", e);
             return new InstallResult().installError(e.getMessage());
         }
     }
@@ -1192,7 +1195,10 @@ public class BlackBoxCore extends ClientConfiguration {
     }
 
     public void stopPackage(String packageName, int userId) {
-        BPackageManager.get().stopPackage(packageName, userId);
+        OperationLog.call(TAG, "stopApp", "package=" + packageName + " userId=" + userId, () -> {
+            BPackageManager.get().stopPackage(packageName, userId);
+            return null;
+        });
     }
 
     public List<BUserInfo> getUsers() {
@@ -1289,42 +1295,6 @@ public class BlackBoxCore extends ClientConfiguration {
         return mClientConfiguration.requestInstallPackage(file, userId);
     }
 
-    private void startLogcat() {
-        new Thread(() -> {
-            Context context = getContext();
-            String fileName = context.getPackageName() + "_logcat.txt";
-            
-            
-            logDeviceInfo();
-            
-            try {
-                    
-                android.content.ContentValues values = new android.content.ContentValues();
-                values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName);
-                values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain");
-                values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/logs");
-                android.net.Uri uri = context.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                if (uri != null) {
-                    try (java.io.OutputStream out = context.getContentResolver().openOutputStream(uri)) {
-                            
-                        ShellUtils.execCommand("logcat -c", false);
-                        java.lang.Process process = Runtime.getRuntime().exec("logcat");
-                        try (java.io.InputStream in = process.getInputStream()) {
-                            byte[] buffer = new byte[4096];
-                            int len;
-                            while ((len = in.read(buffer)) != -1) {
-                                out.write(buffer, 0, len);
-                            }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                Slog.e(TAG, "Failed to save logcat: " + e.getMessage());
-            }
-        }).start();
-    }
-
-    
     private void logDeviceInfo() {
         try {
             Slog.i(TAG, "╔══════════════════════════════════════════════════════════════╗");
@@ -1378,7 +1348,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 Slog.i(TAG, "║ Free Heap: " + freeMem + " MB");
                 Slog.i(TAG, "║ Used Heap: " + (totalMem - freeMem) + " MB");
             } catch (Exception e) {
-                Slog.w(TAG, "║ Memory info unavailable: " + e.getMessage());
+                Slog.w(TAG, "║ Memory info unavailable: " + e.getMessage(), e);
             }
             
             
@@ -1393,7 +1363,7 @@ public class BlackBoxCore extends ClientConfiguration {
                     Slog.i(TAG, "║ Version Code: " + pInfo.getLongVersionCode());
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "║ App info unavailable: " + e.getMessage());
+                Slog.w(TAG, "║ App info unavailable: " + e.getMessage(), e);
             }
             
             
@@ -1403,7 +1373,7 @@ public class BlackBoxCore extends ClientConfiguration {
             Slog.i(TAG, "╚══════════════════════════════════════════════════════════════╝");
             
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to log device info: " + e.getMessage());
+            Slog.e(TAG, "Failed to log device info: " + e.getMessage(), e);
         }
     }
 
@@ -1475,7 +1445,7 @@ public class BlackBoxCore extends ClientConfiguration {
             Method attach = entry.getDeclaredMethod("attach");
             attach.invoke(null);
         } catch (Exception e) {
-            Slog.w(TAG, "closeCodeInit reflection failed: " + e.getMessage());
+            Slog.w(TAG, "closeCodeInit reflection failed: " + e.getMessage(), e);
         }
     }
     public void onBeforeMainLaunchApk(String packageName,int userid) {
@@ -1634,21 +1604,21 @@ public class BlackBoxCore extends ClientConfiguration {
             try {
                 Reflection.unseal(context);
             } catch (Throwable t) {
-                Slog.w(TAG, "Reflection.unseal failed: " + t.getMessage());
+                Slog.w(TAG, "Reflection.unseal failed: " + t.getMessage(), t);
             }
         } else {
             if (!NativeCore.disableHiddenApi()) {
                 try {
                     Reflection.unseal(context);
                 } catch (Throwable t) {
-                    Slog.w(TAG, "Reflection.unseal failed: " + t.getMessage());
+                    Slog.w(TAG, "Reflection.unseal failed: " + t.getMessage(), t);
                 }
             }
 
             try {
                 NativeCore.disableResourceLoading();
             } catch (Exception e) {
-                Slog.w(TAG, "Failed to call native resource disabling: " + e.getMessage());
+                Slog.w(TAG, "Failed to call native resource disabling: " + e.getMessage(), e);
             }
         }
         
@@ -1666,10 +1636,10 @@ public class BlackBoxCore extends ClientConfiguration {
                 disableOverlayField.setAccessible(true);
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Could not access ResourcesManager overlay field: " + e.getMessage());
+                Slog.w(TAG, "Could not access ResourcesManager overlay field: " + e.getMessage(), e);
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to set essential properties: " + e.getMessage());
+            Slog.w(TAG, "Failed to set essential properties: " + e.getMessage(), e);
         }
     }
     
@@ -1711,7 +1681,7 @@ public class BlackBoxCore extends ClientConfiguration {
                         
                         Slog.d(TAG, "VPN service started successfully for internet access");
                     } catch (Exception e) {
-                        Slog.w(TAG, "Failed to start VPN service: " + e.getMessage());
+                        Slog.w(TAG, "Failed to start VPN service: " + e.getMessage(), e);
                         
                         
                     }
@@ -1719,7 +1689,7 @@ public class BlackBoxCore extends ClientConfiguration {
             }, "VPNServiceInit").start();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to initialize VPN service: " + e.getMessage());
+            Slog.w(TAG, "Failed to initialize VPN service: " + e.getMessage(), e);
             
         }
     }
@@ -1743,7 +1713,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 NativeCore.init(android.os.Build.VERSION.SDK_INT);
                 Slog.d(TAG, "NativeCore initialized successfully");
             } catch (Exception e) {
-                Slog.w(TAG, "NativeCore initialization failed: " + e.getMessage());
+                Slog.w(TAG, "NativeCore initialization failed: " + e.getMessage(), e);
             }
             
             
@@ -1751,7 +1721,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 ServiceManager.initBlackManager();
                 Slog.d(TAG, "ServiceManager initialized successfully");
             } catch (Exception e) {
-                Slog.w(TAG, "ServiceManager initialization failed: " + e.getMessage());
+                Slog.w(TAG, "ServiceManager initialization failed: " + e.getMessage(), e);
             }
             
             
@@ -1759,7 +1729,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 BActivityThread.hookActivityThread();
                 Slog.d(TAG, "BActivityThread hooks initialized successfully");
             } catch (Exception e) {
-                Slog.w(TAG, "BActivityThread hooks initialization failed: " + e.getMessage());
+                Slog.w(TAG, "BActivityThread hooks initialization failed: " + e.getMessage(), e);
             }
             
             Slog.d(TAG, "Proper initialization order ensured");
@@ -1796,7 +1766,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "isRunningApplication failed: " + e.getMessage());
+            Slog.w(TAG, "isRunningApplication failed: " + e.getMessage(), e);
         }
         return false;
     }
@@ -1874,7 +1844,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 return packageName.equals(getHostPkg());
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error checking if APK is BlackBox app: " + e.getMessage());
+            Slog.w(TAG, "Error checking if APK is BlackBox app: " + e.getMessage(), e);
         }
         return false;
     }
@@ -1892,7 +1862,7 @@ public class BlackBoxCore extends ClientConfiguration {
         if (retry < maxRetries - 1) {
             Slog.w(TAG, "Server service start failed, will retry. Attempt " + (retry + 1) + " of " + maxRetries);
         } else {
-            Slog.e(TAG, "Server service start failed after " + maxRetries + " attempts: " + e.getMessage());
+            Slog.e(TAG, "Server service start failed after " + maxRetries + " attempts: " + e.getMessage(), e);
             
             tryAlternativeServerStartupMethods();
         }
@@ -1909,7 +1879,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 scheduleServerProcessRecovery(retry, maxRetries);
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Server process recovery failed: " + e.getMessage());
+                Slog.w(TAG, "Server process recovery failed: " + e.getMessage(), e);
             }
         } else {
             Slog.e(TAG, "Server process recovery failed after " + maxRetries + " attempts");
@@ -1943,13 +1913,13 @@ public class BlackBoxCore extends ClientConfiguration {
                         }
                         
                     } catch (Exception e) {
-                        Slog.w(TAG, "Server process recovery execution failed: " + e.getMessage());
+                        Slog.w(TAG, "Server process recovery execution failed: " + e.getMessage(), e);
                     }
                 }
             }, delayMs);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule server process recovery: " + e.getMessage());
+            Slog.w(TAG, "Failed to schedule server process recovery: " + e.getMessage(), e);
         }
     }
     
@@ -1968,7 +1938,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 return;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Alternative context startup failed for server process: " + e.getMessage());
+            Slog.w(TAG, "Alternative context startup failed for server process: " + e.getMessage(), e);
         }
         
         try {
@@ -1982,7 +1952,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 return;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Application context startup failed for server process: " + e.getMessage());
+            Slog.w(TAG, "Application context startup failed for server process: " + e.getMessage(), e);
         }
         
         Slog.e(TAG, "All alternative startup methods failed for server process");
@@ -1998,7 +1968,7 @@ public class BlackBoxCore extends ClientConfiguration {
             
             
         } catch (Exception e) {
-            Slog.w(TAG, "Server process context refresh failed: " + e.getMessage());
+            Slog.w(TAG, "Server process context refresh failed: " + e.getMessage(), e);
         }
     }
     
@@ -2021,7 +1991,7 @@ public class BlackBoxCore extends ClientConfiguration {
                             getContext().startForegroundService(intent);
                             Slog.d(TAG, "Delayed server service start successful");
                         } catch (Exception e) {
-                            Slog.e(TAG, "Delayed server service start failed: " + e.getMessage());
+                            Slog.e(TAG, "Delayed server service start failed: " + e.getMessage(), e);
                         }
                     }
                 }
@@ -2029,7 +1999,7 @@ public class BlackBoxCore extends ClientConfiguration {
             
             Slog.d(TAG, "Scheduled delayed server service start in 5 seconds");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule delayed server service start: " + e.getMessage());
+            Slog.w(TAG, "Failed to schedule delayed server service start: " + e.getMessage(), e);
         }
     }
     
@@ -2048,7 +2018,7 @@ public class BlackBoxCore extends ClientConfiguration {
                         getContext().startForegroundService(intent);
                         Slog.d(TAG, "Delayed server retry successful");
                     } catch (Exception e) {
-                        Slog.e(TAG, "Delayed server retry failed: " + e.getMessage());
+                        Slog.e(TAG, "Delayed server retry failed: " + e.getMessage(), e);
                         
                         tryAlternativeServerStartupMethods();
                     }
@@ -2056,7 +2026,7 @@ public class BlackBoxCore extends ClientConfiguration {
             }, delayMs);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule delayed server retry: " + e.getMessage());
+            Slog.w(TAG, "Failed to schedule delayed server retry: " + e.getMessage(), e);
             
             tryAlternativeServerStartupMethods();
         }
@@ -2066,190 +2036,19 @@ public class BlackBoxCore extends ClientConfiguration {
         void onFailure(String error);
     }
 
+    /** @deprecated Use the host's explicit, redacted diagnostic export/share UI. */
+    @Deprecated
     public void sendLogs(String caption, boolean async) {
         sendLogs(caption, async, null);
     }
 
+    /** Kept for binary compatibility; never dumps Logcat or uploads private diagnostics. */
+    @Deprecated
     public void sendLogs(String caption, boolean async, LogSendListener listener) {
-        String chatId = mClientConfiguration != null ? mClientConfiguration.getLogSenderChatId() : null;
-        if (chatId == null || chatId.isEmpty()) return;
-
-        Runnable sendTask = () -> {
-            try {
-                
-                File cacheDir = getContext().getCacheDir();
-                File tempLog = File.createTempFile("crash_log_", ".txt", cacheDir);
-
-
-                String deviceInfo = getDeviceInfoString();
-
-
-                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tempLog)) {
-                    
-                    String header = "Caption: " + caption + "\n\n" + deviceInfo + "\n\n--- LOGCAT ---\n";
-                    fos.write(header.getBytes("UTF-8"));
-                    
-                    
-                    java.lang.Process process = Runtime.getRuntime().exec("logcat -d -v threadtime");
-                    try (java.io.InputStream in = process.getInputStream()) {
-                        byte[] buffer = new byte[8192];
-                        int len;
-                        while ((len = in.read(buffer)) != -1) {
-                            fos.write(buffer, 0, len);
-                        }
-                    }
-                    fos.flush();
-                }
-                
-                
-                String error = LogSender.send(chatId, tempLog, deviceInfo);
-                if (error != null) {
-                    Slog.e(TAG, "Log upload failed: " + error);
-                    
-                    new Handler(Looper.getMainLooper()).post(() -> {
-                         try {
-                             android.widget.Toast.makeText(getContext(), "Log Upload Failed: " + error, android.widget.Toast.LENGTH_LONG).show();
-                         } catch (Exception e) {}
-                        if (listener != null) {
-                            listener.onFailure(error);
-                        }
-                    });
-                    
-                    
-                    if (getContext() != null) {
-                        NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
-                        if (nm != null) {
-                            String channelId = getContext().getPackageName() + ".blackbox_core";
-                            Notification.Builder builder;
-                            builder = new Notification.Builder(getContext(), channelId);
-
-                            builder.setSmallIcon(android.R.drawable.stat_notify_error)
-                                   .setContentTitle("BlackBox Log Upload Failed")
-                                   .setContentText(error)
-                                   .setAutoCancel(true);
-                                   
-                            nm.notify(9999, builder.build());
-                        }
-                    }
-                } else {
-                    
-                     new Handler(Looper.getMainLooper()).post(() -> {
-                         try {
-                             android.widget.Toast.makeText(getContext(), "Log Upload Success", android.widget.Toast.LENGTH_SHORT).show();
-                         } catch (Exception e) {}
-                         if (listener != null) {
-                             listener.onSuccess();
-                         }
-                     });
-
-                    
-                    if (getContext() != null) {
-                        NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
-                        if (nm != null) {
-                            String channelId = getContext().getPackageName() + ".blackbox_core";
-                            Notification.Builder builder;
-                            builder = new Notification.Builder(getContext(), channelId);
-
-                            builder.setSmallIcon(android.R.drawable.stat_sys_upload_done)
-                                   .setContentTitle("BlackBox Log Upload")
-                                   .setContentText("Logs sent successfully")
-                                   .setAutoCancel(true);
-
-                            nm.notify(9999, builder.build());
-                        }
-                    }
-                }
-                
-                
-                tempLog.delete();
-            } catch (Exception e) {
-                Slog.e(TAG, "Failed to send logs: " + e.getMessage());
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    if (listener != null) {
-                        listener.onFailure(e.getMessage());
-                    }
-                });
-            }
-        };
-
-        if (async) {
-            new Thread(sendTask).start();
-        } else {
-            sendTask.run();
+        String reason = "Automatic log upload is disabled; export diagnostics from the host settings";
+        Slog.w(TAG, reason);
+        if (listener != null) {
+            getHandler().post(() -> listener.onFailure(reason));
         }
-    }
-
-    private String getDeviceInfoString() {
-        StringBuilder sb = new StringBuilder();
-        try {
-            sb.append("DEVICE INFORMATION\n");
-            sb.append("------------------\n");
-            
-            
-            sb.append("Android Version: ").append(Build.VERSION.RELEASE).append("\n");
-            sb.append("SDK Level: ").append(Build.VERSION.SDK_INT).append("\n");
-            sb.append("Build ID: ").append(Build.ID).append("\n");
-            sb.append("Build Display: ").append(Build.DISPLAY).append("\n");
-            
-            
-            sb.append("Security Patch: ").append(Build.VERSION.SECURITY_PATCH).append("\n");
-            
-            
-            sb.append("Manufacturer: ").append(Build.MANUFACTURER).append("\n");
-            sb.append("Brand: ").append(Build.BRAND).append("\n");
-            sb.append("Model: ").append(Build.MODEL).append("\n");
-            sb.append("Device: ").append(Build.DEVICE).append("\n");
-            sb.append("Product: ").append(Build.PRODUCT).append("\n");
-            sb.append("Board: ").append(Build.BOARD).append("\n");
-            sb.append("Hardware: ").append(Build.HARDWARE).append("\n");
-            
-            
-            sb.append("Supported ABIs: ").append(String.join(", ", Build.SUPPORTED_ABIS)).append("\n");
-            if (Build.SUPPORTED_32_BIT_ABIS.length > 0) {
-                sb.append("32-bit ABIs: ").append(String.join(", ", Build.SUPPORTED_32_BIT_ABIS)).append("\n");
-            }
-            if (Build.SUPPORTED_64_BIT_ABIS.length > 0) {
-                sb.append("64-bit ABIs: ").append(String.join(", ", Build.SUPPORTED_64_BIT_ABIS)).append("\n");
-            }
-            
-
-
-
-            
-            try {
-                Runtime runtime = Runtime.getRuntime();
-                long maxMem = runtime.maxMemory() / (1024 * 1024);
-                long totalMem = runtime.totalMemory() / (1024 * 1024);
-                long freeMem = runtime.freeMemory() / (1024 * 1024);
-                sb.append("Max Heap: ").append(maxMem).append(" MB\n");
-                sb.append("Total Heap: ").append(totalMem).append(" MB\n");
-                sb.append("Free Heap: ").append(freeMem).append(" MB\n");
-                sb.append("Used Heap: ").append(totalMem - freeMem).append(" MB\n");
-            } catch (Exception e) {
-                sb.append("Memory info unavailable: ").append(e.getMessage()).append("\n");
-            }
-            
-            
-            try {
-                Context context = getContext();
-                if (context != null) {
-                    sb.append("Package: ").append(context.getPackageName()).append("\n");
-                    android.content.pm.PackageInfo pInfo = context.getPackageManager()
-                            .getPackageInfo(context.getPackageName(), 0);
-                    sb.append("App Version: ").append(pInfo.versionName).append("\n");
-                    sb.append("Version Code: ").append(pInfo.getLongVersionCode()).append("\n");
-                }
-            } catch (Exception e) {
-                sb.append("App info unavailable: ").append(e.getMessage()).append("\n");
-            }
-            
-            
-            sb.append("Timestamp: ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", 
-                    java.util.Locale.getDefault()).format(new java.util.Date())).append("\n");
-            
-        } catch (Exception e) {
-            sb.append("Failed to build device info: ").append(e.getMessage());
-        }
-        return sb.toString();
     }
 }

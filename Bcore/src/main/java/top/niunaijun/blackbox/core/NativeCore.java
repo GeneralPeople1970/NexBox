@@ -2,7 +2,6 @@ package top.niunaijun.blackbox.core;
 
 
 import android.os.Process;
-import android.util.Log;
 
 import androidx.annotation.Keep;
 
@@ -16,6 +15,8 @@ import top.niunaijun.blackbox.utils.compat.DexFileCompat;
 
 import top.niunaijun.blackbox.core.system.JarManager;
 import top.niunaijun.blackbox.utils.Slog;
+import top.niunaijun.blackbox.xposed.RuntimeLog;
+import java.nio.charset.StandardCharsets;
 
 
 public class NativeCore {
@@ -24,6 +25,18 @@ public class NativeCore {
     static {
 
         System.loadLibrary("blackbox");
+        RuntimeLog.addConfigurationListener(NativeCore::setLoggingEnabled);
+    }
+
+    private static native void setLoggingEnabled(boolean enabled);
+
+    /** Read-only diagnostic self-test, invoked only by the debug instrumentation service. */
+    @Keep
+    private static native void diagnosticLogProbe(String marker);
+
+    @Keep
+    public static void emitNativeLog(int priority, String tag, byte[] message) {
+        RuntimeLog.write(priority, tag, new String(message, StandardCharsets.UTF_8), null);
     }
 
     public static native void init(int apiLevel);
@@ -81,7 +94,7 @@ public class NativeCore {
                         return callingBUid;
                     }
                 } catch (Exception e) {
-                    Log.w(TAG, "Error getting calling BUid: " + e.getMessage());
+                    Slog.w(TAG, "Error getting calling BUid: " + e.getMessage(), e);
                 }
                 
                 
@@ -96,13 +109,13 @@ public class NativeCore {
                             (methodName.contains("getString") || methodName.contains("getInt") || 
                              methodName.contains("getLong") || methodName.contains("getFloat"))) {
                             
-                            Log.d(TAG, "System settings access detected, using system UID to prevent mismatch");
+                            Slog.d(TAG, "System settings access detected, using system UID to prevent mismatch");
                             
                             return Process.SYSTEM_UID; 
                         }
                     }
                 } catch (Exception e) {
-                    Log.w(TAG, "Error analyzing stack trace for UID resolution: " + e.getMessage());
+                    Slog.w(TAG, "Error analyzing stack trace for UID resolution: " + e.getMessage(), e);
                 }
                 
                 
@@ -110,7 +123,7 @@ public class NativeCore {
             }
             return origCallingUid;
         } catch (Exception e) {
-            Log.e(TAG, "Error in getCallingUid: " + e.getMessage());
+            Slog.e(TAG, "Error in getCallingUid: " + e.getMessage(), e);
             
             return Process.myUid();
         }
@@ -131,13 +144,13 @@ public class NativeCore {
         try {
             File emptyJar = JarManager.getInstance().getEmptyJar();
             if (emptyJar == null) {
-                Log.w(TAG, "Empty JAR not available, attempting sync initialization");
+                Slog.w(TAG, "Empty JAR not available, attempting sync initialization");
                 JarManager.getInstance().initializeSync();
                 emptyJar = JarManager.getInstance().getEmptyJar();
             }
             
             if (emptyJar == null || !emptyJar.exists()) {
-                Log.e(TAG, "Empty JAR file not found or invalid");
+                Slog.e(TAG, "Empty JAR file not found or invalid");
                 return new long[]{};
             }
             
@@ -147,10 +160,10 @@ public class NativeCore {
             for (int i = 0; i < cookies.size(); i++) {
                 longs[i] = cookies.get(i);
             }
-            Log.d(TAG, "Successfully loaded empty DEX with " + cookies.size() + " cookies");
+            Slog.d(TAG, "Successfully loaded empty DEX with " + cookies.size() + " cookies");
             return longs;
         } catch (Exception e) {
-            Log.e(TAG, "Failed to load empty DEX", e);
+            Slog.e(TAG, "Failed to load empty DEX", e);
         }
         return new long[]{};
     }
@@ -187,7 +200,7 @@ public class NativeCore {
             }
             
         } catch (Exception e) {
-            Slog.e(TAG, "Error creating fallback empty DEX: " + e.getMessage());
+            Slog.e(TAG, "Error creating fallback empty DEX: " + e.getMessage(), e);
         }
         
         

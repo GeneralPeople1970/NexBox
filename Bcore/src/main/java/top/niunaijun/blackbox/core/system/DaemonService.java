@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.core.system;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -7,7 +9,6 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.os.IBinder;
-import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
@@ -29,7 +30,7 @@ public class DaemonService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        Log.d(TAG, "DaemonService onCreate");
+        Slog.d(TAG, "DaemonService onCreate");
         
         
         createNotificationChannel();
@@ -37,7 +38,7 @@ public class DaemonService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        Log.d(TAG, "DaemonService onStartCommand");
+        Slog.d(TAG, "DaemonService onStartCommand");
         
         try {
             
@@ -46,15 +47,15 @@ public class DaemonService extends Service {
             
             
             if (!startForegroundService()) {
-                Log.w(TAG, "Failed to start foreground service, falling back to regular service");
+                Slog.w(TAG, "Failed to start foreground service, falling back to regular service");
                 return START_STICKY;
             }
             
-            Log.d(TAG, "DaemonService started successfully");
+            Slog.d(TAG, "DaemonService started successfully");
             return START_STICKY;
             
         } catch (Exception e) {
-            Log.e(TAG, "Error starting DaemonService: " + e.getMessage(), e);
+            Slog.e(TAG, "Error starting DaemonService: " + e.getMessage(), e);
             
             return START_STICKY;
         }
@@ -62,7 +63,7 @@ public class DaemonService extends Service {
 
     @Override
     public void onDestroy() {
-        Log.d(TAG, "DaemonService onDestroy");
+        Slog.d(TAG, "DaemonService onDestroy");
         super.onDestroy();
     }
 
@@ -82,10 +83,10 @@ public class DaemonService extends Service {
             NotificationManager notificationManager = getSystemService(NotificationManager.class);
             if (notificationManager != null) {
                 notificationManager.createNotificationChannel(channel);
-                Log.d(TAG, "Notification channel created successfully");
+                Slog.d(TAG, "Notification channel created successfully");
             }
         } catch (Exception e) {
-            Log.e(TAG, "Failed to create notification channel: " + e.getMessage(), e);
+            Slog.e(TAG, "Failed to create notification channel: " + e.getMessage(), e);
         }
     }
 
@@ -95,14 +96,14 @@ public class DaemonService extends Service {
             Notification notification = createNotification();
             if (notification != null) {
                 startForeground(NOTIFY_ID, notification);
-                Log.d(TAG, "Foreground service started successfully");
+                Slog.d(TAG, "Foreground service started successfully");
                 return true;
             } else {
-                Log.e(TAG, "Failed to create notification");
+                Slog.e(TAG, "Failed to create notification");
                 return false;
             }
         } catch (Exception e) {
-            Log.e(TAG, "Failed to start foreground service: " + e.getMessage(), e);
+            Slog.e(TAG, "Failed to start foreground service: " + e.getMessage(), e);
             return false;
         }
     }
@@ -120,7 +121,7 @@ public class DaemonService extends Service {
             
             return builder.build();
         } catch (Exception e) {
-            Log.e(TAG, "Failed to create notification: " + e.getMessage(), e);
+            Slog.e(TAG, "Failed to create notification: " + e.getMessage(), e);
             return null;
         }
     }
@@ -129,20 +130,20 @@ public class DaemonService extends Service {
     public static class DaemonInnerService extends Service {
         @Override
         public void onCreate() {
-            Log.i(TAG, "DaemonInnerService -> onCreate");
+            Slog.i(TAG, "DaemonInnerService -> onCreate");
             super.onCreate();
         }
 
         @Override
         public int onStartCommand(Intent intent, int flags, int startId) {
-            Log.i(TAG, "DaemonInnerService -> onStartCommand");
+            Slog.i(TAG, "DaemonInnerService -> onStartCommand");
             
             try {
                 
                 NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
                 if (nm != null) {
                     nm.cancel(NOTIFY_ID);
-                    Log.d(TAG, "Notification cancelled successfully");
+                    Slog.d(TAG, "Notification cancelled successfully");
                 }
                 
                 
@@ -150,7 +151,7 @@ public class DaemonService extends Service {
                 return START_NOT_STICKY;
                 
             } catch (Exception e) {
-                Log.e(TAG, "Error in DaemonInnerService: " + e.getMessage(), e);
+                Slog.e(TAG, "Error in DaemonInnerService: " + e.getMessage(), e);
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -163,7 +164,7 @@ public class DaemonService extends Service {
 
         @Override
         public void onDestroy() {
-            Log.i(TAG, "DaemonInnerService -> onDestroy");
+            Slog.i(TAG, "DaemonInnerService -> onDestroy");
             super.onDestroy();
         }
     }

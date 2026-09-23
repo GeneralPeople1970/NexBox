@@ -53,7 +53,7 @@ public class ISystemSensorManagerProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in SystemSensorManager constructor hook: " + e.getMessage());
+                Slog.w(TAG, "Error in SystemSensorManager constructor hook: " + e.getMessage(), e);
                 
                 return createSafeSensorManager();
             }
@@ -72,7 +72,7 @@ public class ISystemSensorManagerProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in parsePackageList hook: " + e.getMessage());
+                Slog.w(TAG, "Error in parsePackageList hook: " + e.getMessage(), e);
                 
                 return new java.util.ArrayList<>();
             }
@@ -95,13 +95,13 @@ public class ISystemSensorManagerProxy extends ClassInvocationStub {
                 sensorManager = constructor.newInstance();
                 Slog.d(TAG, "Created safe SystemSensorManager using default constructor");
             } catch (Exception e) {
-                Slog.w(TAG, "Could not create safe SystemSensorManager: " + e.getMessage());
+                Slog.w(TAG, "Could not create safe SystemSensorManager: " + e.getMessage(), e);
                 return null;
             }
             
             return sensorManager;
         } catch (Exception e) {
-            Slog.w(TAG, "Error creating safe SystemSensorManager: " + e.getMessage());
+            Slog.w(TAG, "Error creating safe SystemSensorManager: " + e.getMessage(), e);
             return null;
         }
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,10 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.Button
 import com.nexbox.app.ui.components.CircularProgressIndicator
@@ -34,17 +33,16 @@ import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.IconButton
 import com.nexbox.app.ui.components.LinearProgressIndicator
 import com.nexbox.app.ui.components.ListItem
-import com.nexbox.app.ui.components.OutlinedTextField
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -52,27 +50,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.graphics.drawable.toBitmap
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import top.niunaijun.blackbox.BlackBoxCore
 import com.nexbox.app.R
 import com.nexbox.app.bean.InstalledAppBean
 import com.nexbox.app.data.CloneTarget
+import com.nexbox.app.data.AppPickerPreferences
+import com.nexbox.app.data.sortHostApps
+import com.nexbox.app.data.filterHostApps
 import com.nexbox.app.ui.components.InstalledBadge
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.NexBoxTopAppBar
+import com.nexbox.app.ui.components.NexBoxSearchField
+import com.nexbox.app.ui.components.rememberNexBoxSearchState
+import com.nexbox.app.ui.components.dismissSearchFocusOnBlankTap
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.InjectionUtil
 import com.nexbox.app.util.AppListPermission
 import com.nexbox.app.util.AppListPermissionState
+import com.nexbox.app.util.MiuiAppListPermission
+import com.nexbox.app.util.rememberHostAppListPermission
 import com.nexbox.app.view.list.ListViewModel
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * 应用选择器：把宿主已安装的应用克隆进指定分身。
@@ -92,13 +96,18 @@ fun AppPickerScreen(
     viewModel: ListViewModel = viewModel(factory = InjectionUtil.getListFactory())
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    var query by rememberSaveable { mutableStateOf("") }
-    var isSearchActive by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val search = rememberNexBoxSearchState()
+    val query = search.query
+    val preferences = remember(context.applicationContext) { AppPickerPreferences.get(context) }
+    val options by preferences.options.collectAsStateWithLifecycle()
+    LaunchedEffect(preferences) {
+        preferences.saveErrors.collect {
+            Toast.makeText(context, R.string.app_picker_preferences_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     var appToUninstall by remember { mutableStateOf<Pair<InstalledAppBean, CloneTarget>?>(null) }
-    var appListPermission by remember(context) { mutableStateOf(AppListPermission.read(context)) }
-    var returningFromPermissionSettings by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     var activeUserId by rememberSaveable(userId) { mutableStateOf(userId) }
     val pendingClone by viewModel.pendingClone.observeAsState()
@@ -108,31 +117,18 @@ fun AppPickerScreen(
     val loading by viewModel.loadingLiveData.observeAsState(true)
     val installResult by viewModel.installResultLiveData.observeAsState()
     val installedUser by viewModel.installedUserLiveData.observeAsState()
-
-    DisposableEffect(lifecycleOwner, viewModel, context, activeUserId) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val updated = AppListPermission.read(context)
-                val refresh = AppListPermission.shouldRefreshAfterResume(
-                    appListPermission, updated, returningFromPermissionSettings
-                )
-                appListPermission = updated
-                returningFromPermissionSettings = false
-                // One entry point handles the first load and subsequent resumes, so a parallel
-                // initial cached load cannot cancel the settings-return forced refresh.
-                viewModel.loadForUser(activeUserId, forceRefreshHost = refresh)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val loadError by viewModel.loadError.observeAsState()
+    val accessBlocked by viewModel.hostAccessBlocked.observeAsState(false)
+    val permission = rememberHostAppListPermission(loadKey = activeUserId,
+        onReady = { viewModel.loadForUser(activeUserId, forceRefreshHost = it) },
+        onUnavailable = { viewModel.blockHostAccess() })
 
     // 安装/卸载完成后：提示、清空事件、刷新徽标状态（无需重扫宿主）
     LaunchedEffect(installResult) {
         val message = installResult ?: return@LaunchedEffect
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         viewModel.consumeInstallResult()
-        viewModel.reloadForUser(activeUserId)
+        if (permission.access.canEnumerate) viewModel.reloadForUser(activeUserId)
     }
 
     // 新分身是随首次安装才被 Bcore 创建的，主界面需要据此切过去
@@ -150,41 +146,27 @@ fun AppPickerScreen(
     }
 
     fun chooseApk() {
-        if (viewModel.beginDocumentSelection(activeUserId)) {
-            apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream"))
-        }
-    }
-
-    val visible = remember(installed, query) {
-        val filtered = if (query.isBlank()) {
-            installed
-        } else {
-            installed.filter {
-                it.name.contains(query, ignoreCase = true) ||
-                        it.packageName.contains(query, ignoreCase = true)
+        val targetId = activeUserId
+        scope.launch {
+            if (viewModel.beginDocumentSelection(targetId)) {
+                apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream"))
             }
         }
-        filtered.sortedBy { it.name.lowercase() }
     }
 
+    val sorted = remember(installed, options.sort, options.reverse, options.showSystemApps, locale) {
+        sortHostApps(installed, options, locale)
+    }
+    val visible = remember(sorted, query) { filterHostApps(sorted, query) }
+
     Scaffold(
+        modifier = Modifier.dismissSearchFocusOnBlankTap(search),
         topBar = {
+          Column {
             NexBoxTopAppBar(
                 onBack = onBack,
                 title = stringResource(id = R.string.app_picker_title),
-                titleContent = if (isSearchActive) {
-                    {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = { Text(text = stringResource(id = R.string.search_apps_hint)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                } else null,
                 actions = {
-                    AppSearchAction(isSearchActive, onActiveChange = { isSearchActive = it }, onQueryChange = { query = it })
                     IconButton(
                         onClick = ::chooseApk
                     ) {
@@ -194,10 +176,7 @@ fun AppPickerScreen(
                         )
                     }
                     IconButton(
-                        onClick = {
-                            appListPermission = AppListPermission.read(context)
-                            viewModel.loadForUser(activeUserId, forceRefreshHost = true)
-                        }
+                        onClick = permission.retry, enabled = !permission.requesting
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -206,6 +185,13 @@ fun AppPickerScreen(
                     }
                 }
             )
+            Row(Modifier.fillMaxWidth().padding(horizontal = NexBoxSpacing.screenPadding,
+                vertical = NexBoxSpacing.sm), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
+                NexBoxSearchField(search, stringResource(R.string.search_apps_hint), Modifier.weight(1f))
+                AppPickerMoreMenu(options, preferences::update, onOpen = search::clearFocus)
+            }
+          }
         }
     ) { innerPadding ->
         Box(
@@ -213,6 +199,24 @@ fun AppPickerScreen(
                 .fillMaxSize()
         ) {
             when {
+                permission.requesting -> {
+                    Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                !permission.access.canEnumerate || accessBlocked -> {
+                    AppListPermissionEmptyState(
+                        permission = if (!permission.access.canEnumerate) permission.access.state else AppListPermissionState.DENIED,
+                        modifier = Modifier.padding(innerPadding), onOpenSettings = permission.openSettings,
+                        onRetry = permission.refresh, onInstallFile = ::chooseApk,
+                        onRequest = if (permission.access.miui == MiuiAppListPermission.DENIED && !permission.permanentlyDenied)
+                            permission.retry else null)
+                }
+                loadError != null -> {
+                    NexBoxEmptyState(modifier = Modifier.padding(innerPadding),
+                        message = stringResource(R.string.load_failed, loadError.orEmpty()),
+                        action = { Button(onClick = permission.refresh) { Text(stringResource(R.string.xp_refresh)) } })
+                }
                 // 首次扫描宿主应用涉及遍历 APK 的 ABI，较慢；给出明确的进行中状态
                 visible.isEmpty() && loading -> {
                     Box(
@@ -224,22 +228,13 @@ fun AppPickerScreen(
                 }
 
                 AppListPermission.shouldShowHelp(
-                    appListPermission, loading, installed.size, AppListPermission.isMiuiDevice()
+                    permission.access.state, loading, installed.size, AppListPermission.isMiuiDevice()
                 ) -> {
                     AppListPermissionEmptyState(
-                        permission = appListPermission,
+                        permission = permission.access.state,
                         modifier = Modifier.padding(innerPadding),
-                        onOpenSettings = {
-                            returningFromPermissionSettings = true
-                            if (!AppListPermission.openSettings(context)) {
-                                returningFromPermissionSettings = false
-                                Toast.makeText(context, R.string.app_list_permission_settings_unavailable, Toast.LENGTH_LONG).show()
-                            }
-                        },
-                        onRetry = {
-                            appListPermission = AppListPermission.read(context)
-                            viewModel.loadForUser(activeUserId, forceRefreshHost = true)
-                        },
+                        onOpenSettings = permission.openSettings,
+                        onRetry = permission.refresh,
                         onInstallFile = ::chooseApk
                     )
                 }
@@ -264,6 +259,7 @@ fun AppPickerScreen(
                         items(visible, key = { it.packageName }) { bean ->
                             AppPickerRow(
                                 bean = bean,
+                                showPackageName = options.showPackageName,
                                 onClick = {
                                     viewModel.install(bean.packageName, activeUserId)
                                 },
@@ -324,31 +320,14 @@ fun AppPickerScreen(
     }
 }
 
-/** Shared close behavior keeps the two search toolbars from leaving an invisible filter or IME behind. */
-@Composable
-internal fun AppSearchAction(isActive: Boolean, onActiveChange: (Boolean) -> Unit, onQueryChange: (String) -> Unit) {
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    IconButton(onClick = {
-        if (isActive) {
-            onQueryChange("")
-            focusManager.clearFocus(force = true)
-            keyboard?.hide()
-        }
-        onActiveChange(!isActive)
-    }) {
-        Icon(imageVector = if (isActive) Icons.Default.Close else Icons.Default.Search,
-            contentDescription = stringResource(if (isActive) R.string.app_search_close else R.string.app_search_open))
-    }
-}
-
 @Composable
 internal fun AppListPermissionEmptyState(
     permission: AppListPermissionState,
     modifier: Modifier = Modifier,
     onOpenSettings: () -> Unit,
     onRetry: () -> Unit,
-    onInstallFile: () -> Unit
+    onInstallFile: () -> Unit,
+    onRequest: (() -> Unit)? = null
 ) {
     val denied = permission == AppListPermissionState.DENIED
     NexBoxEmptyState(
@@ -358,8 +337,11 @@ internal fun AppListPermissionEmptyState(
         action = {
             Column(horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
-                Button(onClick = onOpenSettings) { Text(stringResource(R.string.app_list_permission_settings)) }
-                TextButton(onClick = onRetry) { Text(stringResource(R.string.xp_refresh)) }
+                Button(onClick = onRequest ?: onOpenSettings) {
+                    Text(stringResource(if (onRequest != null) R.string.app_list_permission_request else R.string.app_list_permission_settings))
+                }
+                if (onRequest != null) TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.app_list_permission_settings)) }
+                else TextButton(onClick = onRetry) { Text(stringResource(R.string.xp_refresh)) }
                 TextButton(onClick = onInstallFile) { Text(stringResource(R.string.install_from_file)) }
             }
         }
@@ -368,8 +350,9 @@ internal fun AppListPermissionEmptyState(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AppPickerRow(
+internal fun AppPickerRow(
     bean: InstalledAppBean,
+    showPackageName: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -381,13 +364,13 @@ private fun AppPickerRow(
                 overflow = TextOverflow.Ellipsis
             )
         },
-        supportingContent = {
+        supportingContent = if (showPackageName) {{
             Text(
                 text = bean.packageName,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        },
+        }} else null,
         leadingContent = { AppIcon(drawable = bean.icon, label = bean.name) },
         trailingContent = {
             if (bean.isInstalled) {

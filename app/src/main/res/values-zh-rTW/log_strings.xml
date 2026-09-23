@@ -10,10 +10,10 @@
     <string name="logs_share_title">分享日誌</string>
     <string name="logs_export_failed">無法匯出或分享日誌</string>
     <string name="logs_recording_title">日誌除錯</string>
-    <string name="logs_recording_summary">在本機記錄宿主日誌，供查看和匯出。關閉後保留已收集日誌。</string>
+    <string name="logs_recording_summary">在本機記錄宿主操作與核心診斷，供查看和匯出。關閉後保留已收集日誌。</string>
     <string name="logs_adb_title">ADB 日誌輸出</string>
     <string name="logs_adb_summary">獨立輸出宿主日誌至 Logcat，不會開啟系統 USB 或無線偵錯。</string>
-    <string name="logs_scope_hint">僅控制 NexBox 結構化宿主日誌，沙盒、系統及其他 Logcat 輸出不受影響。兩個開關獨立儲存，預設關閉。</string>
+    <string name="logs_scope_hint">涵蓋 NexBox 宿主、核心與模組執行階段診斷，不擷取分身應用程式本身或系統 Logcat。兩個開關預設關閉；敏感欄位隱去，高頻除錯日誌限流。</string>
     <string name="logs_session_title">本次執行</string>
     <string name="logs_recording_status">記錄中 · 顯示 %1$d / %2$d 筆 · 最新在前</string>
     <string name="logs_stopped_status">已停止記錄 · 顯示 %1$d / %2$d 筆 · 最新在前</string>
@@ -33,6 +33,12 @@
     <string name="logs_enable_recording">開啟日誌除錯</string>
     <string name="logs_exporting">匯出中…</string>
     <string name="logs_clear_title">清除已收集的日誌？</string>
-    <string name="logs_clear_message">將清除全部等級的記錄與本機日誌檔案（含輪替備份），且無法復原。開關狀態、已分享檔案和系統 Logcat 不受影響。</string>
+    <string name="logs_clear_message">將清除全部等級記錄、歷史輪替檔案與本機當機記錄，且無法復原。開關狀態、已分享檔案和系統 Logcat 不受影響。</string>
     <string name="logs_settings_failed">無法儲存除錯設定</string>
+    <string name="logs_export_diagnostics">匯出診斷封存檔</string>
+    <string name="logs_diagnostics_hint">包含歷史日誌（最多 4 MiB）、最近已記錄的當機、程序結束原因及版本與裝置環境。請檢查後手動分享，不擷取分身或系統 Logcat。</string>
+    <string name="logs_storage_error">日誌儲存異常：%1$s</string>
+    <string name="logs_search">搜尋套件名稱、操作 ID、錯誤或程序</string>
+    <string name="logs_search_empty">沒有相符的診斷記錄</string>
+    <string name="logs_search_hint">請減少關鍵字或重設篩選；搜尋不影響匯出內容。</string>
 </resources>

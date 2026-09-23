@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils.compat;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.Activity;
 import android.content.Intent;
 import android.os.IBinder;
@@ -70,7 +72,7 @@ public class ActivityManagerCompat {
         try {
             activity.setRequestedOrientation(orientation);
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("ActivityManagerCompat", "Container operation failed", e);
             
             Activity parent =  BRActivity.get(activity).mParent();
             while (true) {
@@ -85,7 +87,7 @@ public class ActivityManagerCompat {
             try {
 				BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).setRequestedOrientation(token, orientation);
             }catch (Throwable ex){
-                ex.printStackTrace();
+                Slog.e("ActivityManagerCompat", "Container operation failed", ex);
             }
         }
     }

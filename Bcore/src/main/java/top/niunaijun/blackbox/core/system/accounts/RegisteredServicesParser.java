@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.core.system.accounts;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ServiceInfo;
@@ -26,7 +28,7 @@ public class RegisteredServicesParser {
                         return null;
                     return resources.getXml(xmlId);
                 } catch (Exception e) {
-                    e.printStackTrace();
+                    Slog.e("RegisteredServicesParser", "Container operation failed", e);
                 }
             }
         }

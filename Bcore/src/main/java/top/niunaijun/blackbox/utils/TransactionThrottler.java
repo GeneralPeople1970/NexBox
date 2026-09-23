@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.utils;
 
-import android.util.Log;
+import top.niunaijun.blackbox.utils.Slog;
+
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -38,7 +39,7 @@ public class TransactionThrottler {
         
         if (failureCount.get() >= MAX_FAILURES_PER_WINDOW) {
             lastThrottleTime.set(currentTime);
-            Log.w(TAG, "Throttling transactions due to " + failureCount.get() + " failures in window");
+            Slog.w(TAG, "Throttling transactions due to " + failureCount.get() + " failures in window");
             return true;
         }
         
@@ -63,7 +64,7 @@ public class TransactionThrottler {
             failureCount.incrementAndGet();
         }
         
-        Log.d(TAG, "Recorded transaction failure, count: " + failureCount.get());
+        Slog.d(TAG, "Recorded transaction failure, count: " + failureCount.get());
     }
     
     
@@ -71,7 +72,7 @@ public class TransactionThrottler {
         failureCount.set(0);
         windowStartTime.set(0);
         lastThrottleTime.set(0);
-        Log.d(TAG, "Reset transaction throttler");
+        Slog.d(TAG, "Reset transaction throttler");
     }
     
     
@@ -79,5 +80,3 @@ public class TransactionThrottler {
         return failureCount.get();
     }
 }
-
-

@@ -1,7 +1,8 @@
 package com.nexbox.app.view.setting
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -13,12 +14,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -29,8 +29,9 @@ import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.IconButton
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.usesMiuix
+import com.nexbox.app.ui.components.NexBoxChoiceRow
+import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.NexLog
-import top.yukonga.miuix.kmp.basic.DropdownImpl
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.extra.LocalWindowListPopupState
@@ -70,16 +71,9 @@ internal fun LogLevelMenu(selected: NexLog.Level?, onSelect: (NexLog.Level?) -> 
                     ListPopupColumn {
                         labels.forEachIndexed { index, label ->
                             val choose = { select(index); dismiss() }
-                            Box(Modifier.testTag("logs-level-$index")
-                                .selectable(selection == index, role = Role.RadioButton, onClick = choose)
-                                .semantics { contentDescription = label }, propagateMinConstraints = true) {
-                                Box(Modifier.clearAndSetSemantics {}.focusProperties { canFocus = false },
-                                    propagateMinConstraints = true) {
-                                    DropdownImpl(text = label, optionSize = labels.size,
-                                        isSelected = selection == index, index = index,
-                                        onSelectedIndexChange = { choose() })
-                                }
-                            }
+                            NexBoxChoiceRow(label, selection == index, choose,
+                                Modifier.testTag("logs-level-$index").widthIn(min = 240.dp, max = 360.dp)
+                                    .padding(vertical = NexBoxSpacing.xs).semantics { contentDescription = label })
                         }
                     }
                 }

@@ -54,7 +54,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             networkInfo.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
             return networkInfo;
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to create NetworkInfo: " + e.getMessage());
+            Slog.e(TAG, "Failed to create NetworkInfo: " + e.getMessage(), e);
             return null;
         }
     }
@@ -69,7 +69,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             mobile.setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, null);
             return new NetworkInfo[] { wifi, mobile };
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to create fallback NetworkInfo array: " + e.getMessage());
+            Slog.e(TAG, "Failed to create fallback NetworkInfo array: " + e.getMessage(), e);
             return new Object[0];
         }
     }
@@ -89,7 +89,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 addTransportTypeMethod.invoke(nc, android.net.NetworkCapabilities.TRANSPORT_WIFI);
                 addTransportTypeMethod.invoke(nc, android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
             } catch (Exception e) {
-                Slog.w(TAG, "Could not add transport types: " + e.getMessage());
+                Slog.w(TAG, "Could not add transport types: " + e.getMessage(), e);
             }
 
             
@@ -102,12 +102,12 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 addCapabilityMethod.invoke(nc, android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN);
                 addCapabilityMethod.invoke(nc, android.net.NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED);
             } catch (Exception e) {
-                Slog.w(TAG, "Could not add capabilities: " + e.getMessage());
+                Slog.w(TAG, "Could not add capabilities: " + e.getMessage(), e);
             }
             
             return nc;
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to create NetworkCapabilities via reflection: " + e.getMessage());
+            Slog.w(TAG, "Failed to create NetworkCapabilities via reflection: " + e.getMessage(), e);
             return null;
         }
     }
@@ -131,12 +131,12 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Method setDnsServersMethod = linkProperties.getClass().getMethod("setDnsServers", java.util.List.class);
                 setDnsServersMethod.invoke(linkProperties, dnsServers);
             } catch (Exception e) {
-                Slog.w(TAG, "Could not set DNS servers: " + e.getMessage());
+                Slog.w(TAG, "Could not set DNS servers: " + e.getMessage(), e);
             }
             
             return linkProperties;
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to create LinkProperties via reflection: " + e.getMessage());
+            Slog.w(TAG, "Failed to create LinkProperties via reflection: " + e.getMessage(), e);
             return null;
         }
     }
@@ -159,7 +159,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo, creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo, creating fallback: " + e.getMessage(), e);
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             }
         }
@@ -169,7 +169,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo: " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -191,7 +191,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createNetworkInfoArray();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getAllNetworkInfo, creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getAllNetworkInfo, creating fallback: " + e.getMessage(), e);
                 return createNetworkInfoArray();
             }
         }
@@ -201,7 +201,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return IConnectivityManagerProxy.createNetworkInfoArray();
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo array: " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo array: " + e.getMessage(), e);
                 return new Object[0];
             }
         }
@@ -254,7 +254,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                      }
                  }
             } catch (Exception e) {
-                 Slog.w(TAG, "Failed to use Active Network for fallback: " + e.getMessage());
+                 Slog.w(TAG, "Failed to use Active Network for fallback: " + e.getMessage(), e);
             }
 
             
@@ -270,7 +270,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Array.set(networkArray, 0, network);
                 return networkArray;
             } catch (Exception e) {
-                 Slog.w(TAG, "Failed to create fallback Network[]: " + e.getMessage());
+                 Slog.w(TAG, "Failed to create fallback Network[]: " + e.getMessage(), e);
                  return method.invoke(who, args);
             }
         }
@@ -294,7 +294,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                         addCapabilityMethod.invoke(result, 16);
                     } catch (Exception e) {
 
-                        e.printStackTrace();
+                        Slog.e("IConnectivityManagerProxy", "Container operation failed", e);
                     }
                     return result;
                 }
@@ -309,7 +309,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     return nc;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Error creating NetworkCapabilities: " + e.getMessage());
+                Slog.w(TAG, "Error creating NetworkCapabilities: " + e.getMessage(), e);
             }
             return method.invoke(who, args);
         }
@@ -349,7 +349,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "Created mock Network object for sandboxed app (fallback)");
                 return network;
             } catch (Exception e) {
-                Slog.w(TAG, "Error creating Network object: " + e.getMessage());
+                Slog.w(TAG, "Error creating Network object: " + e.getMessage(), e);
             }
             return method.invoke(who, args);
         }
@@ -402,7 +402,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     return linkProperties;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Error creating LinkProperties: " + e.getMessage());
+                Slog.w(TAG, "Error creating LinkProperties: " + e.getMessage(), e);
             }
             return method.invoke(who, args);
         }
@@ -443,7 +443,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "Returning system DNS servers for sandboxed app");
                 return dnsServers;
             } catch (Exception e) {
-                Slog.w(TAG, "Error creating DNS servers list: " + e.getMessage());
+                Slog.w(TAG, "Error creating DNS servers list: " + e.getMessage(), e);
                 return method.invoke(who, args);
             }
         }
@@ -479,7 +479,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createMockNetworkRequestResult();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in requestNetwork, creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in requestNetwork, creating fallback: " + e.getMessage(), e);
                 return createMockNetworkRequestResult();
             }
         }
@@ -495,7 +495,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     return null;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Could not create NetworkRequest fallback: " + e.getMessage());
+                Slog.w(TAG, "Could not create NetworkRequest fallback: " + e.getMessage(), e);
             }
             return null;
         }
@@ -513,7 +513,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "Network callback registration successful");
                 return result;
             } catch (Exception e) {
-                Slog.w(TAG, "Network callback registration failed: " + e.getMessage());
+                Slog.w(TAG, "Network callback registration failed: " + e.getMessage(), e);
                 
                 return 0;
             }
@@ -532,7 +532,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "Default network callback registration successful");
                 return result;
             } catch (Exception e) {
-                Slog.w(TAG, "Default network callback registration failed: " + e.getMessage());
+                Slog.w(TAG, "Default network callback registration failed: " + e.getMessage(), e);
                 
                 return 0;
             }
@@ -566,7 +566,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getActiveNetworkInfoForUid, creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getActiveNetworkInfoForUid, creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -576,7 +576,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for UID: " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for UID: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -594,7 +594,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "Default network active listener added successfully");
                 return result;
             } catch (Exception e) {
-                Slog.w(TAG, "Default network active listener failed: " + e.getMessage());
+                Slog.w(TAG, "Default network active listener failed: " + e.getMessage(), e);
                 
                 return 0;
             }
@@ -613,7 +613,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "Default network active listener removed successfully");
                 return result;
             } catch (Exception e) {
-                Slog.w(TAG, "Default network active listener removal failed: " + e.getMessage());
+                Slog.w(TAG, "Default network active listener removal failed: " + e.getMessage(), e);
                 
                 return 0;
             }
@@ -638,7 +638,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return false;
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in isActiveNetworkMetered, returning false: " + e.getMessage());
+                Slog.w(TAG, "Error in isActiveNetworkMetered, returning false: " + e.getMessage(), e);
                 return false;
             }
         }
@@ -680,13 +680,13 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                     Slog.d(TAG, "Created fallback Network for type");
                     return network;
                 } catch (Exception e) {
-                    Slog.w(TAG, "Failed to create fallback Network: " + e.getMessage());
+                    Slog.w(TAG, "Failed to create fallback Network: " + e.getMessage(), e);
                 }
                 
                 return null;
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkForType: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkForType: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -704,7 +704,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "Network callback registration with request successful");
                 return result;
             } catch (Exception e) {
-                Slog.w(TAG, "Network callback registration with request failed: " + e.getMessage());
+                Slog.w(TAG, "Network callback registration with request failed: " + e.getMessage(), e);
                 
                 return 0;
             }
@@ -723,7 +723,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 Slog.d(TAG, "Network callback unregistration successful");
                 return result;
             } catch (Exception e) {
-                Slog.w(TAG, "Network callback unregistration failed: " + e.getMessage());
+                Slog.w(TAG, "Network callback unregistration failed: " + e.getMessage(), e);
                 
                 return 0;
             }
@@ -757,7 +757,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with Network, creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with Network, creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -767,7 +767,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for Network: " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for Network: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -800,7 +800,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with int, creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with int, creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -810,7 +810,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for int: " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for int: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -834,7 +834,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String, creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String, creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -844,7 +844,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String: " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -868,7 +868,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (2), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (2), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -878,7 +878,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (2): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (2): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -902,7 +902,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (3), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (3), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -912,7 +912,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (3): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (3): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -936,7 +936,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (4), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (4), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -946,7 +946,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (4): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (4): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -970,7 +970,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (5), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (5), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -980,7 +980,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (5): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (5): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1004,7 +1004,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (6), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (6), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1014,7 +1014,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (6): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (6): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1038,7 +1038,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (7), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (7), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1048,7 +1048,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (7): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (7): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1072,7 +1072,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (8), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (8), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1082,7 +1082,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (8): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (8): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1106,7 +1106,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (9), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (9), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1116,7 +1116,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (9): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (9): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1140,7 +1140,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (10), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (10), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1150,7 +1150,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (10): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (10): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1174,7 +1174,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (11), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (11), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1184,7 +1184,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (11): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (11): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1208,7 +1208,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (12), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (12), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1218,7 +1218,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (12): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (12): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1242,7 +1242,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (13), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (13), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1252,7 +1252,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (13): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (13): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1276,7 +1276,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (14), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (14), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1286,7 +1286,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (14): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (14): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1310,7 +1310,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (15), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (15), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1320,7 +1320,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (15): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (15): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1344,7 +1344,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (16), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (16), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1354,7 +1354,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (16): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (16): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1378,7 +1378,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (17), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (17), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1388,7 +1388,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (17): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (17): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1412,7 +1412,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (18), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (18), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1422,7 +1422,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (18): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (18): " + e.getMessage(), e);
                 return null;
             }
         }
@@ -1446,7 +1446,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 return createBasicNetworkInfo();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getNetworkInfo with String (19), creating fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in getNetworkInfo with String (19), creating fallback: " + e.getMessage(), e);
                 return createBasicNetworkInfo();
             }
         }
@@ -1456,7 +1456,7 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
                 
                 return createNetworkInfo(ConnectivityManager.TYPE_WIFI, 0, "WIFI", "");
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (19): " + e.getMessage());
+                Slog.e(TAG, "Failed to create fallback NetworkInfo for String (19): " + e.getMessage(), e);
                 return null;
             }
         }

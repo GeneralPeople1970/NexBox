@@ -1,11 +1,12 @@
 package top.niunaijun.blackbox.fake.service;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.PendingIntent;
 import android.content.Context;
 import android.location.LocationManager;
 import android.os.IBinder;
 import android.os.IInterface;
-import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -61,7 +62,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
             if (method.getName().equals("getLastLocation") || 
                 method.getName().equals("getLastKnownLocation") ||
                 method.getName().equals("requestLocationUpdates")) {
-                Log.w(TAG, "Blocking location request from Google Play Services to prevent crash");
+                Slog.w(TAG, "Blocking location request from Google Play Services to prevent crash");
                 return null;
             }
         }
@@ -325,7 +326,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                         }
                     }
                 } catch (Throwable t) {
-                    Log.w(TAG, "getCurrentLocation callback deliver failed: " + t.getMessage());
+                    Slog.w(TAG, "getCurrentLocation callback deliver failed: " + t.getMessage(), t);
                 }
             }
 
@@ -359,7 +360,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 return method.invoke(who, args);
             } catch (Exception e) {
                 if (e.getCause() instanceof SecurityException) {
-                    Log.w(TAG, "Location permission denied for removeUpdates, returning default");
+                    Slog.w(TAG, "Location permission denied for removeUpdates, returning default");
                     return defaultReturn(method);
                 }
                 throw e;
@@ -377,7 +378,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 providerProperties = method.invoke(who, args);
             } catch (Exception e) {
                 if (e.getCause() instanceof SecurityException) {
-                    Log.w(TAG, "Location permission denied for getProviderProperties, returning null");
+                    Slog.w(TAG, "Location permission denied for getProviderProperties, returning null");
                     return null;
                 }
                 throw e;

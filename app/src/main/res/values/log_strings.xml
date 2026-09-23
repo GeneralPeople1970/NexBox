@@ -10,10 +10,10 @@
     <string name="logs_share_title">Share logs</string>
     <string name="logs_export_failed">Could not export or share logs</string>
     <string name="logs_recording_title">Log recording</string>
-    <string name="logs_recording_summary">Save host logs locally for viewing and export. Turning off keeps collected logs.</string>
+    <string name="logs_recording_summary">Save host actions and container diagnostics locally. Turning off keeps collected logs.</string>
     <string name="logs_adb_title">ADB log output</string>
     <string name="logs_adb_summary">Send host logs to Logcat independently. Does not enable system USB or wireless debugging.</string>
-    <string name="logs_scope_hint">Controls structured NexBox host logs only. Sandbox, system and other Logcat output are unaffected. Both switches are saved and off by default.</string>
+    <string name="logs_scope_hint">Covers NexBox host, core and module-runtime diagnostics, not guest apps’ own or system Logcat. Both switches default to off. Sensitive fields are redacted; high-frequency debug events are rate-limited.</string>
     <string name="logs_session_title">Session logs</string>
     <string name="logs_recording_status">Recording · %1$d / %2$d shown · newest first</string>
     <string name="logs_stopped_status">Recording off · %1$d / %2$d shown · newest first</string>
@@ -33,6 +33,12 @@
     <string name="logs_enable_recording">Enable recording</string>
     <string name="logs_exporting">Exporting…</string>
     <string name="logs_clear_title">Clear collected logs?</string>
-    <string name="logs_clear_message">Clears all collected levels and local log files, including the rotated backup. This cannot be undone. Switches, shared exports and system Logcat are unchanged.</string>
+    <string name="logs_clear_message">Clears all levels, rolling history and locally recorded crashes. This cannot be undone. Switches, shared exports and system Logcat are unchanged.</string>
     <string name="logs_settings_failed">Could not save debugging settings</string>
+    <string name="logs_export_diagnostics">Export diagnostic bundle</string>
+    <string name="logs_diagnostics_hint">Includes rolling history (up to 4 MiB), recent recorded crashes, process exit reasons and version/device environment. Share manually after reviewing. Does not dump guest or system Logcat.</string>
+    <string name="logs_storage_error">Log storage needs attention: %1$s</string>
+    <string name="logs_search">Search package, operation, error or process</string>
+    <string name="logs_search_empty">No matching diagnostics</string>
+    <string name="logs_search_hint">Use fewer terms or reset the filters. Searches do not affect exports.</string>
 </resources>

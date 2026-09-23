@@ -45,6 +45,8 @@ object NexBoxShapes {
 
     /** 与语义 Shape 配对的 Dp 值，供 Miuix 的 `cornerRadius` 参数使用。 */
     val controlRadius = mediumRadius
+    val buttonRadius = largeRadius
+    val choice = large
     val cardRadius = largeRadius
 
     /** 悬浮玻璃面板（当前无调用方，保留给后续浮动控件）。 */

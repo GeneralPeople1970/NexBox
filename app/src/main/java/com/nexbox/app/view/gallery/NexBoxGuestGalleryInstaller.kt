@@ -1,8 +1,9 @@
 package com.nexbox.app.view.gallery
 
+import com.nexbox.app.util.NexLog
+
 import android.content.Context
 import android.util.AtomicFile
-import android.util.Log
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 
@@ -12,6 +13,7 @@ object NexBoxGuestGalleryInstaller {
 
     @Synchronized
     fun ensureInstalled(context: Context, userId: Int): Boolean {
+        val operation = NexLog.operation(TAG, "ensureGallery", "userId=$userId package=$PACKAGE_NAME")
         return try {
             // Refresh even a non-empty cache: it can belong to a previous host APK.
             val assetFile = refreshBundledGallery(context)
@@ -19,14 +21,16 @@ object NexBoxGuestGalleryInstaller {
             require(bundled.packageName == PACKAGE_NAME) { "Unexpected bundled gallery package" }
             val installed = BlackBoxCore.getBPackageManager().getPackageInfo(PACKAGE_NAME, 0, userId)
             if (!needsGalleryUpgrade(installed?.longVersionCode, bundled.longVersionCode)) {
+                operation.finish(detail = "alreadyCurrent=true version=${bundled.longVersionCode}")
                 return true
             }
             // The package installer replaces code while retaining per-user data.
             // Do not uninstall: that would also remove the gallery's user data.
             val res = BlackBoxCore.get().installPackageAsUser(assetFile, userId)
+            operation.finish(res.success, "version=${bundled.longVersionCode} reason=${res.msg}")
             res.success
         } catch (e: Exception) {
-            Log.e(TAG, "Error installing guest gallery stub: ${e.message}")
+            operation.fail(e)
             false
         }
     }

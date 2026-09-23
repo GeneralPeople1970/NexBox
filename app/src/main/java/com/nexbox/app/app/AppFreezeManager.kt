@@ -1,9 +1,10 @@
 package com.nexbox.app.app
 
+import com.nexbox.app.util.NexLog
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.env.ExternalActivityGuard
@@ -32,7 +33,8 @@ object AppFreezeManager {
     }
 
     fun setGlobalAutoFreezeEnabled(enabled: Boolean) {
-        prefs().edit().putBoolean(KEY_GLOBAL_AUTO_FREEZE, enabled).commit()
+        val saved = prefs().edit().putBoolean(KEY_GLOBAL_AUTO_FREEZE, enabled).commit()
+        logPreference("globalAutoFreeze", enabled, saved)
         if (!enabled) {
             cancelAllPendingFreezes()
         }
@@ -43,7 +45,8 @@ object AppFreezeManager {
     }
 
     fun setInstantFreezeButtonEnabled(enabled: Boolean) {
-        prefs().edit().putBoolean(KEY_INSTANT_FREEZE_BUTTON, enabled).commit()
+        val saved = prefs().edit().putBoolean(KEY_INSTANT_FREEZE_BUTTON, enabled).commit()
+        logPreference("instantFreezeButton", enabled, saved)
     }
 
     fun shouldShowInstantFreezeButton(): Boolean {
@@ -55,7 +58,8 @@ object AppFreezeManager {
     }
 
     fun setExcludedFromAutoFreeze(packageName: String, userId: Int, excluded: Boolean) {
-        prefs().edit().putBoolean(exclusionKey(packageName, userId), excluded).commit()
+        val saved = prefs().edit().putBoolean(exclusionKey(packageName, userId), excluded).commit()
+        logPreference("exclude package=$packageName userId=$userId", excluded, saved)
     }
 
     fun shouldAutoFreeze(packageName: String, userId: Int): Boolean {
@@ -68,7 +72,7 @@ object AppFreezeManager {
         ExternalActivityGuard.clear(packageName, userId)
         val updatedCount = (startedActivityCounts[key] ?: 0) + 1
         startedActivityCounts[key] = updatedCount
-        Log.d(TAG, "onActivityStarted: $key count=$updatedCount")
+        NexLog.d(TAG, "onActivityStarted: $key count=$updatedCount")
     }
 
     fun onActivityResumed(packageName: String?, userId: Int) {
@@ -86,7 +90,7 @@ object AppFreezeManager {
         } else {
             startedActivityCounts[key] = updatedCount
         }
-        Log.d(
+        NexLog.d(
                 TAG,
                 "onActivityStopped: $key count=$updatedCount changingConfigurations=$isChangingConfigurations"
         )
@@ -95,6 +99,7 @@ object AppFreezeManager {
             return
         }
         if (!shouldAutoFreeze(packageName.orEmpty(), userId)) {
+            NexLog.d(TAG, "action=autoFreeze package=$packageName userId=$userId skipped=policy")
             return
         }
         if (updatedCount == 0) {
@@ -104,6 +109,7 @@ object AppFreezeManager {
 
     private fun scheduleFreeze(packageName: String, userId: Int, key: String) {
         cancelPendingFreeze(key)
+        NexLog.d(TAG, "action=autoFreeze stage=scheduled package=$packageName userId=$userId delayMs=$AUTO_FREEZE_DELAY_MS")
         lateinit var runnable: Runnable
         runnable = Runnable {
             if (!shouldAutoFreeze(packageName, userId)) {
@@ -117,7 +123,7 @@ object AppFreezeManager {
             val remainingMs = ExternalActivityGuard.getRemainingMs(packageName, userId)
             if (remainingMs > 0L) {
                 val retryDelayMs = minOf(remainingMs, EXTERNAL_FLOW_RECHECK_MS)
-                Log.d(
+                NexLog.d(
                         TAG,
                         "Delaying auto-freeze for external activity flow: $packageName userId=$userId remainingMs=$remainingMs"
                 )
@@ -127,10 +133,10 @@ object AppFreezeManager {
             }
             pendingStops.remove(key)
             try {
-                Log.i(TAG, "Auto-freezing package after exit: $packageName userId=$userId")
+                NexLog.i(TAG, "Auto-freezing package after exit: $packageName userId=$userId")
                 BlackBoxCore.get().stopPackage(packageName, userId)
             } catch (e: Exception) {
-                Log.e(TAG, "Auto-freeze failed for $packageName userId=$userId: ${e.message}")
+                NexLog.e(TAG, "Auto-freeze failed for $packageName userId=$userId: ${e.message}", e)
             }
         }
         pendingStops[key] = runnable
@@ -147,6 +153,7 @@ object AppFreezeManager {
     }
 
     fun clearUser(userId: Int) {
+        NexLog.i(TAG, "action=clearFreezeRules userId=$userId stage=start")
         val preferences = prefs()
         val edit = preferences.edit()
         preferences.all.keys.filter { it.startsWith("exclude_auto_freeze_${userId}_") }
@@ -156,6 +163,12 @@ object AppFreezeManager {
         // old callbacks before a subsequent install is allowed to reuse this ID.
         pendingStops.keys.filter { it.startsWith("$userId:") }.toList().forEach(::cancelPendingFreeze)
         startedActivityCounts.keys.removeAll { it.startsWith("$userId:") }
+        NexLog.i(TAG, "action=clearFreezeRules userId=$userId stage=finish")
+    }
+
+    private fun logPreference(key: String, value: Boolean, saved: Boolean) {
+        val message = "action=saveRule key=$key value=$value success=$saved"
+        if (saved) NexLog.i(TAG, message) else NexLog.e(TAG, message)
     }
 
     private fun exclusionKey(packageName: String, userId: Int): String {

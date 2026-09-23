@@ -1,6 +1,7 @@
 package com.nexbox.app.view.apps
 
-import android.util.Log
+import com.nexbox.app.util.NexLog
+
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -101,6 +102,8 @@ import com.nexbox.app.data.CloneInstallCoordinator
 import com.nexbox.app.data.CurrentUserSelection
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.usesMiuix
+import com.nexbox.app.ui.components.rememberNexBoxSearchState
+import com.nexbox.app.ui.components.dismissSearchFocusOnBlankTap
 import com.nexbox.app.ui.theme.NexBoxShapes
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.ShortcutUtil
@@ -138,8 +141,8 @@ fun AppsScreen(
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var isSearchActive by rememberSaveable { mutableStateOf(false) }
+    val search = rememberNexBoxSearchState()
+    val searchQuery = search.query
     val gridState = rememberLazyGridState()
 
     var selectedAppForMenu by remember { mutableStateOf<AppInfo?>(null) }
@@ -164,7 +167,10 @@ fun AppsScreen(
     // User-bound work runs off the UI thread, with the captured identity checked
     // inside the same host mutation boundary used by installation and deletion.
     fun <T> runAppAction(target: CloneTarget, action: () -> T, onSuccess: (T) -> Unit) {
-        if (userActionRunning || !canActOn(target)) return
+        if (userActionRunning || !canActOn(target)) {
+            NexLog.w(TAG, "action=appAction rejected=busy_or_stale_target userId=${target.userId} generation=${target.createTime}")
+            return
+        }
         userActionRunning = true
         scope.launch {
             try {
@@ -177,7 +183,10 @@ fun AppsScreen(
                 // A delayed read must not reopen an old user's dialog after a switch.
                 if (canActOn(target)) onSuccess(result)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show() }
+            catch (error: Exception) {
+                NexLog.e(TAG, "action=appAction userId=${target.userId} generation=${target.createTime} failed", error)
+                Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show()
+            }
             finally { userActionRunning = false }
         }
     }
@@ -238,7 +247,7 @@ fun AppsScreen(
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            Log.e(TAG, "load failed for user $targetUserId", e)
+            NexLog.e(TAG, "load failed for user $targetUserId", e)
             errorMessage = e.message
             ownedApps = null
         } finally {
@@ -265,18 +274,15 @@ fun AppsScreen(
     val appActionsEnabled = listOwner != null && canActOn(listOwner) && !userActionRunning
     val miuix = usesMiuix()
     val headerScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
-        state = rememberTopAppBarState(), canScroll = { !miuix && !isSearchActive }
+        state = rememberTopAppBarState(), canScroll = { !miuix && !search.active }
     )
 
     Scaffold(
-        modifier = Modifier.nestedScroll(headerScrollBehavior.nestedScrollConnection),
+        modifier = Modifier.nestedScroll(headerScrollBehavior.nestedScrollConnection).dismissSearchFocusOnBlankTap(search),
         topBar = {
             Column {
                 HomeHeader(
-                    searchQuery = searchQuery,
-                    isSearchActive = isSearchActive,
-                    onQueryChange = { searchQuery = it },
-                    onSearchActiveChange = { isSearchActive = it },
+                    searchState = search,
                     scrollBehavior = headerScrollBehavior
                 )
 
@@ -338,25 +344,15 @@ fun AppsScreen(
                         NexBoxEmptyState(message = stringResource(id = R.string.search_no_result),
                             modifier = Modifier.padding(innerPadding))
                     } else if (users.isEmpty()) {
-                        // 全新安装：必须给出可执行的下一步，不能是死路
+                        // The persistent FAB is the single add entry point, including first launch.
                         NexBoxEmptyState(
                             modifier = Modifier.padding(innerPadding),
-                            message = stringResource(id = R.string.empty_no_profile),
-                            action = {
-                                Button(onClick = { onNavigateToAppPicker(0) }) {
-                                    Text(text = stringResource(id = R.string.choose_app))
-                                }
-                            }
+                            message = stringResource(id = R.string.empty_no_profile)
                         )
                     } else {
                         NexBoxEmptyState(
                             modifier = Modifier.padding(innerPadding),
-                            message = stringResource(id = R.string.empty_empty),
-                            action = {
-                                Button(onClick = { onNavigateToAppPicker(selectedUserId) }) {
-                                    Text(text = stringResource(id = R.string.choose_app))
-                                }
-                            }
+                            message = stringResource(id = R.string.empty_empty)
                         )
                     }
                 }
@@ -777,14 +773,6 @@ fun AppGridItem(
                 textAlign = TextAlign.Center
             )
 
-            Text(
-                text = appInfo.packageName,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
         }
     }
 }

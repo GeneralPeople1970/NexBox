@@ -1,10 +1,11 @@
 package top.niunaijun.blackbox.fake.frameworks;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.os.Build;
-import android.util.Log;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -25,7 +26,7 @@ public class BResourcesManager implements IInjectHook {
     public void injectHook() {
         
         
-        Log.d(TAG, "BResourcesManager hook initialized");
+        Slog.d(TAG, "BResourcesManager hook initialized");
     }
 
     @Override
@@ -75,7 +76,7 @@ public class BResourcesManager implements IInjectHook {
                 }
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to load app label: " + e.getMessage());
+            Slog.w(TAG, "Failed to load app label: " + e.getMessage(), e);
         }
         
         return "Unknown App";
@@ -92,7 +93,7 @@ public class BResourcesManager implements IInjectHook {
                 return packageName.toString();
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to get package name via field: " + e.getMessage());
+            Slog.w(TAG, "Failed to get package name via field: " + e.getMessage(), e);
         }
         
         
@@ -103,7 +104,7 @@ public class BResourcesManager implements IInjectHook {
                 return packageName.toString();
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to get package name via method: " + e.getMessage());
+            Slog.w(TAG, "Failed to get package name via method: " + e.getMessage(), e);
         }
         
         
@@ -116,7 +117,7 @@ public class BResourcesManager implements IInjectHook {
                 return toString.substring(start, end);
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to get package name via toString: " + e.getMessage());
+            Slog.w(TAG, "Failed to get package name via toString: " + e.getMessage(), e);
         }
         
         return null;
@@ -141,7 +142,7 @@ public class BResourcesManager implements IInjectHook {
                                 return drawable;
                             }
                         } catch (Exception e) {
-                            Log.w(TAG, "Failed to load icon via getDrawable: " + e.getMessage());
+                            Slog.w(TAG, "Failed to load icon via getDrawable: " + e.getMessage(), e);
                         }
                     }
                 }
@@ -154,7 +155,7 @@ public class BResourcesManager implements IInjectHook {
                 }
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to load app icon: " + e.getMessage());
+            Slog.w(TAG, "Failed to load app icon: " + e.getMessage(), e);
         }
         return null;
     }
@@ -172,7 +173,7 @@ public class BResourcesManager implements IInjectHook {
             Method getPackageManagerMethod = blackBoxCoreClass.getMethod("getPackageManager");
             return getPackageManagerMethod.invoke(null);
         } catch (Exception e) {
-            Log.w(TAG, "Failed to get PackageManager: " + e.getMessage());
+            Slog.w(TAG, "Failed to get PackageManager: " + e.getMessage(), e);
             return null;
         }
     }
@@ -190,12 +191,12 @@ public class BResourcesManager implements IInjectHook {
                 disableOverlayField.setAccessible(true);
                 disableOverlayField.setBoolean(resourcesManager, true);
             } catch (Exception e) {
-                Log.w(TAG, "Could not set overlay loading flag: " + e.getMessage());
+                Slog.w(TAG, "Could not set overlay loading flag: " + e.getMessage(), e);
             }
             
             return resourcesManager;
         } catch (Exception e) {
-            Log.w(TAG, "Failed to create safe resource manager: " + e.getMessage());
+            Slog.w(TAG, "Failed to create safe resource manager: " + e.getMessage(), e);
             return null;
         }
     }

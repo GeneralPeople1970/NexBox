@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import java.io.File;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -50,7 +52,7 @@ public class AbiUtils {
                 }
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("AbiUtils", "Container operation failed", e);
         } finally {
             CloseUtils.close(zipFile);
         }

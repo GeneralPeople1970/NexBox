@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
@@ -422,7 +424,7 @@ public class BzFileUtils {
                             }
                         }
                     } catch (IOException e) {
-                        e.printStackTrace();
+                        Slog.e("BzFileUtils", "Container operation failed", e);
                     }
                 }
             }

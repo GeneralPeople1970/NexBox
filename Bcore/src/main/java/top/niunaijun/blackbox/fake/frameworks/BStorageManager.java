@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.frameworks;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.net.Uri;
 import android.os.RemoteException;
 import android.os.storage.StorageVolume;
@@ -28,7 +30,7 @@ public class BStorageManager extends BlackManager<IBStorageManagerService> {
             }
             return service.getVolumeList(uid, packageName, flags, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BStorageManager", "Container operation failed", e);
         }
         return new StorageVolume[]{};
     }
@@ -37,7 +39,7 @@ public class BStorageManager extends BlackManager<IBStorageManagerService> {
         try {
             return getService().getUriForFile(file);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BStorageManager", "Container operation failed", e);
         }
         return null;
     }

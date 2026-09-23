@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils.compat;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -30,7 +32,7 @@ public class DexFileCompat {
                 cookies.add(l);
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("DexFileCompat", "Container operation failed", e);
         }
         return cookies;
     }
@@ -44,7 +46,7 @@ public class DexFileCompat {
                         .field("dexFile")
                         .<DexFile>get());
             } catch (Exception e) {
-                e.printStackTrace();
+                Slog.e("DexFileCompat", "Container operation failed", e);
             }
         }
         return dexFiles;
@@ -60,7 +62,7 @@ public class DexFileCompat {
                     .field("dexElements")
                     .get();
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("DexFileCompat", "Container operation failed", e);
         }
         return new Object[]{};
     }
@@ -71,7 +73,7 @@ public class DexFileCompat {
                     .field("pathList")
                     .get(classLoader);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("DexFileCompat", "Container operation failed", e);
         }
         return null;
     }

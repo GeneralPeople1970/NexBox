@@ -68,7 +68,7 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in MIUI Camera Manager hook: " + e.getMessage());
+                Slog.w(TAG, "Error in MIUI Camera Manager hook: " + e.getMessage(), e);
                 
                 return createSafeMiuiCameraManagerForXiaomi();
             }
@@ -87,7 +87,7 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in MIUI Force Dark Config hook: " + e.getMessage());
+                Slog.w(TAG, "Error in MIUI Force Dark Config hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -106,7 +106,7 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in MIUI Monitor Thread hook: " + e.getMessage());
+                Slog.w(TAG, "Error in MIUI Monitor Thread hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -125,7 +125,7 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in MIUI Downscale Implementation hook: " + e.getMessage());
+                Slog.w(TAG, "Error in MIUI Downscale Implementation hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -144,7 +144,7 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Force Dark Helper Stub Implementation hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Force Dark Helper Stub Implementation hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -163,7 +163,7 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Hand Writing Stub Implementation hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Hand Writing Stub Implementation hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -182,7 +182,7 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Oplus Scroll To Top Manager hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Oplus Scroll To Top Manager hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -201,7 +201,7 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Oplus Over Scroller Extension Implementation hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Oplus Over Scroller Extension Implementation hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -224,13 +224,13 @@ public class IXiaomiMiuiServicesProxy extends ClassInvocationStub {
                 miuiCameraManager = constructor.newInstance();
                 Slog.d(TAG, "Created safe MiuiCameraManager for Xiaomi using default constructor");
             } catch (Exception e) {
-                Slog.w(TAG, "Could not create safe MiuiCameraManager for Xiaomi: " + e.getMessage());
+                Slog.w(TAG, "Could not create safe MiuiCameraManager for Xiaomi: " + e.getMessage(), e);
                 return null;
             }
             
             return miuiCameraManager;
         } catch (Exception e) {
-            Slog.w(TAG, "Error creating safe MiuiCameraManager for Xiaomi: " + e.getMessage());
+            Slog.w(TAG, "Error creating safe MiuiCameraManager for Xiaomi: " + e.getMessage(), e);
             return null;
         }
     }

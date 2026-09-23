@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.frameworks;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
@@ -29,7 +31,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             return getService().getNotificationChannel(channelId, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
         return null;
     }
@@ -38,7 +40,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             return getService().getNotificationChannelGroups(packageName, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
         return null;
     }
@@ -47,7 +49,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             getService().createNotificationChannel(notificationChannel, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
     }
 
@@ -55,7 +57,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             getService().deleteNotificationChannel(channelId, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
     }
 
@@ -63,7 +65,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             getService().createNotificationChannelGroup(notificationChannelGroup, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
     }
 
@@ -71,7 +73,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             getService().deleteNotificationChannelGroup(groupId, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
     }
 
@@ -79,7 +81,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             getService().enqueueNotificationWithTag(id, tag, notification, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
     }
 
@@ -87,7 +89,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             getService().cancelNotificationWithTag(id, tag, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
     }
 
@@ -95,7 +97,7 @@ public class BNotificationManager extends BlackManager<IBNotificationManagerServ
         try {
             return getService().getNotificationChannels(packageName, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BNotificationManager", "Container operation failed", e);
         }
         return new ArrayList<>();
     }

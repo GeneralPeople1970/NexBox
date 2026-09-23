@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 public class HackAppUtils {
 
     
@@ -10,7 +12,7 @@ public class HackAppUtils {
                         .field("UIN_REPORTLOG_LEVEL")
                         .set(100);
             } catch (Exception e) {
-                e.printStackTrace();
+                Slog.e("HackAppUtils", "Container operation failed", e);
                 
             }
         }

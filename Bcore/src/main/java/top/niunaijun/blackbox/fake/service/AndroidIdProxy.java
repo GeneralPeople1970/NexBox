@@ -147,13 +147,13 @@ public class AndroidIdProxy extends ClassInvocationStub {
             sb.append(Integer.toHexString((int) (Math.random() * 16)));
         }
         String mockId = sb.toString().toUpperCase();
-        Slog.d(TAG, "AndroidId: Generated mock Android ID: " + mockId);
+        Slog.d(TAG, "AndroidId: Generated mock Android ID (value redacted)");
         return mockId;
     }
 
     private static Long generateMockAndroidIdLong() {
         long mockId = Long.parseUnsignedLong(DeviceSpoofManager.getAndroidIdForCurrentUser(), 16);
-        Slog.d(TAG, "AndroidId: Generated mock Android ID long: " + mockId);
+        Slog.d(TAG, "AndroidId: Generated mock Android ID long (value redacted)");
         return mockId;
     }
 }

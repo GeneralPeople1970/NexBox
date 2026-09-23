@@ -1,5 +1,7 @@
 package com.nexbox.app.view.fake
 
+import com.nexbox.app.util.NexLog
+
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -178,13 +180,17 @@ private fun FakeLocationContent(
 
     // A source switch keeps the camera/selected WGS-84 point and only changes the tile provider.
     LaunchedEffect(mapView, mapSource, retryToken) {
+        NexLog.i("Map", "action=loadTiles provider=${mapSettings.provider} cache=${mapSource.cacheName} retry=$retryToken")
         receivedTile = false
         mapUnavailable = false
         mapView.setTileSource(mapSource.asTileSource())
         if (mapView.zoomLevelDouble > mapSource.maxZoom) mapView.controller.setZoom(mapSource.maxZoom.toDouble())
         mapView.invalidate()
         delay(12_000)
-        if (!receivedTile) mapUnavailable = true
+        if (!receivedTile) {
+            mapUnavailable = true
+            NexLog.w("Map", "action=loadTiles stage=timeout provider=${mapSettings.provider} waitMs=12000")
+        }
     }
 
     // 地图交互与生命周期转发。点击回调直接写状态持有者——它由 rememberSaveable
@@ -204,8 +210,14 @@ private fun FakeLocationContent(
         mapView.overlays.add(marker)
         val tileEvents = Handler(Looper.getMainLooper()) { message ->
             when (message.what) {
-                MapTileProviderBase.MAPTILE_SUCCESS_ID -> { receivedTile = true; mapUnavailable = false }
-                MapTileProviderBase.MAPTILE_FAIL_ID -> mapUnavailable = true
+                MapTileProviderBase.MAPTILE_SUCCESS_ID -> {
+                    if (!receivedTile) NexLog.i("Map", "action=loadTiles stage=firstTileReady")
+                    receivedTile = true; mapUnavailable = false
+                }
+                MapTileProviderBase.MAPTILE_FAIL_ID -> {
+                    if (!mapUnavailable) NexLog.w("Map", "action=loadTiles stage=providerFailure")
+                    mapUnavailable = true
+                }
             }
             false
         }
@@ -254,7 +266,8 @@ private fun FakeLocationContent(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                NexLog.e("Location", "action=applyFromScreen userId=$userId", error)
                 serviceUnavailable = true
                 Toast.makeText(context, R.string.fake_location_operation_failed, Toast.LENGTH_SHORT).show()
             } finally {
@@ -280,7 +293,8 @@ private fun FakeLocationContent(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                NexLog.e("Location", "action=clearFromScreen userId=$userId", error)
                 serviceUnavailable = true
                 Toast.makeText(context, R.string.fake_location_operation_failed, Toast.LENGTH_SHORT).show()
             } finally {

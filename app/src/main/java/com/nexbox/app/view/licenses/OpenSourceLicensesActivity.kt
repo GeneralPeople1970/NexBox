@@ -1,5 +1,7 @@
 package com.nexbox.app.view.licenses
 
+import com.nexbox.app.util.NexLog
+
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -157,6 +159,7 @@ private fun LibraryLicenseCard(library: LibraryLicense) {
     val license by produceState<Result<String>?>(initialValue = null, library.assetPath, context.applicationContext) {
         value = withContext(Dispatchers.IO) {
             runCatching { context.assets.open(library.assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() } }
+                .onFailure { NexLog.w("Licenses", "action=readAsset artifact=${library.artifact}", it) }
         }
     }
 
@@ -193,10 +196,13 @@ private fun LibraryLicenseCard(library: LibraryLicense) {
 
 private fun Context.openLicenseSource(url: String) {
     try {
+        NexLog.i("Licenses", "action=openSourceLink stage=dispatch")
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
-    } catch (_: ActivityNotFoundException) {
+    } catch (error: ActivityNotFoundException) {
+        NexLog.w("Licenses", "action=openSourceLink reason=no_handler", error)
         toast(getString(R.string.license_link_failed))
-    } catch (_: SecurityException) {
+    } catch (error: SecurityException) {
+        NexLog.w("Licenses", "action=openSourceLink reason=denied", error)
         toast(getString(R.string.license_link_failed))
     }
 }

@@ -8,7 +8,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
-import android.util.Log;
 
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
@@ -99,7 +98,7 @@ public class XiaomiPermissionManager {
             
             return true;
         } catch (Exception e) {
-            Slog.w(TAG, "Error checking Xiaomi permissions: " + e.getMessage());
+            Slog.w(TAG, "Error checking Xiaomi permissions: " + e.getMessage(), e);
             return false;
         }
     }
@@ -122,7 +121,7 @@ public class XiaomiPermissionManager {
             
             grantPermissionThroughReflection(POST_NOTIFICATIONS);
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to grant notification permission automatically: " + e.getMessage());
+            Slog.w(TAG, "Failed to grant notification permission automatically: " + e.getMessage(), e);
         }
     }
     
@@ -151,7 +150,7 @@ public class XiaomiPermissionManager {
             disableBatteryOptimization();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to grant Xiaomi background permissions automatically: " + e.getMessage());
+            Slog.w(TAG, "Failed to grant Xiaomi background permissions automatically: " + e.getMessage(), e);
         }
     }
     
@@ -187,7 +186,7 @@ public class XiaomiPermissionManager {
             context.startActivity(autostartIntent);
             Slog.d(TAG, "Opened Xiaomi autostart settings");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to open Xiaomi autostart settings: " + e.getMessage());
+            Slog.w(TAG, "Failed to open Xiaomi autostart settings: " + e.getMessage(), e);
             
             
             try {
@@ -198,7 +197,7 @@ public class XiaomiPermissionManager {
                 context.startActivity(settingsIntent);
                 Slog.d(TAG, "Opened general app settings as fallback");
             } catch (Exception e2) {
-                Slog.e(TAG, "Failed to open any settings: " + e2.getMessage());
+                Slog.e(TAG, "Failed to open any settings: " + e2.getMessage(), e2);
             }
         }
     }
@@ -215,7 +214,7 @@ public class XiaomiPermissionManager {
             context.startActivity(intent);
             Slog.d(TAG, "Opened notification settings");
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to open notification settings: " + e.getMessage());
+            Slog.e(TAG, "Failed to open notification settings: " + e.getMessage(), e);
         }
     }
     
@@ -259,7 +258,7 @@ public class XiaomiPermissionManager {
             Slog.d(TAG, "Created background notification channel");
             
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to create notification channels: " + e.getMessage());
+            Slog.e(TAG, "Failed to create notification channels: " + e.getMessage(), e);
         }
     }
     
@@ -287,14 +286,14 @@ public class XiaomiPermissionManager {
                     setIgnoreBatteryOptimizations.invoke(powerManager, packageName, true);
                     Slog.d(TAG, "Successfully disabled battery optimization through reflection");
                 } catch (Exception e) {
-                    Slog.w(TAG, "Failed to disable battery optimization through reflection: " + e.getMessage());
+                    Slog.w(TAG, "Failed to disable battery optimization through reflection: " + e.getMessage(), e);
                 }
             } else {
                 Slog.d(TAG, "App is already ignoring battery optimizations");
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error checking battery optimization: " + e.getMessage());
+            Slog.w(TAG, "Error checking battery optimization: " + e.getMessage(), e);
         }
     }
     
@@ -318,7 +317,7 @@ public class XiaomiPermissionManager {
             Slog.d(TAG, "Successfully granted permission: " + permission);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to grant permission " + permission + " through reflection: " + e.getMessage());
+            Slog.w(TAG, "Failed to grant permission " + permission + " through reflection: " + e.getMessage(), e);
         }
     }
     

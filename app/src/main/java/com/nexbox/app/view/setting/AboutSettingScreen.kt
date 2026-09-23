@@ -1,5 +1,7 @@
 package com.nexbox.app.view.setting
 
+import com.nexbox.app.util.NexLog
+
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.widget.Toast
@@ -80,8 +82,10 @@ fun AboutSettingScreen(onBack: () -> Unit = {}, onNavigateToLogs: () -> Unit = {
                     title = stringResource(R.string.about_source_code),
                     onClick = {
                         try {
+                            NexLog.i("About", "action=openSourceLink stage=dispatch")
                             uriHandler.openUri(SOURCE_URL)
-                        } catch (_: ActivityNotFoundException) {
+                        } catch (error: ActivityNotFoundException) {
+                            NexLog.w("About", "action=openSourceLink reason=no_handler", error)
                             Toast.makeText(context, R.string.license_link_failed, Toast.LENGTH_SHORT).show()
                         }
                     }

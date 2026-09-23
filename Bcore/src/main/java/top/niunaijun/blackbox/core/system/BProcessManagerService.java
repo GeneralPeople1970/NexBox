@@ -8,7 +8,6 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.RemoteException;
-import android.util.Log;
 
 import java.io.File;
 import java.io.IOException;
@@ -57,8 +56,10 @@ public class BProcessManagerService implements ISystemService {
 
     private ProcessRecord startProcessInLifecycle(String packageName, String processName, int userId, int bpid, int callingPid) {
         ApplicationInfo info = BPackageManagerService.get().getApplicationInfo(packageName, 0, userId);
-        if (info == null)
+        if (info == null) {
+            Slog.w(TAG, "stage=startProcessRejected reason=package_unavailable package=" + packageName + " userId=" + userId);
             return null;
+        }
         ProcessRecord app;
         int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
         synchronized (mProcessLock) {
@@ -74,6 +75,7 @@ public class BProcessManagerService implements ISystemService {
                         app.initLock.block();
                     }
                     if (app.bActivityThread != null) {
+                        Slog.d(TAG, "stage=reuseProcess package=" + packageName + " process=" + processName + " userId=" + userId + " pid=" + app.pid);
                         return app;
                     }
                 }
@@ -81,6 +83,7 @@ public class BProcessManagerService implements ISystemService {
                 Slog.d(TAG, "init bUid = " + buid + ", bPid = " + bpid);
             }
             if (bpid == -1) {
+                Slog.e(TAG, "stage=startProcessRejected reason=no_free_slot package=" + packageName + " userId=" + userId);
                 throw new RuntimeException("No processes available");
             }
             app = new ProcessRecord(info, processName);
@@ -103,6 +106,7 @@ public class BProcessManagerService implements ISystemService {
                 app = null;
             } else {
                 app.pid = getPid(BlackBoxCore.getContext(), ProxyManifest.getProcessName(app.bpid));
+                Slog.i(TAG, "stage=processReady package=" + packageName + " process=" + processName + " userId=" + userId + " pid=" + app.pid + " slot=" + app.bpid);
             }
         }
         return app;
@@ -157,13 +161,14 @@ public class BProcessManagerService implements ISystemService {
     }
 
     private boolean initAppProcessL(ProcessRecord record) {
-        Log.d(TAG, "initProcess: " + record.processName);
+        Slog.d(TAG, "initProcess: " + record.processName);
         AppConfig appConfig = record.getClientConfig();
         Bundle bundle = new Bundle();
         bundle.putParcelable(AppConfig.KEY, appConfig);
         Bundle init = ProviderCall.callSafely(record.getProviderAuthority(), "_Black_|_init_process_", null, bundle);
         IBinder appThread = BundleCompat.getBinder(init, "_Black_|_client_");
         if (appThread == null || !appThread.isBinderAlive()) {
+            Slog.e(TAG, "stage=initProcessFailed reason=missing_or_dead_client package=" + record.info.packageName + " userId=" + record.userId + " slot=" + record.bpid);
             return false;
         }
         attachClientL(record, appThread);
@@ -182,19 +187,19 @@ public class BProcessManagerService implements ISystemService {
             appThread.linkToDeath(new IBinder.DeathRecipient() {
                 @Override
                 public void binderDied() {
-                    Log.d(TAG, "App Died: " + app.processName);
+                    Slog.d(TAG, "App Died: " + app.processName);
                     appThread.unlinkToDeath(this, 0);
                     onProcessDie(app);
                 }
             }, 0);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BProcessManagerService", "Container operation failed", e);
         }
         app.bActivityThread = activityThread;
         try {
             app.appThread = ApplicationThreadCompat.asInterface(activityThread.getActivityThread());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BProcessManagerService", "Container operation failed", e);
         }
         app.initLock.open();
     }
@@ -345,7 +350,7 @@ public class BProcessManagerService implements ISystemService {
                 }
             }
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("BProcessManagerService", "Container operation failed", e);
         }
         return -1;
     }

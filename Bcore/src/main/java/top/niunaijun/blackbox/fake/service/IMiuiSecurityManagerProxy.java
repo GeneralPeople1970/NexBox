@@ -32,7 +32,7 @@ public class IMiuiSecurityManagerProxy extends BinderInvocationStub {
             Method asInterface = stubClass.getMethod("asInterface", android.os.IBinder.class);
             return asInterface.invoke(null, service);
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to get ISecurityManager interface: " + e.getMessage());
+            Slog.e(TAG, "Failed to get ISecurityManager interface: " + e.getMessage(), e);
             return null;
         }
     }

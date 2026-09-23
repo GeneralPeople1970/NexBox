@@ -16,6 +16,7 @@ import com.nexbox.app.data.UiStyle
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.theme.MiuixTypography
 import com.nexbox.app.ui.theme.NexBoxTheme
+import com.nexbox.app.view.list.XpForegroundHostRule
 import com.nexbox.app.ui.theme.Typography
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -28,7 +29,8 @@ import top.yukonga.miuix.kmp.utils.MiuixIndication
 /** Catches theme-local leaks which ordinary button and palette tests cannot detect. */
 @RunWith(AndroidJUnit4::class)
 class MaterialThemeIsolationUiTest {
-    @get:Rule val composeRule = createComposeRule()
+    @get:Rule(order = 0) val foreground: org.junit.rules.TestRule = XpForegroundHostRule()
+    @get:Rule(order = 1) val composeRule = createComposeRule()
 
     @Test
     fun materialKeepsItsRippleAndTypeWhileMiuixKeepsItsOwnFeedbackWithoutRemountingContent() {

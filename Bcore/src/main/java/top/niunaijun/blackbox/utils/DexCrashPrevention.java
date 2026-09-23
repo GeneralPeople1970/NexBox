@@ -94,7 +94,7 @@ public class DexCrashPrevention {
             prevalidateCriticalApkFiles();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install proactive prevention: " + e.getMessage());
+            Slog.w(TAG, "Failed to install proactive prevention: " + e.getMessage(), e);
         }
     }
     
@@ -111,7 +111,7 @@ public class DexCrashPrevention {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to setup APK file monitoring: " + e.getMessage());
+            Slog.w(TAG, "Failed to setup APK file monitoring: " + e.getMessage(), e);
         }
     }
     
@@ -133,7 +133,7 @@ public class DexCrashPrevention {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to pre-validate APK files: " + e.getMessage());
+            Slog.w(TAG, "Failed to pre-validate APK files: " + e.getMessage(), e);
         }
     }
     
@@ -146,7 +146,7 @@ public class DexCrashPrevention {
             hookDexFileValidation();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install DEX file validation: " + e.getMessage());
+            Slog.w(TAG, "Failed to install DEX file validation: " + e.getMessage(), e);
         }
     }
     
@@ -157,7 +157,7 @@ public class DexCrashPrevention {
             
             Slog.d(TAG, "DEX file validation hooks prepared");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to hook DEX file validation: " + e.getMessage());
+            Slog.w(TAG, "Failed to hook DEX file validation: " + e.getMessage(), e);
         }
     }
     
@@ -170,7 +170,7 @@ public class DexCrashPrevention {
             setupClassLoaderMonitoring();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install ClassLoader monitoring: " + e.getMessage());
+            Slog.w(TAG, "Failed to install ClassLoader monitoring: " + e.getMessage(), e);
         }
     }
     
@@ -184,7 +184,7 @@ public class DexCrashPrevention {
                 
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to setup ClassLoader monitoring: " + e.getMessage());
+            Slog.w(TAG, "Failed to setup ClassLoader monitoring: " + e.getMessage(), e);
         }
     }
     
@@ -197,7 +197,7 @@ public class DexCrashPrevention {
             setupPeriodicIntegrityChecks();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install APK integrity checks: " + e.getMessage());
+            Slog.w(TAG, "Failed to install APK integrity checks: " + e.getMessage(), e);
         }
     }
     
@@ -207,7 +207,7 @@ public class DexCrashPrevention {
             
             Slog.d(TAG, "Periodic APK integrity checks prepared");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to setup periodic integrity checks: " + e.getMessage());
+            Slog.w(TAG, "Failed to setup periodic integrity checks: " + e.getMessage(), e);
         }
     }
     
@@ -318,7 +318,7 @@ public class DexCrashPrevention {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error finding base APK: " + e.getMessage());
+            Slog.w(TAG, "Error finding base APK: " + e.getMessage(), e);
         }
         
         return null;
@@ -358,7 +358,7 @@ public class DexCrashPrevention {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting virtual app directory: " + e.getMessage());
+            Slog.w(TAG, "Error getting virtual app directory: " + e.getMessage(), e);
         }
         return null;
     }
@@ -381,7 +381,7 @@ public class DexCrashPrevention {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting virtual app APK files: " + e.getMessage());
+            Slog.w(TAG, "Error getting virtual app APK files: " + e.getMessage(), e);
         }
         return null;
     }

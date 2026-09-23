@@ -1,5 +1,7 @@
 package top.niunaijun.jnihook;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
@@ -15,7 +17,7 @@ public class ReflectCore {
             int o = (int) accessFlags.get(clazz);
             accessFlags.set(clazz, o | 0x0001);
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("ReflectCore", "Container operation failed", e);
         }
         for (Method declaredMethod : clazz.getDeclaredMethods()) {
             JniHook.setAccessible(clazz, declaredMethod);

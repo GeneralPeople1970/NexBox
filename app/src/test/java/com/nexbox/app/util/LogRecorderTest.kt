@@ -12,7 +12,7 @@ class LogRecorderTest {
     private var failSave = false
     private fun recorder(capacity: Int = 3000) = LogRecorder(
         capacity = capacity,
-        persist = { if (failSave) error("storage unavailable") else saved = it },
+        persist = { settings, _ -> if (failSave) error("storage unavailable") else saved = settings },
         mirror = { _, _, text -> logcat += text },
         append = { disk += it },
         clearFiles = { disk.clear() },
@@ -25,6 +25,71 @@ class LogRecorderTest {
         assertEquals(LogSettings(), logger.settings.value)
         assertTrue(logger.entries.value.isEmpty())
         assertTrue(logcat.isEmpty())
+        assertTrue(disk.isEmpty())
+    }
+
+    @Test fun fatalCrashRequiresCurrentRecordingEpochNotAdbAlone() {
+        val logger = recorder()
+        logger.setAdbEnabled(true)
+        assertFalse(logger.captureCrash(logger.configuration().epoch) { error("ADB does not persist crashes") })
+        logger.setRecordingEnabled(true)
+        val epoch = logger.configuration().epoch
+        assertTrue(logger.captureCrash(epoch) { true })
+        logger.clear()
+        assertFalse(logger.captureCrash(epoch) { error("Cleared crash must be rejected") })
+        logger.setRecordingEnabled(false)
+        assertFalse(logger.captureCrash(logger.configuration().epoch) { error("Off means no persistence") })
+    }
+
+    @Test fun clearRejectsInflightRemoteEventsWithoutEvaluatingThem() {
+        val logger = recorder()
+        logger.setRecordingEnabled(true)
+        val epoch = logger.configuration().epoch
+        logger.log(NexLog.Level.INFO, "before", expectedEpoch = epoch) { "before" }
+        assertTrue(logger.clear())
+        logger.log(NexLog.Level.ERROR, "stale", expectedEpoch = epoch) { error("must reject stale producer") }
+        assertTrue(logger.entries.value.isEmpty())
+        assertTrue(disk.isEmpty())
+        logger.log(NexLog.Level.INFO, "after", expectedEpoch = logger.configuration().epoch) { "after" }
+        assertEquals("after", logger.entries.value.single().message)
+    }
+
+    @Test fun stopAndRestartRejectPreviousCaptureGeneration() {
+        val logger = recorder()
+        logger.setRecordingEnabled(true)
+        val oldEpoch = logger.configuration().epoch
+        logger.setRecordingEnabled(false); logger.setRecordingEnabled(true)
+        logger.log(NexLog.Level.INFO, "old", expectedEpoch = oldEpoch) { error("stale event") }
+        assertTrue(logger.entries.value.isEmpty())
+    }
+
+    @Test fun failedClearPreservesHistoryAndEpoch() {
+        val logger = recorder()
+        logger.setRecordingEnabled(true)
+        logger.log(NexLog.Level.INFO, "test") { "keep" }
+        val epoch = logger.configuration().epoch
+        failSave = true
+        assertFalse(logger.clear())
+        assertEquals(epoch, logger.configuration().epoch)
+        assertEquals("keep", logger.entries.value.single().message)
+        assertEquals("keep", disk.single().message)
+    }
+
+    @Test fun remoteOriginIsPreservedAndMirroredWithItsIdentity() {
+        val logger = recorder()
+        logger.setRecordingEnabled(true); logger.setAdbEnabled(true)
+        val origin = LogOrigin(42, "host:black", 10, "Binder", "session", "userId=2")
+        logger.log(NexLog.Level.ERROR, "Core", origin) { "failed" }
+        assertEquals(origin, logger.entries.value.single().origin)
+        assertEquals(42L, logger.entries.value.single().timeMillis)
+        assertTrue(logcat.single().contains("pid=10")); assertTrue(logcat.single().contains("userId=2"))
+    }
+
+    @Test fun storageFailureCanBePublishedWithoutAnotherDiskWrite() {
+        val logger = recorder()
+        logger.setRecordingEnabled(true)
+        logger.log(NexLog.Level.ERROR, "LogStorage", writeFile = false) { "disk unavailable" }
+        assertEquals(1, logger.entries.value.size)
         assertTrue(disk.isEmpty())
     }
 

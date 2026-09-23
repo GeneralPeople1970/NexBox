@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nexbox.app.R
+import com.nexbox.app.util.NexLog
 import com.nexbox.app.app.AppManager
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.CircularProgressIndicator
@@ -44,9 +45,11 @@ object NexBoxGalleryUserPicker {
         LaunchedEffect(Unit) {
             try {
                 users = withContext(Dispatchers.IO) { BlackBoxCore.get().users.orEmpty() }
+                NexLog.d("Users", "action=chooseTarget availableUsers=${users?.size}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                NexLog.e("Users", "action=chooseTarget loadFailed=true", e)
                 error = e.localizedMessage ?: e.javaClass.simpleName
             }
         }
@@ -62,7 +65,10 @@ object NexBoxGalleryUserPicker {
                     else -> LazyColumn(state = listState, modifier = Modifier.heightIn(max = 360.dp)) {
                         items(users.orEmpty(), key = { it.id }) { user ->
                             ListItem(headlineContent = { Text(labelForUser(user)) },
-                                modifier = Modifier.clickable { onSelected(user.id) })
+                                modifier = Modifier.clickable {
+                                    NexLog.i("Users", "action=chooseTarget userId=${user.id} generation=${user.createTime}")
+                                    onSelected(user.id)
+                                })
                         }
                     }
                 }

@@ -1,5 +1,7 @@
 package com.nexbox.app.view.spoof
 
+import com.nexbox.app.util.NexLog
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nexbox.app.R
@@ -47,11 +50,12 @@ fun DeviceModelControls(profile: DeviceSpoofProfile, onChange: (DeviceSpoofProfi
 }
 
 @Composable
-private fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatalog.Entry) -> Unit) {
+internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatalog.Entry) -> Unit) {
     val context = LocalContext.current
     var catalog by remember { mutableStateOf<DeviceCatalog?>(null) }
     var failed by remember { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
+    val search = rememberNexBoxSearchState()
+    val query = search.query
     var templatesOnly by rememberSaveable { mutableStateOf(false) }
     var compatibleOnly by rememberSaveable { mutableStateOf(true) }
     var matches by remember { mutableStateOf<List<DeviceCatalog.Entry>>(emptyList()) }
@@ -59,27 +63,31 @@ private fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatalo
     LaunchedEffect(Unit) {
         try { catalog = withContext(Dispatchers.IO) { DeviceCatalog.get(context) } }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { failed = true }
+        catch (error: Exception) { NexLog.e("DeviceCatalog", "action=load failed", error); failed = true }
     }
     LaunchedEffect(catalog, query, templatesOnly, compatibleOnly) {
         selected = null
         matches = emptyList()
         matches = withContext(Dispatchers.Default) { catalog?.search(query, templatesOnly, compatibleOnly).orEmpty() }
+        NexLog.d("DeviceCatalog", "action=filter queryLength=${query.length} templatesOnly=$templatesOnly compatibleOnly=$compatibleOnly matches=${matches.size}")
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        searchState = search,
         title = { Text(stringResource(R.string.device_catalog_open)) },
         text = {
-            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
-                    label = { Text(stringResource(R.string.device_catalog_search)) }, modifier = Modifier.fillMaxWidth())
+            Column(Modifier.heightIn(max = 520.dp).dismissSearchFocusOnBlankTap(search)) {
+                NexBoxSearchField(search, stringResource(R.string.device_catalog_search))
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.device_catalog_templates_only), modifier = Modifier.weight(1f))
-                    Switch(checked = templatesOnly, onCheckedChange = { templatesOnly = it })
+                    Switch(checked = templatesOnly, onCheckedChange = { templatesOnly = it },
+                        modifier = Modifier.testTag("device-catalog-templates"))
                 }
                 Row(Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.device_catalog_compatible_only), modifier = Modifier.weight(1f))
-                    Switch(checked = compatibleOnly, onCheckedChange = { compatibleOnly = it })
+                    Switch(checked = compatibleOnly, onCheckedChange = { compatibleOnly = it },
+                        modifier = Modifier.testTag("device-catalog-compatible"))
                 }
                 when {
                     failed -> Text(stringResource(R.string.device_catalog_failed))
@@ -89,7 +97,13 @@ private fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatalo
                         Text(stringResource(R.string.device_catalog_count, matches.size))
                         LazyColumn(Modifier.heightIn(min = 80.dp, max = 220.dp).fillMaxWidth()) {
                             items(matches, key = { it.id }) { entry ->
-                                Column(Modifier.fillMaxWidth().clickable { selected = entry }.padding(vertical = NexBoxSpacing.sm)) {
+                                if (usesMiuix()) NexBoxChoiceRow(
+                                    text = entry.manufacturer + " " + entry.modelName,
+                                    selected = selected?.id == entry.id, onClick = { selected = entry },
+                                    modifier = Modifier.padding(vertical = NexBoxSpacing.xs),
+                                    supporting = entry.device + " · " + stringResource(if (entry.template == null)
+                                        R.string.device_mode_basic else R.string.device_mode_template))
+                                else Column(Modifier.fillMaxWidth().clickable { selected = entry }.padding(vertical = NexBoxSpacing.sm)) {
                                     Text((if (selected?.id == entry.id) "✓ " else "") + entry.manufacturer + " " + entry.modelName)
                                     Text(entry.device + " · " + stringResource(if (entry.template == null)
                                         R.string.device_mode_basic else R.string.device_mode_template), style = MaterialTheme.typography.bodySmall)
@@ -106,6 +120,7 @@ private fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatalo
                     Text(stringResource(if (entry.template == null) R.string.device_basic_warning else R.string.device_template_warning),
                         style = MaterialTheme.typography.bodySmall)
                     if (!entry.listsCurrentSdk()) Text(stringResource(R.string.device_sdk_hint), style = MaterialTheme.typography.bodySmall)
+                }
                 }
             }
         },

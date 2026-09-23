@@ -66,6 +66,7 @@ import com.nexbox.app.data.ThemeMode
 import com.nexbox.app.data.UiStyle
 import com.nexbox.app.ui.components.NexBoxPickerRow
 import com.nexbox.app.ui.theme.NexBoxTheme
+import com.nexbox.app.view.list.XpForegroundHostRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -77,7 +78,8 @@ import org.junit.runner.RunWith
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class PickerUiTest {
-    @get:Rule
+    @get:Rule(order = 0) val foreground: org.junit.rules.TestRule = XpForegroundHostRule()
+    @get:Rule(order = 1)
     val composeRule = createComposeRule()
 
     @Test

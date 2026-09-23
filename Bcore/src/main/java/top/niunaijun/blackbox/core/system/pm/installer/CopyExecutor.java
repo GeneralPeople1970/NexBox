@@ -34,7 +34,7 @@ public class CopyExecutor implements Executor {
                 }
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("CopyExecutor", "Container operation failed", e);
             return -1;
         }
         if (option.isFlag(InstallOption.FLAG_STORAGE)) {
@@ -54,7 +54,7 @@ public class CopyExecutor implements Executor {
                 
                 ps.pkg.baseCodePath = newFile.getAbsolutePath();
             } catch (IOException e) {
-                e.printStackTrace();
+                Slog.e("CopyExecutor", "Container operation failed", e);
                 return -1;
             }
 

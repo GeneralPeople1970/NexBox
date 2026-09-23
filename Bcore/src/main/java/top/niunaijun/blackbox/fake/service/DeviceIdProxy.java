@@ -42,7 +42,7 @@ public class DeviceIdProxy extends ClassInvocationStub {
                 }
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "GetDeviceId error, returning default device ID: " + e.getMessage());
+                Slog.w(TAG, "GetDeviceId error, returning default device ID: " + e.getMessage(), e);
                 return "default_device_id";
             }
         }
@@ -60,7 +60,7 @@ public class DeviceIdProxy extends ClassInvocationStub {
                 }
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "SetDeviceId error, ignoring: " + e.getMessage());
+                Slog.w(TAG, "SetDeviceId error, ignoring: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -78,7 +78,7 @@ public class DeviceIdProxy extends ClassInvocationStub {
                 }
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "IsValidDeviceId error, returning true: " + e.getMessage());
+                Slog.w(TAG, "IsValidDeviceId error, returning true: " + e.getMessage(), e);
                 return true;
             }
         }
@@ -92,7 +92,7 @@ public class DeviceIdProxy extends ClassInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "GenerateDeviceId error, returning default device ID: " + e.getMessage());
+                Slog.w(TAG, "GenerateDeviceId error, returning default device ID: " + e.getMessage(), e);
                 return "generated_device_id_" + System.currentTimeMillis();
             }
         }
@@ -110,7 +110,7 @@ public class DeviceIdProxy extends ClassInvocationStub {
                 }
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "StoreDeviceId error, ignoring: " + e.getMessage());
+                Slog.w(TAG, "StoreDeviceId error, ignoring: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -128,7 +128,7 @@ public class DeviceIdProxy extends ClassInvocationStub {
                 }
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "RetrieveDeviceId error, returning default device ID: " + e.getMessage());
+                Slog.w(TAG, "RetrieveDeviceId error, returning default device ID: " + e.getMessage(), e);
                 return "retrieved_device_id";
             }
         }

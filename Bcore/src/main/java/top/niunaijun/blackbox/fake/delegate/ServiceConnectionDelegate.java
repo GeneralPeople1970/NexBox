@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.delegate;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -42,7 +44,7 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
                     }
                 }, 0);
             } catch (RemoteException e) {
-                e.printStackTrace();
+                Slog.e("ServiceConnectionDelegate", "Container operation failed", e);
             }
             delegate = new ServiceConnectionDelegate(base, intent.getComponent());
             sServiceConnectDelegate.put(iBinder, delegate);

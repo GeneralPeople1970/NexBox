@@ -7,11 +7,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nexbox.app.data.CurrentUserSelection
+import com.nexbox.app.util.NexLog
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavGraph
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -22,6 +24,7 @@ import com.nexbox.app.ui.navigation.NavDestination
 import com.nexbox.app.ui.navigation.SubRoutes
 import com.nexbox.app.ui.navigation.routeAllowsGlass
 import com.nexbox.app.ui.navigation.selectedDestination
+import com.nexbox.app.ui.navigation.primaryNavigationVisible
 import com.nexbox.app.ui.components.LocalGlassAllowed
 import com.nexbox.app.ui.components.NexBoxNavigationScaffold
 import com.nexbox.app.view.apps.AppPickerScreen
@@ -41,17 +44,23 @@ fun NexBoxApp() {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    val visibleEntries by navController.visibleEntries.collectAsStateWithLifecycle()
 
     // 当前正在查看的分身。唯一真源，供主界面页签与各二级页面共用——
     // 二级页面此前一律默认 userId = 0，导致在第二个分身上修改配置会写到 0 号分身。
     var currentUserId by rememberSaveable { mutableStateOf(0) }
     val currentTarget by CurrentUserSelection.target.collectAsStateWithLifecycle()
     LaunchedEffect(currentTarget) { currentTarget?.let { currentUserId = it.userId } }
+    LaunchedEffect(currentRoute, currentTarget) {
+        NexLog.i("Navigation", "route=$currentRoute userId=${currentTarget?.userId} generation=${currentTarget?.createTime}")
+    }
 
     // MapView 等原生表面无法被玻璃采样；规则集中在路由表，见 NavDestination.routeAllowsGlass。
     CompositionLocalProvider(LocalGlassAllowed provides routeAllowsGlass(currentRoute)) {
     NexBoxNavigationScaffold(
         selectedDestination = selectedDestination(currentRoute),
+        showNavigation = primaryNavigationVisible(currentRoute,
+            visibleEntries.filterNot { it.destination is NavGraph }.map { it.destination.route }),
         onNavigate = { destination ->
             navController.navigate(destination.route) {
                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }

@@ -1,5 +1,7 @@
 package com.nexbox.app.widget;
 
+import com.nexbox.app.util.NexLog;
+
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -10,7 +12,6 @@ import android.graphics.Point;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.util.AttributeSet;
-import android.util.Log;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -182,14 +183,14 @@ public class RockerView extends SurfaceView implements Runnable, SurfaceHolder.C
                     try {
                         Thread.sleep(mCallbackCycle);
                     } catch (Exception e) {
-                        e.printStackTrace();
+                        NexLog.e("RockerView", "Container operation failed", e);
                     }
                 }
             });
             mCallbackThread.start();
 
         } catch (Exception e) {
-            e.printStackTrace();
+            NexLog.e("RockerView", "Container operation failed", e);
         }
     }
 
@@ -254,7 +255,7 @@ public class RockerView extends SurfaceView implements Runnable, SurfaceHolder.C
                 }
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            NexLog.e("RockerView", "Container operation failed", e);
         }
         return true;
     }
@@ -283,7 +284,7 @@ public class RockerView extends SurfaceView implements Runnable, SurfaceHolder.C
                 Thread.sleep(mRefreshCycle);    
 
             } catch (Exception e) {
-                e.printStackTrace();
+                NexLog.e("RockerView", "Container operation failed", e);
             } finally {
                 if (canvas != null && canMove) {
                     mHolder.unlockCanvasAndPost(canvas);

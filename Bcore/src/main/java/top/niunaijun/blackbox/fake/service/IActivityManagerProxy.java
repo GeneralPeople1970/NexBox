@@ -13,7 +13,6 @@ import android.content.pm.ResolveInfo;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.text.TextUtils;
-import android.util.Log;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
@@ -137,6 +136,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             Object content = null;
 
             if (auth instanceof String) {
+                if ((BlackBoxCore.getHostPkg() + ".diagnostics").equals(auth)) {
+                    // Container-owned relay is not a guest provider. Keep the real host identity.
+                    args[1] = BlackBoxCore.getHostPkg();
+                    args[getUserIndex()] = BlackBoxCore.getHostUserId();
+                    return method.invoke(who, args);
+                }
                 if (ProxyManifest.isProxy((String) auth)) {
                     return method.invoke(who, args);
                 }
@@ -1012,7 +1017,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (Throwable e) {
-                e.printStackTrace();
+                Slog.e("IActivityManagerProxy", "Container operation failed", e);
             }
             return 0;
         }

@@ -10,7 +10,8 @@
 #include "xdl.h"
 
 #define LOG_TAG "AntiDetection"
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+#include "../Log.h"
+#define LOGD(...) nexbox_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 
 struct SpoofedProp {
     const char* key;

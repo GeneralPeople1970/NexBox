@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.app.dispatcher;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.job.JobParameters;
 import android.app.job.JobService;
 import android.content.res.Configuration;
@@ -34,7 +36,7 @@ public class AppJobServiceDispatcher {
                 return false;
             return jobService.onStartJob(params);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("AppJobServiceDispatcher", "Container operation failed", e);
         }
         return false;
     }
@@ -98,7 +100,7 @@ public class AppJobServiceDispatcher {
                 mJobRecords.put(jobId, record);
                 return record.mJobService;
             } catch (Throwable t) {
-                t.printStackTrace();
+                Slog.e("AppJobServiceDispatcher", "Container operation failed", t);
             }
             return null;
         }

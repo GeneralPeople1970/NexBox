@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.delegate;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.IIntentReceiver;
 import android.content.Intent;
 import android.os.Bundle;
@@ -46,7 +48,7 @@ public class InnerReceiverDelegate extends IIntentReceiver.Stub {
                     }
                 }, 0);
             } catch (RemoteException e) {
-                e.printStackTrace();
+                Slog.e("InnerReceiverDelegate", "Container operation failed", e);
             }
             delegate = new InnerReceiverDelegate(base);
             sInnerReceiverDelegate.put(iBinder, delegate);

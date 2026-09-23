@@ -13,6 +13,19 @@ import org.junit.Test
  */
 class NavDestinationTest {
 
+    @Test fun primaryChromeIsExclusiveToExactRootsAndWaitsForExitingPages() {
+        NavDestination.entries.forEach { assertTrue(primaryNavigationVisible(it.route)) }
+        val secondary = listOf(SubRoutes.APP_PICKER, SubRoutes.appPicker(4), SubRoutes.FAKE_LOCATION,
+            SubRoutes.DEVICE_SPOOFING, SubRoutes.GALLERY, SubRoutes.GMS, SubRoutes.XP_MODULES,
+            SubRoutes.SETTINGS_ABOUT, SubRoutes.RUNTIME, SubRoutes.LOGS, "settings/future/deep", null)
+        secondary.forEach { route ->
+            assertFalse("$route must hide primary chrome", primaryNavigationVisible(route))
+            assertFalse(primaryNavigationVisible("settings", listOf("settings", route)))
+        }
+        assertFalse(primaryNavigationVisible("settings-old"))
+        assertTrue(primaryNavigationVisible("settings", listOf("apps", "settings")))
+    }
+
     @Test
     fun rootRoutesResolveToThemselves() {
         assertEquals(NavDestination.APPS, selectedDestination(NavDestination.APPS.route))

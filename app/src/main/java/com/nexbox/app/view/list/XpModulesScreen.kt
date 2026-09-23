@@ -28,6 +28,11 @@ import com.nexbox.app.bean.XpModuleBean
 import com.nexbox.app.data.XpModuleRepository
 import com.nexbox.app.data.XpModuleDataSource
 import com.nexbox.app.ui.components.*
+import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.util.rememberHostAppListPermission
+import com.nexbox.app.util.HostAppListAccessException
+import com.nexbox.app.util.MiuiAppListPermission
+import com.nexbox.app.util.AppListPermissionState
 import com.nexbox.app.view.gallery.NexBoxGalleryUserPicker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +60,9 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     var picker by remember { mutableStateOf<List<XpModuleBean>?>(null) }
     var pickerSource by rememberSaveable { mutableStateOf("host") }
     var pickerUser by rememberSaveable { mutableIntStateOf(userId) }
+    var hostRequested by rememberSaveable { mutableStateOf(false) }
+    var hostRequestUser by rememberSaveable { mutableIntStateOf(userId) }
+    var hostAuthorized by remember { mutableStateOf(false) }
     var pendingPackage by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingUri by rememberSaveable { mutableStateOf<String?>(null) }
     var importUser by rememberSaveable { mutableIntStateOf(userId) }
@@ -62,7 +70,8 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     var editingScope by rememberSaveable(selectedUser) { mutableStateOf(false) }
     var enableAfterEdit by rememberSaveable(selectedUser) { mutableStateOf(false) }
     var pendingStop by remember { mutableStateOf<Set<String>?>(null) }
-    var query by rememberSaveable(selectedUser) { mutableStateOf("") }
+    val search = rememberNexBoxSearchState(selectedUser)
+    val query = search.query
     var enabledOnly by rememberSaveable(selectedUser) { mutableStateOf(false) }
     val ready = !busy && !loading && selectedUser in userIds && snapshot != null
     val selectedModule = snapshot?.modules?.firstOrNull { it.packageName == selectedPackage }
@@ -103,6 +112,9 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                         .filter { it.packageName !in installed }
                 }
             } catch (e: CancellationException) { throw e }
+            catch (e: HostAppListAccessException) {
+                picker = null; hostRequestUser = profile; hostAuthorized = false; hostRequested = true
+            }
             catch (e: Exception) { error = e.message ?: e.javaClass.simpleName }
             finally { busy = false }
         }
@@ -130,6 +142,25 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
         finally { loading = false }
     }
 
+    val hostPermission = rememberHostAppListPermission(loadKey = hostRequestUser,
+        enabled = hostRequested || (picker != null && pickerSource == "host"),
+        onReady = { hostAuthorized = true },
+        onUnavailable = {
+            hostAuthorized = false
+            if (picker != null && pickerSource == "host") {
+                hostRequestUser = pickerUser
+                hostRequested = true
+                picker = null
+            }
+        })
+    LaunchedEffect(hostRequested, hostAuthorized, ready, selectedUser) {
+        if (hostRequested && hostAuthorized && ready) {
+            hostRequested = false
+            hostAuthorized = false
+            if (selectedUser == hostRequestUser) pickModules("host")
+        }
+    }
+
     fun back() {
         if (selectedPackage != null) { selectedPackage = null; editingScope = false } else onBack()
     }
@@ -143,7 +174,8 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                     repo.save(it, selectedModule.packageName, enableAfterEdit, targets)
                 }
             })
-    } else Scaffold(topBar = {
+    } else Scaffold(modifier = Modifier.dismissSearchFocusOnBlankTap(search), topBar = {
+      Column {
         NexBoxTopAppBar(title = selectedModule?.name ?: stringResource(R.string.module_setting),
             onBack = { if (!busy) back() }, actions = {
                 IconButton(onClick = { showRuntime = true }) {
@@ -153,6 +185,9 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                     Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.xp_refresh))
                 }
             })
+        if (selectedModule == null) NexBoxSearchField(search, stringResource(R.string.xp_search_modules),
+            Modifier.padding(horizontal = NexBoxSpacing.screenPadding, vertical = NexBoxSpacing.sm))
+      }
     }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -195,8 +230,6 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                         style = MaterialTheme.typography.bodySmall)
                 }
                 if (snapshot?.modules?.isNotEmpty() == true) item {
-                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text(stringResource(R.string.xp_search_modules)) })
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(enabledOnly, { enabledOnly = it })
                         Text(stringResource(R.string.xp_enabled_only), Modifier.padding(start = 8.dp))
@@ -255,12 +288,31 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
 
     if (showSources) AlertDialog(onDismissRequest = { showSources = false },
         title = { Text(stringResource(R.string.xp_add_module)) }, text = { Column {
-            TextButton(onClick = { showSources = false; pickModules("host") }) { Text(stringResource(R.string.xp_import_host)) }
+            TextButton(onClick = {
+                showSources = false; hostRequestUser = selectedUser; hostAuthorized = false; hostRequested = true
+            }) { Text(stringResource(R.string.xp_import_host)) }
             TextButton(onClick = {
                 showSources = false; importUser = selectedUser; documentPicker.launch(arrayOf("*/*"))
             }) { Text(stringResource(R.string.xp_import_apk)) }
             TextButton(onClick = { showSources = false; pickModules("existing") }) { Text(stringResource(R.string.xp_import_existing)) }
         } }, confirmButton = { TextButton(onClick = { showSources = false }) { Text(stringResource(R.string.cancel)) } })
+
+    if (hostRequested && !hostPermission.requesting && !hostPermission.access.canEnumerate) {
+        val denied = hostPermission.access.state == AppListPermissionState.DENIED
+        val canRequest = hostPermission.access.miui == MiuiAppListPermission.DENIED && !hostPermission.permanentlyDenied
+        AlertDialog(onDismissRequest = { hostRequested = false },
+            title = { Text(stringResource(if (denied) R.string.app_list_permission_required_title else R.string.app_list_permission_check_title)) },
+            text = { Column {
+                Text(stringResource(if (denied) R.string.app_list_permission_required_summary else R.string.app_list_permission_check_summary))
+                TextButton(onClick = {
+                    hostRequested = false; importUser = hostRequestUser; documentPicker.launch(arrayOf("*/*"))
+                }) { Text(stringResource(R.string.xp_import_apk)) }
+            } },
+            confirmButton = { Button(onClick = if (canRequest) hostPermission.retry else hostPermission.openSettings) {
+                Text(stringResource(if (canRequest) R.string.app_list_permission_request else R.string.app_list_permission_settings))
+            } },
+            dismissButton = { TextButton(onClick = { hostRequested = false }) { Text(stringResource(R.string.cancel)) } })
+    }
 
     picker?.let { modules -> XpModulePicker(modules, pickerSource == "host", onDismiss = { picker = null }) { module ->
         picker = null; importUser = pickerUser; pendingPackage = module.packageName

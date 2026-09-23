@@ -9,7 +9,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -151,13 +150,13 @@ private fun ModuleIcon(module: XpModuleBean, modifier: Modifier) {
 
 @Composable
 internal fun XpModulePicker(modules: List<XpModuleBean>, host: Boolean, onDismiss: () -> Unit, onPick: (XpModuleBean) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
+    val search = rememberNexBoxSearchState()
+    val query = search.query
     val filtered = modules.filter { it.name.contains(query, true) || it.packageName.contains(query, true) }
-    AlertDialog(onDismissRequest = onDismiss,
+    AlertDialog(onDismissRequest = onDismiss, searchState = search,
         title = { Text(stringResource(if (host) R.string.xp_import_host else R.string.xp_import_existing)) }, text = {
-            Column {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text(stringResource(R.string.xp_search_modules)) })
+            Column(Modifier.dismissSearchFocusOnBlankTap(search)) {
+                NexBoxSearchField(search, stringResource(R.string.xp_search_modules))
                 LazyColumn(Modifier.heightIn(max = 400.dp)) {
                     if (filtered.isEmpty()) item { Text(stringResource(if (modules.isEmpty()) R.string.xp_no_modules_found else R.string.xp_no_matches), Modifier.padding(vertical = 16.dp)) }
                     items(filtered, key = { it.packageName }) { module ->
@@ -182,12 +181,19 @@ internal fun XpScopeScreen(module: XpModuleBean, apps: List<XpModuleRepository.T
     val available = apps.filter { !module.staticScope || it.packageName in module.recommendedScope }
     val allowed = available.map { it.packageName }.toSet()
     var selected by rememberSaveable(module.packageName, module.userId) { mutableStateOf(ArrayList(module.targets.intersect(allowed))) }
-    var query by rememberSaveable(module.packageName, module.userId) { mutableStateOf("") }
+    val search = rememberNexBoxSearchState(module.packageName, module.userId)
+    val query = search.query
     var discard by rememberSaveable { mutableStateOf(false) }
     val dirty = selected.toSet() != module.targets.intersect(allowed)
     fun leave() { if (!busy) { if (dirty) discard = true else onBack() } }
     BackHandler { leave() }
-    Scaffold(topBar = { NexBoxTopAppBar(title = stringResource(R.string.xp_scope_edit), onBack = { leave() }) },
+    Scaffold(modifier = Modifier.dismissSearchFocusOnBlankTap(search), topBar = {
+        Column {
+            NexBoxTopAppBar(title = stringResource(R.string.xp_scope_edit), onBack = { leave() })
+            NexBoxSearchField(search, stringResource(R.string.xp_search_apps),
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        }
+    },
         bottomBar = {
             Surface { Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.xp_scope_count, selected.size), Modifier.weight(1f))
@@ -207,8 +213,6 @@ internal fun XpScopeScreen(module: XpModuleBean, apps: List<XpModuleRepository.T
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             item {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text(stringResource(R.string.xp_search_apps)) })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (module.recommendedScope.any { it in allowed }) TextButton(enabled = !busy, onClick = {
                         selected = ArrayList(selected.toSet() + module.recommendedScope.intersect(allowed))
@@ -223,7 +227,13 @@ internal fun XpScopeScreen(module: XpModuleBean, apps: List<XpModuleRepository.T
             if (filtered.isEmpty()) item { NexBoxEmptyState(message = stringResource(if (available.isEmpty()) R.string.xp_no_targets else R.string.xp_no_matches)) }
             items(filtered, key = { it.packageName }) { app ->
                 val checked = app.packageName in selected
-                ListItem(headlineContent = { Text(app.label) }, supportingContent = {
+                if (usesMiuix()) {
+                    NexBoxChoiceRow(app.label, checked, onClick = {
+                        selected = ArrayList(if (!checked) selected + app.packageName else selected - app.packageName)
+                    }, enabled = !busy, role = Role.Checkbox,
+                        supporting = app.packageName + if (app.packageName in module.recommendedScope)
+                            " · " + stringResource(R.string.xp_recommended) else "")
+                } else ListItem(headlineContent = { Text(app.label) }, supportingContent = {
                     Column {
                         Text(app.packageName)
                         if (app.packageName in module.recommendedScope) Text(stringResource(R.string.xp_recommended), color = MaterialTheme.colorScheme.primary)

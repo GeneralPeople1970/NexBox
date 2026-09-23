@@ -36,6 +36,12 @@ fun selectedDestination(route: String?): NavDestination =
         route != null && (route == destination.route || route.startsWith("${destination.route}/"))
     } ?: NavDestination.APPS
 
+/** Exiting secondary destinations stay visible during NavHost transitions. Do not cover them. */
+fun primaryNavigationVisible(route: String?, visibleRoutes: List<String?> = listOf(route)): Boolean {
+    val roots = NavDestination.entries.map { it.route }
+    return route in roots && visibleRoutes.all { it in roots }
+}
+
 /**
  * 二级页面路由。
  *

@@ -5,6 +5,7 @@ import com.nexbox.app.R
 import com.nexbox.app.app.App
 import com.nexbox.app.app.AppManager
 import com.nexbox.app.util.getString
+import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +37,7 @@ object CurrentUserSelection {
         preferences.edit().putInt("clone_selected_user", target.userId)
             .putLong("clone_selected_generation", target.createTime).apply()
         mutableTarget.value = target
+        NexLog.i("Users", "action=select userId=${target.userId} generation=${target.createTime}")
     }
 }
 
@@ -48,18 +50,25 @@ object CloneInstallCoordinator {
     }
 
     fun validateTarget(target: CloneTarget) {
-        check(target == captureTarget(target.userId)) { getString(R.string.clone_user_changed) }
+        val actual = captureTarget(target.userId)
+        if (target != actual) NexLog.w("Install", "action=validateTarget userId=${target.userId} expectedGeneration=${target.createTime} actualGeneration=${actual.createTime}")
+        check(target == actual) { getString(R.string.clone_user_changed) }
     }
 
     fun requiresNewUser(source: CloneInstallSource, target: CloneTarget): Boolean =
-        synchronized(UsersRepository.mutationLock) {
+        NexLog.trace("Install", "checkDuplicate", "package=${source.packageName} userId=${target.userId} generation=${target.createTime}") { operation ->
+          synchronized(UsersRepository.mutationLock) {
             validateTarget(target)
             checkNotNull(BlackBoxCore.getBPackageManager().service).isInstalled(source.packageName, target.userId)
+                .also { operation.step("checked", "duplicate=$it") }
+          }
         }
 
     fun install(source: CloneInstallSource, target: CloneTarget): CloneInstallReceipt =
-        synchronized(UsersRepository.mutationLock) {
+        NexLog.trace("Install", "clone", "package=${source.packageName} userId=${target.userId} generation=${target.createTime} source=${if (source.fromInstalledPackage) "host" else "document"}") { operation ->
+          synchronized(UsersRepository.mutationLock) {
             validateTarget(target)
+            operation.step("targetValidated")
             if (target.createTime == 0L) UsersRepository.prepareInstall(target.userId)
             val packages = checkNotNull(BlackBoxCore.getBPackageManager().service)
             val option = if (source.fromInstalledPackage) InstallOption.installBySystem()
@@ -67,6 +76,7 @@ object CloneInstallCoordinator {
             val result = packages.installPackageAsUserIfMatches(
                 source.source, option, target.userId, target.createTime, source.packageName
             )
+            operation.step("receipt", "success=${result.success} returnedUser=${result.userId} returnedGeneration=${result.userCreateTime} returnedPackage=${result.packageName} reason=${result.msg}")
             check(result.success) { result.msg ?: getString(R.string.install_not_confirmed) }
             check(result.userId == target.userId && result.userCreateTime > 0L &&
                 result.packageName == source.packageName &&
@@ -80,28 +90,36 @@ object CloneInstallCoordinator {
             val order = AppManager.mRemarkSharedPreferences.getString(key, "").orEmpty()
                 .split(',').filter { it.isNotBlank() }.toMutableSet().apply { add(source.packageName) }
             AppManager.mRemarkSharedPreferences.edit().putString(key, order.joinToString(",")).apply()
+            operation.step("readBackConfirmed", "generation=${receipt.createTime}")
             receipt
+          }
         }
 
     fun installInNewUser(source: CloneInstallSource): CloneInstallReceipt =
         synchronized(UsersRepository.mutationLock) {
-            install(source, CloneTarget(UsersRepository.nextId(), 0L))
+            val userId = UsersRepository.nextId()
+            NexLog.i("Install", "action=allocateCloneTarget package=${source.packageName} userId=$userId generation=0")
+            install(source, CloneTarget(userId, 0L))
         }
 
     fun uninstall(packageName: String, target: CloneTarget) = synchronized(UsersRepository.mutationLock) {
+      NexLog.trace("Install", "uninstall", "package=$packageName userId=${target.userId} generation=${target.createTime}") {
         require(target.createTime > 0L)
         check(checkNotNull(BlackBoxCore.getBPackageManager().service)
             .uninstallPackageAsUserIfMatches(packageName, target.userId, target.createTime)) {
             getString(R.string.user_action_failed)
         }
         UsersRepository.pruneEmptyUser(target)
+      }
     }
 
     fun clearData(packageName: String, target: CloneTarget) = synchronized(UsersRepository.mutationLock) {
+      NexLog.trace("Install", "clearAppData", "package=$packageName userId=${target.userId} generation=${target.createTime}") {
         require(target.createTime > 0L)
         check(checkNotNull(BlackBoxCore.getBPackageManager().service)
             .clearPackageIfMatches(packageName, target.userId, target.createTime)) {
             getString(R.string.user_action_failed)
         }
+      }
     }
 }

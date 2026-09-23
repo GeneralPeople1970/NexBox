@@ -10,7 +10,7 @@ App cloning, isolated profiles, APK import, device/SIM configuration, virtual lo
 GMS management, and Xposed Java hooks. Jetpack Compose UI with Material 3 / Miuix and optional bottom-bar glass.
 
 [Download 1.0](https://github.com/GeneralPeople1970/NexBox/releases/tag/v1.0) ·
-Android 12+ · ARM 64/32-bit · Version 1.0, version code 102.
+Android 12+ · ARM 64/32-bit · Source version 1.1, version code 103.
 
 ## Modules
 
@@ -38,10 +38,41 @@ Configure `sdk.dir` in your local `local.properties`, then run:
 
 Use `bash ./gradlew` on Linux/macOS. APKs are written to `build/debug` and `build/release`, with ABI-specific and universal packages by default;
 pass `-PnexboxAbis=arm64-v8a` or `-PnexboxAbis=armeabi-v7a` to compile a single ABI only.
-Filenames follow `NexBox-<version>-<architecture>-<debug-or-release>.apk`, for example `NexBox-1.0-arm64-v8a-debug.apk`;
+Filenames follow `NexBox-<version>-<architecture>-<debug-or-release>.apk`, for example `NexBox-1.1-arm64-v8a-debug.apk`;
 architectures are `arm64-v8a`, `armeabi-v7a` and `universal`.
 Release signing reads environment variables first, then `local.properties`; without valid signing settings, local builds warn and use a debug signature for testing only.
 Different signatures cannot be updated in place; do not uninstall an existing app containing important profile data merely to switch builds.
+
+### Debug verification and diagnosis
+
+With Python 3.11+, JDK 21 and the Android toolchains above, run:
+
+```powershell
+python scripts/verify_debug.py --abi arm64-v8a
+```
+
+Use `--java-home "path to JDK 21"` if Java is not configured, or `--abi all` for both ARM ABIs.
+When multiple sessions are active, add `--isolated` to build a retained, ignored `.tmp_debug_*` source snapshot;
+its path and digest enter the report, and signing keys/local signing properties are not copied.
+Each run checks toolchains, reruns JVM tests in all three modules, compiles the host and both instrumentation APKs,
+and matches native line symbols to APK ELF build IDs. Independent `build/debug-verification/<runId>/summary.md`
+and `report.json` files preserve failed phases, test class/method, command output, stacks and single-case rerun commands.
+Old XML, empty test selections and timeouts are never counted as success. APK snapshots include SHA-256 hashes;
+`native-symbols.zip` contains matching Bcore/Xposed/LSPlant symbols for NDK `llvm-addr2line -C -f -e <ABI/library.so> <pc-offset>`.
+Source symbols for prebuilt Dobby, libc++ and system libraries are not promised. Debug Bcore retains symbols and frame pointers;
+Release settings are unchanged.
+
+No device is contacted by default. After checking signatures and manually installing that run's saved APKs on a dedicated test device:
+
+```powershell
+python scripts/verify_debug.py --reuse-build build/debug-verification/<runId>/report.json --device <serial> --device-suite both
+```
+
+`contracts` (default) runs read-only package, Parcelable and service-recovery contracts; `native` runs isolated ARM ART Hook tests.
+APK hash mismatches, unauthorized devices, unsupported ABIs, runner crashes, empty selections and timeouts fail explicitly;
+skipped cases are counted separately. The tool never installs/uninstalls apps, clears data, changes logging settings, or runs the logging UI tests.
+Device evidence stays local and is never automatically uploaded. Real guest lifecycle and compatibility checks still belong to NexProbe.
+Run tooling regressions with `python -m unittest discover -s scripts/tests -v`.
 
 ### GitHub Actions
 
@@ -52,7 +83,7 @@ Each run builds six APKs on one runner and attaches them to the same **Pre-relea
 
 - Debug: `arm64-v8a`, `armeabi-v7a` and `universal`.
 - Release: `arm64-v8a`, `armeabi-v7a` and `universal`, with optimization and obfuscation enabled.
-- Names follow `NexBox-<version>-<architecture>-<debug-or-release>.apk`, such as `NexBox-1.0-universal-release.apk`.
+- Names follow `NexBox-<version>-<architecture>-<debug-or-release>.apk`, such as `NexBox-1.1-universal-release.apk`.
 
 All packages are currently for testing. The workflow passes `-PnexboxTestSigning=true`, so all six APKs share the runner's temporary Debug key.
 Production signing settings from environment variables or local files are ignored; no signing Secrets are needed.
@@ -72,6 +103,25 @@ Notes come from commits since the nearest reachable published release, with up t
 Each release includes six APKs, `SHA256SUMS`, build provenance and the Release obfuscation mapping.
 Actions Artifacts are retained for 7 days; **Release attachments do not expire with that retention period**.
 Android 12+ is not necessarily 64-bit-only. A v7a APK requires 32-bit support; native guest apps cannot run across bitness.
+
+## Diagnostics
+
+Open Settings → About → Logs & debugging. Local recording and ADB output are independent and off by default;
+enable the desired destination before reproducing an issue. Host actions, Bcore, native code and the Xposed runtime
+share the controlled pipeline. Guest applications' own and system Logcat output are not collected.
+Records carry process/thread/session identity; key operations add operation IDs, profile IDs/generations, results and timing.
+The screen supports severity and keyword filtering.
+
+- Export all shares the current in-memory session. The diagnostic bundle adds rolling history, recorded crashes,
+  version/device environment and OS-maintained process exit reasons.
+- History is limited to 4 × 1 MiB and 10 crash files. Clear includes legacy local logs, not OS records or copies already shared elsewhere.
+- Identifiers, credentials, URI parameters, personal paths and coordinates are redacted. Repeated DEBUG/VERBOSE events are rate-limited;
+  drops/recovery are reported. Review diagnostics before sharing them.
+- Use `adb logcat -s NexBox` for ADB capture. There is no automatic upload; diagnostics are excluded from Android backup/device transfer.
+
+Build with `-PnexboxLogTest=true` for the separate `com.nexbox.app.logtest` host without replacing a release-signed installation.
+`DiagnosticRelayTest` exercises cross-process/native/crash/export paths there; `LogScreenUiTest` uses isolated state.
+Neither installs a test guest; guest behavior remains the responsibility of the separate probe application.
 
 ## Repository scope
 

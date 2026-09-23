@@ -1,9 +1,10 @@
 package com.nexbox.app.view.main
 
+import com.nexbox.app.util.NexLog
+
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,7 +30,7 @@ class MainActivity : ComponentActivity() {
         try {
             BlackBoxCore.get().onBeforeMainActivityOnCreate(this)
         } catch (e: Exception) {
-            Log.e(TAG, "Error in onBeforeMainActivityOnCreate: ${e.message}")
+            NexLog.e(TAG, "Error in onBeforeMainActivityOnCreate: ${e.message}", e)
         }
 
         setContent {
@@ -41,7 +42,7 @@ class MainActivity : ComponentActivity() {
         try {
             BlackBoxCore.get().onAfterMainActivityOnCreate(this)
         } catch (e: Exception) {
-            Log.e(TAG, "Error in onAfterMainActivityOnCreate: ${e.message}")
+            NexLog.e(TAG, "Error in onAfterMainActivityOnCreate: ${e.message}", e)
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.nexbox.app.view.install
 
+import com.nexbox.app.util.NexLog
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nexbox.app.data.CloneInstallCoordinator
@@ -78,6 +80,7 @@ class ApkCloneImportViewModel internal constructor(
         if (mutableState.value.total > 0 && !replace) return true
         if (mutableState.value.busy || sources.isEmpty()) return false
         this.sources = sources.distinct()
+        NexLog.i("Import", "action=startApkBatch count=${this.sources.size} userId=${selectedTarget?.userId} generation=${selectedTarget?.createTime} replace=$replace")
         mutableState.value = ApkCloneImportState(
             total = this.sources.size,
             target = selectedTarget,
@@ -105,6 +108,7 @@ class ApkCloneImportViewModel internal constructor(
         if (mutableState.value.importing) return
         val request = pendingSource ?: return
         val origin = mutableState.value.target
+        NexLog.i("Import", "action=confirmNewUser package=${request.packageName} previousUser=${origin?.userId} previousGeneration=${origin?.createTime}")
         pendingSource = null
         mutableState.value = mutableState.value.copy(importing = true, pendingPackageName = null)
         viewModelScope.launch {
@@ -131,6 +135,7 @@ class ApkCloneImportViewModel internal constructor(
     fun skipDuplicate() {
         if (mutableState.value.importing) return
         val request = pendingSource ?: return
+        NexLog.i("Import", "action=skipDuplicate package=${request.packageName} userId=${mutableState.value.target?.userId}")
         pendingSource = null
         request.close()
         val current = mutableState.value
@@ -160,6 +165,7 @@ class ApkCloneImportViewModel internal constructor(
                     }
                 }
                 if (receipt == null) {
+                    NexLog.i("Import", "action=awaitDuplicateConfirmation package=${prepared?.packageName} userId=${target.userId} generation=${target.createTime}")
                     pendingSource = checkNotNull(prepared)
                     prepared = null
                     mutableState.value = mutableState.value.copy(
@@ -179,9 +185,11 @@ class ApkCloneImportViewModel internal constructor(
             }
         }
         mutableState.value = mutableState.value.copy(importing = false, completed = true)
+        NexLog.i("Import", "action=finishApkBatch total=${mutableState.value.total} successful=${mutableState.value.successful} skipped=${mutableState.value.skipped} failed=${mutableState.value.failures.size}")
     }
 
     private fun recordSuccess(receipt: CloneInstallReceipt) {
+        NexLog.i("Import", "action=itemConfirmed package=${receipt.packageName} userId=${receipt.userId} generation=${receipt.createTime}")
         val target = CloneTarget(receipt.userId, receipt.createTime)
         operations.selectTarget(target)
         val current = mutableState.value
@@ -193,6 +201,7 @@ class ApkCloneImportViewModel internal constructor(
     }
 
     private fun recordFailure(error: Exception) {
+        NexLog.e("Import", "action=itemFailed index=${mutableState.value.processed + 1} userId=${mutableState.value.target?.userId}", error)
         val current = mutableState.value
         mutableState.value = current.copy(
             processed = current.processed + 1,
@@ -201,6 +210,7 @@ class ApkCloneImportViewModel internal constructor(
     }
 
     private fun failWithoutTarget(error: Exception) {
+        NexLog.e("Import", "action=batchRejected reason=target_unavailable count=${sources.size}", error)
         val current = mutableState.value
         mutableState.value = current.copy(
             processed = current.total,
@@ -211,6 +221,7 @@ class ApkCloneImportViewModel internal constructor(
     }
 
     override fun onCleared() {
+        if (!mutableState.value.completed) NexLog.i("Import", "action=batchCancelled processed=${mutableState.value.processed} total=${mutableState.value.total}")
         pendingSource?.close()
         pendingSource = null
         super.onCleared()

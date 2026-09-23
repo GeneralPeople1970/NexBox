@@ -12,12 +12,24 @@ data class LogSettings(
     companion object {
         internal const val RECORDING_KEY = "logs_recording_enabled"
         internal const val ADB_KEY = "logs_adb_enabled"
+        internal const val EPOCH_KEY = "logs_capture_epoch"
 
         internal fun fromPreferences(values: Map<String, *>) = LogSettings(
             recordingEnabled = values[RECORDING_KEY] as? Boolean ?: false,
             adbEnabled = values[ADB_KEY] as? Boolean ?: false
         )
     }
+}
+
+internal data class LogConfiguration(val settings: LogSettings, val epoch: Long) {
+    val enabled get() = settings.recordingEnabled || settings.adbEnabled
+}
+
+data class LogOrigin(
+    val timeMillis: Long, val process: String, val pid: Int, val thread: String, val session: String,
+    val context: String = ""
+) {
+    internal fun label() = "process=$process pid=$pid thread=$thread session=$session" + if (context.isEmpty()) "" else " $context"
 }
 
 /**
@@ -27,15 +39,17 @@ data class LogSettings(
  */
 internal class LogRecorder(
     private val capacity: Int = 3000,
-    private val persist: (LogSettings) -> Unit,
+    private val persist: (LogSettings, Long) -> Unit,
     private val mirror: (NexLog.Level, String, String) -> Unit,
     private val append: (NexLog.Entry) -> Unit,
-    private val clearFiles: () -> Unit,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clearFiles: (Long) -> Unit,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val persistenceFailure: (Throwable) -> Unit = {}
 ) {
     private val lock = Any()
     private val buffer = ArrayDeque<NexLog.Entry>()
     private var nextId = 0L
+    private var epoch = 0L
     private val mutableSettings = MutableStateFlow(LogSettings())
     val settings = mutableSettings.asStateFlow()
     private val mutableEntries = MutableStateFlow<List<NexLog.Entry>>(emptyList())
@@ -43,8 +57,12 @@ internal class LogRecorder(
 
     init { require(capacity > 0) }
 
-    fun restoreSettings(settings: LogSettings) = synchronized(lock) {
+    fun configuration() = synchronized(lock) { LogConfiguration(mutableSettings.value, epoch) }
+
+    fun restoreSettings(settings: LogSettings, captureEpoch: Long = 0L) = synchronized(lock) {
+        require(captureEpoch >= 0)
         mutableSettings.value = settings
+        epoch = captureEpoch
     }
 
     fun setRecordingEnabled(enabled: Boolean) = updateSettings { it.copy(recordingEnabled = enabled) }
@@ -53,35 +71,67 @@ internal class LogRecorder(
     private fun updateSettings(update: (LogSettings) -> LogSettings): Boolean = synchronized(lock) {
         val next = update(mutableSettings.value)
         try {
-            persist(next)
+            val nextEpoch = Math.addExact(epoch, 1)
+            persist(next, nextEpoch)
+            epoch = nextEpoch
             mutableSettings.value = next
             true
-        } catch (_: RuntimeException) {
+        } catch (error: RuntimeException) {
+            persistenceFailure(error)
             false
         }
     }
 
-    fun log(level: NexLog.Level, tag: String, message: () -> String) = synchronized(lock) {
+    fun log(
+        level: NexLog.Level, tag: String, origin: LogOrigin? = null,
+        expectedEpoch: Long? = null, writeFile: Boolean = true, message: () -> String
+    ) = synchronized(lock) {
         val config = mutableSettings.value
+        if (expectedEpoch != null && expectedEpoch != epoch) return@synchronized
         if (!config.recordingEnabled && !config.adbEnabled) return@synchronized
         val text = message()
-        if (config.adbEnabled) mirror(level, tag, text)
+        if (config.adbEnabled) mirror(level, tag, if (origin == null) text else "[${origin.label()}] $text")
         if (config.recordingEnabled) {
-            val entry = NexLog.Entry(clock(), level, tag, text, ++nextId)
+            val entry = NexLog.Entry(origin?.timeMillis ?: clock(), level, tag, text, ++nextId, origin)
             if (buffer.size == capacity) buffer.removeFirst()
             buffer.addLast(entry)
             mutableEntries.value = buffer.toList()
-            append(entry)
+            if (writeFile) append(entry)
         }
     }
 
-    fun clear() = synchronized(lock) {
+    fun clear(): Boolean = synchronized(lock) {
+        try { persist(mutableSettings.value, Math.addExact(epoch, 1)) }
+        catch (error: RuntimeException) { persistenceFailure(error); return@synchronized false }
+        epoch++
         buffer.clear()
         mutableEntries.value = emptyList()
-        clearFiles()
+        clearFiles(epoch)
+        true
+    }
+
+    /** Only fatal-crash persistence may perform synchronous IO, on the crashing/Binder thread. */
+    fun captureCrash(expectedEpoch: Long, write: () -> Boolean): Boolean = withCapture(expectedEpoch) { config ->
+        config.recordingEnabled && write()
+    }
+
+    fun withCapture(expectedEpoch: Long, action: (LogSettings) -> Boolean): Boolean = synchronized(lock) {
+        val config = mutableSettings.value
+        if (expectedEpoch != epoch || (!config.recordingEnabled && !config.adbEnabled)) false else action(config)
     }
 }
 
 /** Filtering affects display only; the snapshot remains chronological for export. */
 internal fun List<NexLog.Entry>.newestLogsFirst(minLevel: NexLog.Level?): List<NexLog.Entry> =
-    asReversed().filter { minLevel == null || it.level.priority >= minLevel.priority }
+    filter { minLevel == null || it.level.priority >= minLevel.priority }
+        .sortedWith(compareByDescending<NexLog.Entry> { it.timeMillis }.thenByDescending { it.id })
+
+/** Terms are ANDed across safe message/tag/origin fields; search never changes export contents. */
+internal fun List<NexLog.Entry>.searchLogs(query: String): List<NexLog.Entry> {
+    val terms = query.trim().take(160).split(Regex("\\s+")).filter { it.isNotEmpty() }.take(12)
+    if (terms.isEmpty()) return this
+    return filter { entry ->
+        terms.all { term -> entry.tag.contains(term, true) || entry.message.contains(term, true) ||
+            entry.origin?.label()?.contains(term, true) == true }
+    }
+}

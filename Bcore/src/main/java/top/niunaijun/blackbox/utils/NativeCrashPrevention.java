@@ -23,6 +23,7 @@ import top.niunaijun.blackbox.fake.service.ClassLoaderProxy;
 public class NativeCrashPrevention {
     private static final String TAG = "NativeCrashPrevention";
     private static boolean sIsInitialized = false;
+    private static Thread.UncaughtExceptionHandler sOriginalExceptionHandler;
     
     
     private static final Map<String, PreventionResult> sPreventionCache = new HashMap<>();
@@ -93,6 +94,7 @@ public class NativeCrashPrevention {
             Slog.d(TAG, "Signal handlers prepared (requires native implementation)");
             
             
+            sOriginalExceptionHandler = Thread.getDefaultUncaughtExceptionHandler();
             Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread thread, Throwable throwable) {
@@ -101,7 +103,7 @@ public class NativeCrashPrevention {
             });
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install signal handlers: " + e.getMessage());
+            Slog.w(TAG, "Failed to install signal handlers: " + e.getMessage(), e);
         }
     }
     
@@ -135,7 +137,7 @@ public class NativeCrashPrevention {
             }
             
         } catch (Exception e) {
-            Slog.e(TAG, "Error handling native crash: " + e.getMessage());
+            Slog.e(TAG, "Error handling native crash: " + e.getMessage(), e);
         }
     }
     
@@ -219,7 +221,7 @@ public class NativeCrashPrevention {
             return false;
             
         } catch (Exception e) {
-            Slog.e(TAG, "Error during native crash recovery: " + e.getMessage());
+            Slog.e(TAG, "Error during native crash recovery: " + e.getMessage(), e);
             return false;
         }
     }
@@ -232,7 +234,7 @@ public class NativeCrashPrevention {
             Slog.d(TAG, "Thread restart strategy prepared for: " + thread.getName());
             return false; 
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to restart thread: " + e.getMessage());
+            Slog.w(TAG, "Failed to restart thread: " + e.getMessage(), e);
             return false;
         }
     }
@@ -253,7 +255,7 @@ public class NativeCrashPrevention {
             return true;
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to clear native caches: " + e.getMessage());
+            Slog.w(TAG, "Failed to clear native caches: " + e.getMessage(), e);
             return false;
         }
     }
@@ -268,7 +270,7 @@ public class NativeCrashPrevention {
                 Slog.d(TAG, "Reflection caches cleared");
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Could not clear reflection caches: " + e.getMessage());
+            Slog.w(TAG, "Could not clear reflection caches: " + e.getMessage(), e);
         }
     }
     
@@ -290,7 +292,7 @@ public class NativeCrashPrevention {
             
             Slog.d(TAG, "Class caches cleared");
         } catch (Exception e) {
-            Slog.w(TAG, "Could not clear class caches: " + e.getMessage());
+            Slog.w(TAG, "Could not clear class caches: " + e.getMessage(), e);
         }
     }
     
@@ -302,7 +304,7 @@ public class NativeCrashPrevention {
             Slog.d(TAG, "Native library reinitialization prepared");
             return false; 
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to reinitialize native libraries: " + e.getMessage());
+            Slog.w(TAG, "Failed to reinitialize native libraries: " + e.getMessage(), e);
             return false;
         }
     }
@@ -323,7 +325,7 @@ public class NativeCrashPrevention {
             return true;
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to perform memory cleanup: " + e.getMessage());
+            Slog.w(TAG, "Failed to perform memory cleanup: " + e.getMessage(), e);
             return false;
         }
     }
@@ -350,7 +352,7 @@ public class NativeCrashPrevention {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to clear system properties: " + e.getMessage());
+            Slog.w(TAG, "Failed to clear system properties: " + e.getMessage(), e);
         }
     }
     
@@ -363,7 +365,7 @@ public class NativeCrashPrevention {
             monitorNativeLibraryLoading();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install native library monitoring: " + e.getMessage());
+            Slog.w(TAG, "Failed to install native library monitoring: " + e.getMessage(), e);
         }
     }
     
@@ -373,7 +375,7 @@ public class NativeCrashPrevention {
             
             Slog.d(TAG, "Native library monitoring prepared");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to setup native library monitoring: " + e.getMessage());
+            Slog.w(TAG, "Failed to setup native library monitoring: " + e.getMessage(), e);
         }
     }
     
@@ -386,7 +388,7 @@ public class NativeCrashPrevention {
             setupMemoryMonitoring();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install memory protection: " + e.getMessage());
+            Slog.w(TAG, "Failed to install memory protection: " + e.getMessage(), e);
         }
     }
     
@@ -403,7 +405,7 @@ public class NativeCrashPrevention {
                    ", Total: " + totalMemory + ", Free: " + freeMemory);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to setup memory monitoring: " + e.getMessage());
+            Slog.w(TAG, "Failed to setup memory monitoring: " + e.getMessage(), e);
         }
     }
     
@@ -416,7 +418,7 @@ public class NativeCrashPrevention {
             setupThreadMonitoring();
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install thread protection: " + e.getMessage());
+            Slog.w(TAG, "Failed to install thread protection: " + e.getMessage(), e);
         }
     }
     
@@ -433,21 +435,14 @@ public class NativeCrashPrevention {
             Slog.d(TAG, "Thread monitoring setup - Active threads: " + threadCount);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to setup thread monitoring: " + e.getMessage());
+            Slog.w(TAG, "Failed to setup thread monitoring: " + e.getMessage(), e);
         }
     }
     
     
     private static Thread.UncaughtExceptionHandler getOriginalExceptionHandler() {
-        try {
-            
-            Field handlerField = Thread.class.getDeclaredField("defaultUncaughtExceptionHandler");
-            handlerField.setAccessible(true);
-            return (Thread.UncaughtExceptionHandler) handlerField.get(null);
-        } catch (Exception e) {
-            Slog.w(TAG, "Could not get original exception handler: " + e.getMessage());
-            return null;
-        }
+        // Reading Thread's current default here re-enters CrashMonitor and recursively crashes.
+        return sOriginalExceptionHandler;
     }
     
     

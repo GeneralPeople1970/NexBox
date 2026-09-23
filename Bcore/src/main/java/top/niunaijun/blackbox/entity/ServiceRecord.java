@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.entity;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.Service;
 import android.content.Intent;
 import android.os.IBinder;
@@ -80,7 +82,7 @@ public class ServiceRecord {
                 }
             }, 0);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("ServiceRecord", "Container operation failed", e);
         }
     }
 

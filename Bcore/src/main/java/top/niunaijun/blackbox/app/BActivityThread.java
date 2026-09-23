@@ -30,7 +30,6 @@ import android.os.RemoteException;
 import android.os.StrictMode;
 import android.os.SystemClock;
 import android.text.TextUtils;
-import android.util.Log;
 import android.webkit.WebView;
 
 import java.io.File;
@@ -64,6 +63,7 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback;
 import top.niunaijun.blackbox.app.dispatcher.AppServiceDispatcher;
 import top.niunaijun.blackbox.core.CrashHandler;
+import top.niunaijun.blackbox.xposed.RuntimeLog;
 import top.niunaijun.blackbox.core.IBActivityThread;
 import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.core.NativeCore;
@@ -181,6 +181,8 @@ public class BActivityThread extends IBActivityThread.Stub {
                 throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
             }
             this.mAppConfig = appConfig;
+            RuntimeLog.setProcessContext("userId=" + appConfig.userId + " guestPackage=" + appConfig.packageName + " guestProcess=" + appConfig.processName);
+            Slog.i(TAG, "stage=processBound " + RuntimeLog.getProcessContext());
             IBinder iBinder = asBinder();
             try {
                 iBinder.linkToDeath(new DeathRecipient() {
@@ -192,11 +194,12 @@ public class BActivityThread extends IBActivityThread.Stub {
                             } catch (RemoteException ignored) {
                             }
                             mAppConfig = null;
+                            RuntimeLog.setProcessContext("");
                         }
                     }
                 }, 0);
             } catch (RemoteException e) {
-                e.printStackTrace();
+                Slog.e("BActivityThread", "Container operation failed", e);
             }
         }
     }
@@ -220,12 +223,12 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Slog.w(TAG, "Google Play Services class not found, skipping: " + serviceInfo.name);
                 return null;
             }
-            e.printStackTrace();
+            Slog.e("BActivityThread", "Container operation failed", e);
             Slog.e(TAG, "Unable to instantiate service " + serviceInfo.name
                     + ": " + e.toString());
             return null;
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("BActivityThread", "Container operation failed", e);
             Slog.e(TAG, "Unable to instantiate service " + serviceInfo.name
                     + ": " + e.toString());
             return null;
@@ -255,7 +258,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Slog.w(TAG, "Google Play Services service creation failed, skipping: " + serviceInfo.name);
                 return null;
             }
-            Slog.w(TAG, "Service creation failed, but continuing: " + serviceInfo.name + " - " + e.getMessage());
+            Slog.w(TAG, "Service creation failed, but continuing: " + serviceInfo.name + " - " + e.getMessage(), e);
             return null;
         }
     }
@@ -275,12 +278,12 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Slog.w(TAG, "Google Play Services JobService class not found, skipping: " + serviceInfo.name);
                 return null;
             }
-            e.printStackTrace();
+            Slog.e("BActivityThread", "Container operation failed", e);
             Slog.e(TAG, "Unable to create JobService " + serviceInfo.name
                     + ": " + e.toString());
             return null;
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("BActivityThread", "Container operation failed", e);
             Slog.e(TAG, "Unable to create JobService " + serviceInfo.name
                     + ": " + e.toString());
             return null;
@@ -311,7 +314,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Slog.w(TAG, "Google Play Services JobService creation failed, skipping: " + serviceInfo.name);
                 return null;
             }
-            Slog.w(TAG, "JobService creation failed, but continuing: " + serviceInfo.name + " - " + e.getMessage());
+            Slog.w(TAG, "JobService creation failed, but continuing: " + serviceInfo.name + " - " + e.getMessage(), e);
             return null;
         }
     }
@@ -412,7 +415,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     top.niunaijun.blackbox.xposed.EuiccSpoofer.install();
                 }
             } catch (Throwable error) {
-                Slog.w(TAG, "Could not read guest eSIM setting: " + error.getMessage());
+                Slog.w(TAG, "Could not read guest eSIM setting: " + error.getMessage(), error);
             }
         }
         List<XposedRuntime.ModuleSpec> xposedModules = prepareXposedModules(packageName, processName, applicationInfo);
@@ -426,7 +429,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             try {
                 top.niunaijun.blackbox.utils.Reflector.with(loadedApk).field("mClassLoader").set(null);
             } catch (Throwable t) {
-                Slog.w(TAG, "Failed to reset LoadedApk.mClassLoader: " + t.getMessage());
+                Slog.w(TAG, "Failed to reset LoadedApk.mClassLoader: " + t.getMessage(), t);
             }
         }
         // With XP, retain the factory-produced loader passed to onPackageReady. Resetting only
@@ -435,7 +438,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             BRLoadedApk.get(loadedApk).getClassLoader();
         } catch (Throwable t) {
-            Slog.w(TAG, "Failed to (re)create LoadedApk classloader: " + t.getMessage());
+            Slog.w(TAG, "Failed to (re)create LoadedApk classloader: " + t.getMessage(), t);
         }
 
         try {
@@ -456,7 +459,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 }
             }
         } catch (Throwable t) {
-            Slog.w(TAG, "Apache legacy injection failed for " + packageName + ": " + t.getMessage());
+            Slog.w(TAG, "Apache legacy injection failed for " + packageName + ": " + t.getMessage(), t);
         }
 
         int targetSdkVersion = applicationInfo.targetSdkVersion;
@@ -708,7 +711,7 @@ public class BActivityThread extends IBActivityThread.Stub {
 
             expandFieldArray(pathList, "dexElements", newElements);
         } catch (Throwable t) {
-            Slog.w(TAG, "Failed to inject jar into classloader: " + t.getMessage());
+            Slog.w(TAG, "Failed to inject jar into classloader: " + t.getMessage(), t);
         }
     }
 
@@ -803,7 +806,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 return application;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to create application normally: " + e.getMessage());
+            Slog.w(TAG, "Failed to create application normally: " + e.getMessage(), e);
         }
         
         try {
@@ -825,7 +828,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             return application;
             
         } catch (Exception e) {
-            Slog.e(TAG, "Fallback application creation failed: " + e.getMessage());
+            Slog.e(TAG, "Fallback application creation failed: " + e.getMessage(), e);
             
             
             try {
@@ -865,7 +868,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     installContentProvider(application, providerInfo);
                     Slog.d(TAG, "Successfully installed provider: " + providerInfo.name);
                 } catch (Exception e) {
-                    Slog.w(TAG, "Failed to install provider " + providerInfo.name + ": " + e.getMessage());
+                    Slog.w(TAG, "Failed to install provider " + providerInfo.name + ": " + e.getMessage(), e);
                     
                 }
             }
@@ -888,7 +891,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                         return appInfo;
                     }
                 } catch (Exception e) {
-                    Slog.w(TAG, "Error getting info from custom data object: " + e.getMessage());
+                    Slog.w(TAG, "Error getting info from custom data object: " + e.getMessage(), e);
                 }
             }
             
@@ -916,7 +919,7 @@ public class BActivityThread extends IBActivityThread.Stub {
 
             return ClassLoader.getSystemClassLoader();
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting class loader: " + e.getMessage());
+            Slog.w(TAG, "Error getting class loader: " + e.getMessage(), e);
             return ClassLoader.getSystemClassLoader();
         }
     }
@@ -975,7 +978,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             
             return application;
         } catch (Exception e) {
-            Slog.e(TAG, "Error creating application: " + e.getMessage());
+            Slog.e(TAG, "Error creating application: " + e.getMessage(), e);
             return null;
         }
     }
@@ -1010,11 +1013,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                 attachBaseContext.invoke(application, packageContext);
                 Slog.d(TAG, "Successfully attached base context to application: " + appInfo.className);
             } catch (Exception e) {
-                Slog.w(TAG, "Could not attach base context to application: " + e.getMessage());
+                Slog.w(TAG, "Could not attach base context to application: " + e.getMessage(), e);
             }
             
         } catch (Exception e) {
-            Slog.e(TAG, "Error ensuring application base context: " + e.getMessage());
+            Slog.e(TAG, "Error ensuring application base context: " + e.getMessage(), e);
         }
     }
     
@@ -1039,7 +1042,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     try {
                         return baseContext.getPackageManager();
                     } catch (Exception e) {
-                        Slog.w(TAG, "Error getting package manager from base context: " + e.getMessage());
+                        Slog.w(TAG, "Error getting package manager from base context: " + e.getMessage(), e);
                         return null;
                     }
                 }
@@ -1049,11 +1052,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                     try {
                         return baseContext.getResources();
                     } catch (Exception e) {
-                        Slog.w(TAG, "Error getting resources from base context: " + e.getMessage());
+                        Slog.w(TAG, "Error getting resources from base context: " + e.getMessage(), e);
                         try {
                             return android.content.res.Resources.getSystem();
                         } catch (Exception e2) {
-                            Slog.e(TAG, "Error getting system resources: " + e2.getMessage());
+                            Slog.e(TAG, "Error getting system resources: " + e2.getMessage(), e2);
                             return null;
                         }
                     }
@@ -1064,11 +1067,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                     try {
                         return baseContext.getClassLoader();
                     } catch (Exception e) {
-                        Slog.w(TAG, "Error getting class loader from base context: " + e.getMessage());
+                        Slog.w(TAG, "Error getting class loader from base context: " + e.getMessage(), e);
                         try {
                             return ClassLoader.getSystemClassLoader();
                         } catch (Exception e2) {
-                            Slog.e(TAG, "Error getting system class loader: " + e2.getMessage());
+                            Slog.e(TAG, "Error getting system class loader: " + e2.getMessage(), e2);
                             return null;
                         }
                     }
@@ -1079,13 +1082,13 @@ public class BActivityThread extends IBActivityThread.Stub {
                     try {
                         return baseContext.getApplicationContext();
                     } catch (Exception e) {
-                        Slog.w(TAG, "Error getting application context from base context: " + e.getMessage());
+                        Slog.w(TAG, "Error getting application context from base context: " + e.getMessage(), e);
                         return this;
                     }
                 }
             };
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to create fallback context for " + packageName + ": " + e.getMessage());
+            Slog.e(TAG, "Failed to create fallback context for " + packageName + ": " + e.getMessage(), e);
             return null;
         }
     }
@@ -1103,7 +1106,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                         return providers;
                     }
                 } catch (Exception e) {
-                    Slog.w(TAG, "Error getting providers from custom data object: " + e.getMessage());
+                    Slog.w(TAG, "Error getting providers from custom data object: " + e.getMessage(), e);
                 }
             }
             
@@ -1174,7 +1177,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 return;
             }
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to create basic application after SecurityException: " + e.getMessage());
+            Slog.e(TAG, "Failed to create basic application after SecurityException: " + e.getMessage(), e);
         }
         
         
@@ -1191,10 +1194,10 @@ public class BActivityThread extends IBActivityThread.Stub {
                         installProvider(BlackBoxCore.mainThread(), context, providerInfo, null);
                     }
                 } catch (SecurityException se) {
-                    Slog.w(TAG, "SecurityException installing provider " + providerInfo.name + ": " + se.getMessage());
+                    Slog.w(TAG, "SecurityException installing provider " + providerInfo.name + ": " + se.getMessage(), se);
                     
                 } catch (Throwable t) {
-                    Slog.w(TAG, "Error installing provider " + providerInfo.name + ": " + t.getMessage());
+                    Slog.w(TAG, "Error installing provider " + providerInfo.name + ": " + t.getMessage(), t);
                     
                 }
             }
@@ -1203,7 +1206,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             try {
                 ContentProviderDelegate.init();
             } catch (Exception e) {
-                Slog.w(TAG, "Error initializing ContentProviderDelegate: " + e.getMessage());
+                Slog.w(TAG, "Error initializing ContentProviderDelegate: " + e.getMessage(), e);
             }
         }
     }
@@ -1213,7 +1216,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             return BlackBoxCore.getContext().createPackageContext(info.packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("BActivityThread", "Container operation failed", e);
         }
         return null;
     }
@@ -1232,7 +1235,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     return packageContext;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Failed to create package context with minimal flags for " + info.packageName + ": " + e.getMessage());
+                Slog.w(TAG, "Failed to create package context with minimal flags for " + info.packageName + ": " + e.getMessage(), e);
             }
             
             
@@ -1243,7 +1246,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     return packageContext;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Failed to create package context with ignore security for " + info.packageName + ": " + e.getMessage());
+                Slog.w(TAG, "Failed to create package context with ignore security for " + info.packageName + ": " + e.getMessage(), e);
             }
             
             
@@ -1254,11 +1257,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                     return packageContext;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Failed to create package context with include code for " + info.packageName + ": " + e.getMessage());
+                Slog.w(TAG, "Failed to create package context with include code for " + info.packageName + ": " + e.getMessage(), e);
             }
             
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to create minimal package context for " + info.packageName + ": " + e.getMessage());
+            Slog.e(TAG, "Failed to create minimal package context for " + info.packageName + ": " + e.getMessage(), e);
         }
         
         
@@ -1299,7 +1302,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 }
             };
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to create wrapped base context for " + packageName + ": " + e.getMessage());
+            Slog.e(TAG, "Failed to create wrapped base context for " + packageName + ": " + e.getMessage(), e);
             
             return BlackBoxCore.getContext();
         }
@@ -1450,7 +1453,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 }
                 BlackBoxCore.getBActivityManager().finishBroadcast(data.data);
             } catch (Throwable throwable) {
-                throwable.printStackTrace();
+                Slog.e("BActivityThread", "Container operation failed", throwable);
                 Slog.e(TAG,
                         "Error receiving broadcast " + intent
                                 + " in " + mReceiver);
@@ -1506,7 +1509,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     validContext = BlackBoxCore.getContext();
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Could not get application context: " + e.getMessage());
+                Slog.w(TAG, "Could not get application context: " + e.getMessage(), e);
                 validContext = BlackBoxCore.getContext();
             }
             
@@ -1524,11 +1527,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                     attachBaseContext.invoke(activity, packageContext);
                     Slog.d(TAG, "Successfully attached package context to activity: " + activity.getClass().getName());
                 } catch (Exception e) {
-                    Slog.w(TAG, "Could not attach base context to activity: " + e.getMessage());
+                    Slog.w(TAG, "Could not attach base context to activity: " + e.getMessage(), e);
                 }
             }
         } catch (Exception e) {
-            Slog.e(TAG, "Error ensuring activity context: " + e.getMessage());
+            Slog.e(TAG, "Error ensuring activity context: " + e.getMessage(), e);
         }
     }
 
@@ -1553,7 +1556,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                             appInstrumentation.injectHook();
                             Slog.d(TAG, "Successfully replaced ActivityThread instrumentation with AppInstrumentation");
                         } catch (Exception e) {
-                            Slog.w(TAG, "Could not replace ActivityThread instrumentation: " + e.getMessage());
+                            Slog.w(TAG, "Could not replace ActivityThread instrumentation: " + e.getMessage(), e);
                         }
                     } else {
                         Slog.d(TAG, "ActivityThread instrumentation is already our AppInstrumentation");
@@ -1565,7 +1568,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 Slog.w(TAG, "ActivityThread is null");
             }
         } catch (Exception e) {
-            Slog.e(TAG, "Error hooking ActivityThread: " + e.getMessage());
+            Slog.e(TAG, "Error hooking ActivityThread: " + e.getMessage(), e);
         }
     }
 
@@ -1601,7 +1604,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                     attachBaseContext.invoke(app, packageContext);
                     Slog.d(TAG, "Successfully attached base context to minimal application for " + packageName);
                 } catch (Exception e) {
-                    Slog.w(TAG, "Could not attach base context to minimal application: " + e.getMessage());
+                    Slog.w(TAG, "Could not attach base context to minimal application: " + e.getMessage(), e);
                 }
             } else {
                 Slog.w(TAG, "Package context is null, cannot attach base context to minimal application");

@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -85,9 +87,9 @@ public class ShellUtils {
                 }
             }
         } catch (IOException e) {
-            e.printStackTrace();
+            Slog.e("ShellUtils", "Container operation failed", e);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("ShellUtils", "Container operation failed", e);
         } finally {
             try {
                 if (os != null) {
@@ -97,7 +99,7 @@ public class ShellUtils {
                     successResult.close();
                 }
             } catch (IOException e) {
-                e.printStackTrace();
+                Slog.e("ShellUtils", "Container operation failed", e);
             }
             if (process != null) {
                 process.destroy();

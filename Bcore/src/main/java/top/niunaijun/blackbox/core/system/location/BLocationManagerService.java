@@ -358,7 +358,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                 atomicFile.finishWrite(fileOutputStream);
                 return true;
             } catch (Exception e) {
-                e.printStackTrace();
+                Slog.e("BLocationManagerService", "Container operation failed", e);
                 atomicFile.failWrite(fileOutputStream);
                 return false;
             } finally {
@@ -391,7 +391,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                     Slog.d(TAG, "load userId: " + userId + ", config: " + configArrayMap);
                 }
             } catch (Exception e) {
-                e.printStackTrace();
+                Slog.e("BLocationManagerService", "Container operation failed", e);
                 // Do not silently erase another profile's data when storage is unreadable.
                 mConfigLoadError = new IllegalStateException("Could not load location configuration", e);
                 Slog.d(TAG, "bad config; preserving original file");

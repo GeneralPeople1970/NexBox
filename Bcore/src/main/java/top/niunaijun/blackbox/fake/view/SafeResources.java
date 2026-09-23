@@ -1,7 +1,8 @@
 package top.niunaijun.blackbox.fake.view;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.res.Resources;
-import android.util.Log;
 
 import java.util.Locale;
 
@@ -25,7 +26,7 @@ public class SafeResources extends Resources {
             return super.getText(id);
         } catch (NotFoundException e) {
             String fallback = fallbackText(id);
-            Log.w(TAG, "Missing text resource id=#" + Integer.toHexString(id) + ", returning fallback");
+            Slog.w(TAG, "Missing text resource id=#" + Integer.toHexString(id) + ", returning fallback");
             return fallback;
         }
     }
@@ -36,7 +37,7 @@ public class SafeResources extends Resources {
             return super.getString(id);
         } catch (NotFoundException e) {
             String fallback = fallbackText(id);
-            Log.w(TAG, "Missing string resource id=#" + Integer.toHexString(id) + ", returning fallback");
+            Slog.w(TAG, "Missing string resource id=#" + Integer.toHexString(id) + ", returning fallback");
             return fallback;
         }
     }
@@ -47,7 +48,7 @@ public class SafeResources extends Resources {
             return super.getQuantityText(id, quantity);
         } catch (NotFoundException e) {
             String fallback = fallbackText(id);
-            Log.w(TAG, "Missing quantity text resource id=#" + Integer.toHexString(id) + ", returning fallback");
+            Slog.w(TAG, "Missing quantity text resource id=#" + Integer.toHexString(id) + ", returning fallback");
             return fallback;
         }
     }
@@ -58,7 +59,7 @@ public class SafeResources extends Resources {
             return super.getQuantityString(id, quantity);
         } catch (NotFoundException e) {
             String fallback = fallbackText(id);
-            Log.w(TAG, "Missing quantity string resource id=#" + Integer.toHexString(id) + ", returning fallback");
+            Slog.w(TAG, "Missing quantity string resource id=#" + Integer.toHexString(id) + ", returning fallback");
             return fallback;
         }
     }

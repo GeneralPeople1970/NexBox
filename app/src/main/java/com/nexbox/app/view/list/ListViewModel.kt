@@ -1,8 +1,9 @@
 package com.nexbox.app.view.list
 
+import com.nexbox.app.util.NexLog
+
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
-import android.util.Log
 import com.nexbox.app.bean.InstalledAppBean
 import com.nexbox.app.data.AppsRepository
 import com.nexbox.app.data.UsersRepository
@@ -15,6 +16,7 @@ import com.nexbox.app.data.CurrentUserSelection
 import top.niunaijun.blackbox.BlackBoxCore
 import com.nexbox.app.R
 import com.nexbox.app.util.getString
+import com.nexbox.app.util.HostAppListAccessException
 import com.nexbox.app.view.base.BaseViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -32,7 +34,10 @@ import kotlinx.coroutines.withContext
  * 数据来源复用 [AppsRepository] 既有的 `previewInstallList` → `getInstalledAppList`
  * → `installApk` 链路，这条链路在 Compose 重构中被删掉了调用方，但本身是完整的。
  */
-class ListViewModel(private val repo: AppsRepository) : BaseViewModel() {
+class ListViewModel(
+    private val repo: AppsRepository,
+    private val captureDocumentTarget: (Int) -> CloneTarget = CloneInstallCoordinator::captureTarget
+) : BaseViewModel() {
 
     val pendingClone = MutableLiveData<PendingCloneRequest?>()
     val installing = MutableLiveData(false)
@@ -40,6 +45,9 @@ class ListViewModel(private val repo: AppsRepository) : BaseViewModel() {
     private var documentTarget: CloneTarget? = null
 
     val installedLiveData = MutableLiveData<List<InstalledAppBean>>()
+    val loadError = MutableLiveData<String?>()
+    val hostAccessBlocked = MutableLiveData(false)
+    private var preparingDocument = false
 
     /**
      * 安装/卸载结果文案；null 表示当前没有待处理的事件。
@@ -76,6 +84,8 @@ class ListViewModel(private val repo: AppsRepository) : BaseViewModel() {
         loadJob?.cancel()
         // Publish before starting the slow host/ABI scan, not only before badge lookup.
         loadingLiveData.value = true
+        loadError.value = null
+        hostAccessBlocked.value = false
         loadJob = viewModelScope.launch {
             try {
                 val (target, apps) = withContext(Dispatchers.IO) {
@@ -93,11 +103,14 @@ class ListViewModel(private val repo: AppsRepository) : BaseViewModel() {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: HostAppListAccessException) {
+                if (loadRequests.isCurrent(request)) blockHostAccess()
             } catch (e: Exception) {
-                Log.e("ListViewModel", "Could not load apps for user $userId", e)
+                NexLog.e("ListViewModel", "Could not load apps for user $userId", e)
                 if (loadRequests.isCurrent(request)) {
                     loadedTarget = null
                     installedLiveData.value = emptyList()
+                    loadError.value = e.message.orEmpty()
                 }
             } finally {
                 // A replaced request may finish its blocking I/O later. It cannot hide
@@ -109,6 +122,17 @@ class ListViewModel(private val repo: AppsRepository) : BaseViewModel() {
 
     /** 安装完成后刷新徽标状态，不需要重扫宿主。 */
     fun reloadForUser(userId: Int) = loadForUser(userId, forceRefreshHost = false)
+
+    fun blockHostAccess() {
+        loadRequests.begin(false)
+        loadJob?.cancel()
+        repo.invalidateHostPreview()
+        loadedTarget = null
+        installedLiveData.value = emptyList()
+        loadingLiveData.value = false
+        loadError.value = null
+        hostAccessBlocked.value = true
+    }
 
     /** An installed package is a request for another copy, never an implicit launch/update. */
     fun install(source: String, userId: Int) {
@@ -126,10 +150,20 @@ class ListViewModel(private val repo: AppsRepository) : BaseViewModel() {
     }
 
     /** Capture before opening DocumentsUI, not when its asynchronous result comes back. */
-    fun beginDocumentSelection(userId: Int): Boolean {
-        if (installing.value == true || pendingClone.value != null) return false
-        documentTarget = targetForAction(userId)
-        return documentTarget != null
+    suspend fun beginDocumentSelection(userId: Int): Boolean {
+        if (preparingDocument || documentTarget != null || installing.value == true || pendingClone.value != null) return false
+        preparingDocument = true
+        return try {
+            // DocumentsUI is independent of host enumeration, including on permission denial.
+            val target = withContext(Dispatchers.IO) { captureDocumentTarget(userId) }
+            if (installing.value == true || pendingClone.value != null) return false
+            documentTarget = target
+            true
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            installResultLiveData.value = getString(R.string.clone_user_changed)
+            false
+        } finally { preparingDocument = false }
     }
 
     fun installDocument(source: String?) {

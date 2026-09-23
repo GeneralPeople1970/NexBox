@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 
 
 import java.io.File;
@@ -47,9 +49,9 @@ public class Md5Utils {
             return result;
 
         } catch (FileNotFoundException e) {
-            e.printStackTrace();
+            Slog.e("Md5Utils", "Container operation failed", e);
         } catch (IOException e) {
-            e.printStackTrace();
+            Slog.e("Md5Utils", "Container operation failed", e);
         }
 
         return null;
@@ -72,11 +74,11 @@ public class Md5Utils {
 
             return result;
         } catch (NoSuchAlgorithmException e) {
-            e.printStackTrace();
+            Slog.e("Md5Utils", "Container operation failed", e);
         } catch (FileNotFoundException e) {
-            e.printStackTrace();
+            Slog.e("Md5Utils", "Container operation failed", e);
         } catch (IOException e) {
-            e.printStackTrace();
+            Slog.e("Md5Utils", "Container operation failed", e);
         }
 
         return null;

@@ -121,7 +121,7 @@ public class DexFileRecovery {
                     Slog.w(TAG, "Recovery failed via " + strategy.getName() + ": " + result.errorMessage);
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Recovery strategy " + strategy.getName() + " threw exception: " + e.getMessage());
+                Slog.w(TAG, "Recovery strategy " + strategy.getName() + " threw exception: " + e.getMessage(), e);
             }
         }
         
@@ -318,7 +318,7 @@ public class DexFileRecovery {
                     return extractedDex.getAbsolutePath();
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Failed to extract DEX from APK: " + e.getMessage());
+                Slog.w(TAG, "Failed to extract DEX from APK: " + e.getMessage(), e);
             }
             
             return null;
@@ -377,7 +377,7 @@ public class DexFileRecovery {
                     }
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "Error finding backup file: " + e.getMessage());
+                Slog.w(TAG, "Error finding backup file: " + e.getMessage(), e);
             }
             
             return null;
@@ -401,11 +401,11 @@ public class DexFileRecovery {
                 ZipEntry dexEntry = zipFile.getEntry("classes.dex");
                 return dexEntry != null && dexEntry.getSize() > 0;
             } catch (Exception e) {
-                Slog.w(TAG, "APK validation failed for " + apkFile.getAbsolutePath() + ": " + e.getMessage());
+                Slog.w(TAG, "APK validation failed for " + apkFile.getAbsolutePath() + ": " + e.getMessage(), e);
                 return false;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error validating APK file " + apkFile.getAbsolutePath() + ": " + e.getMessage());
+            Slog.w(TAG, "Error validating APK file " + apkFile.getAbsolutePath() + ": " + e.getMessage(), e);
             return false;
         }
     }

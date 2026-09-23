@@ -31,6 +31,8 @@ import com.nexbox.app.data.UiStyle
 import com.nexbox.app.ui.theme.NexBoxTheme
 import com.nexbox.app.util.LogSettings
 import com.nexbox.app.util.NexLog
+import com.nexbox.app.view.list.XpForegroundHostRule
+import androidx.compose.ui.text.AnnotatedString
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,7 +44,8 @@ import org.junit.runners.Parameterized
 /** Production screen, isolated state: never clears the user's logs or changes their preferences. */
 @RunWith(Parameterized::class)
 class LogScreenUiTest(private val style: UiStyle, private val dark: Boolean) {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule(order = 0) val foreground: org.junit.rules.TestRule = XpForegroundHostRule()
+    @get:Rule(order = 1) val compose = createComposeRule()
 
     @Test fun switchesAreIndependentAndStoppingKeepsHistory() {
         val state = State()
@@ -60,6 +63,48 @@ class LogScreenUiTest(private val style: UiStyle, private val dark: Boolean) {
         toolbar("logs-export").assertIsEnabled()
         list().performScrollToNode(hasTestTag("log-entry-5"))
         compose.onNodeWithTag("log-entry-5").assertIsDisplayed()
+    }
+
+    @Test fun searchRestoresAndNeverRestrictsTheExportSnapshot() {
+        val state = State().apply { entries = sampleEntries }
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Fixture(state) }
+        toolbar("logs-search").performTextInput("Fixture Warning")
+        restoration.emulateSavedInstanceStateRestore()
+        toolbar("logs-search").assertTextContains("Fixture Warning")
+        list().performScrollToNode(hasTestTag("log-entry-4"))
+        compose.onNodeWithTag("log-entry-4").assertIsDisplayed()
+        compose.onNodeWithTag("log-entry-5").assertDoesNotExist()
+        toolbar("logs-export").performClick()
+        compose.runOnIdle { assertEquals(sampleEntries, state.exports.single()) }
+    }
+
+    @Test fun closingSearchKeepsTheSeverityFilterAndItsExistingInputLimit() {
+        val state = State().apply { entries = sampleEntries }
+        compose.setContent { Fixture(state) }
+        selectLevel(4)
+        toolbar("logs-search").performTextInput("x".repeat(200))
+        toolbar("logs-search").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("x".repeat(160))))
+        compose.onNodeWithContentDescription(text(R.string.app_search_close)).performClick()
+        toolbar("logs-search").assertIsNotFocused()
+        assertFilter(NexLog.Level.WARN)
+        toolbar("logs-export").performClick()
+        compose.runOnIdle { assertEquals(sampleEntries, state.exports.single()) }
+    }
+
+    @Test fun diagnosticsAndStorageErrorsRemainAccessibleWithoutCurrentEntries() {
+        val state = State().apply { diagnostics = true; storageError = "fixture disk failure" }
+        compose.setContent { Fixture(state) }
+        toolbar("logs-storage-error").assertTextContains("fixture disk failure", substring = true)
+        toolbar("logs-export-diagnostics").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1, state.diagnosticExports) }
+        toolbar("logs-export").assertIsNotEnabled()
+        toolbar("logs-clear").assertIsEnabled()
+        compose.runOnIdle { state.exporting = true }
+        toolbar("logs-export-diagnostics").assertIsNotEnabled()
+        toolbar("logs-clear").assertIsNotEnabled()
+        toolbar("logs-storage-error")
+        capture("diagnostics-storage-error")
     }
 
     @Test fun completeLevelNamesFilterAtTheSelectedThresholdAndRestoreAfterRecreation() {
@@ -207,7 +252,7 @@ class LogScreenUiTest(private val style: UiStyle, private val dark: Boolean) {
     private fun adb() = compose.onNodeWithTag("logs-adb-switch")
     private fun list() = compose.onNodeWithTag("logs-list")
     private fun toolbar(tag: String): SemanticsNodeInteraction {
-        list().performScrollToNode(hasTestTag(tag))
+        if (tag != "logs-search") list().performScrollToNode(hasTestTag(tag))
         return compose.onNodeWithTag(tag)
     }
     private fun selectLevel(index: Int) {
@@ -247,7 +292,9 @@ class LogScreenUiTest(private val style: UiStyle, private val dark: Boolean) {
                         onAdbChange = { state.settings = state.settings.copy(adbEnabled = it) },
                         onClear = { state.clears++; state.entries = emptyList() },
                         onExport = { state.exports += state.entries.toList() },
-                        exporting = state.exporting
+                        exporting = state.exporting,
+                        onExportDiagnostics = if (state.diagnostics) ({ state.diagnosticExports++ }) else null,
+                        storageError = state.storageError
                     )
                 }
             }
@@ -258,6 +305,9 @@ class LogScreenUiTest(private val style: UiStyle, private val dark: Boolean) {
         var entries by mutableStateOf<List<NexLog.Entry>>(emptyList())
         var settings by mutableStateOf(LogSettings())
         var exporting by mutableStateOf(false)
+        var diagnostics by mutableStateOf(false)
+        var storageError by mutableStateOf<String?>(null)
+        var diagnosticExports = 0
         var clears = 0
         val exports = mutableListOf<List<NexLog.Entry>>()
     }

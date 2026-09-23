@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -32,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.nexbox.app.R
 import com.nexbox.app.ui.theme.NexBoxShapes
 import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.ui.theme.miuixChoiceLabelStyle
 
 data class UserTab(val id: Int, val name: String?)
 
@@ -62,10 +62,12 @@ fun NexBoxUserBar(
     ) {
         items(users, key = { it.id }) { user ->
             val isSelected = user.id == selectedUserId
-            Surface(shape = if (miuix) NexBoxShapes.control else NexBoxShapes.chromeEdge,
-                color = if (isSelected && miuix) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+            Surface(shape = if (miuix) NexBoxShapes.choice else NexBoxShapes.chromeEdge,
+                color = if (!miuix) Color.Transparent else if (isSelected) readableContainer(
+                    MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = when {
-                    !isSelected -> MaterialTheme.colorScheme.onSurfaceVariant
+                    !isSelected -> if (miuix) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                     miuix -> MaterialTheme.colorScheme.onPrimaryContainer
                     else -> MaterialTheme.colorScheme.primary
                 }
@@ -85,7 +87,7 @@ fun NexBoxUserBar(
                 ) {
                     Text(user.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.user_prefix, user.id),
                         modifier = Modifier.padding(horizontal = NexBoxSpacing.md, vertical = NexBoxSpacing.sm),
-                        style = if (miuix) LocalTextStyle.current else MaterialTheme.typography.labelLarge,
+                        style = if (miuix) miuixChoiceLabelStyle(isSelected) else MaterialTheme.typography.labelLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (isSelected && !miuix) {
                         Box(Modifier.align(Alignment.BottomCenter).width(NexBoxSpacing.xxl)

@@ -34,7 +34,7 @@ public class IDnsResolverProxy extends BinderInvocationStub {
             replaceSystemService(DNS_RESOLVER_SERVICE);
             Slog.d(TAG, "IDnsResolverProxy: Successfully injected DNS resolver service");
         } catch (Exception e) {
-            Slog.w(TAG, "IDnsResolverProxy: Failed to inject service: " + e.getMessage());
+            Slog.w(TAG, "IDnsResolverProxy: Failed to inject service: " + e.getMessage(), e);
         }
     }
 
@@ -61,7 +61,7 @@ public class IDnsResolverProxy extends BinderInvocationStub {
                 return createFallbackDnsResult();
                 
             } catch (Exception e) {
-                Slog.w(TAG, "DNS resolution error, providing fallback: " + e.getMessage());
+                Slog.w(TAG, "DNS resolution error, providing fallback: " + e.getMessage(), e);
                 return createFallbackDnsResult();
             }
         }
@@ -74,7 +74,7 @@ public class IDnsResolverProxy extends BinderInvocationStub {
                 fallbackServers.add(InetAddress.getByName("8.8.4.4"));
                 return fallbackServers;
             } catch (Exception e) {
-                Slog.e(TAG, "Error creating fallback DNS result: " + e.getMessage());
+                Slog.e(TAG, "Error creating fallback DNS result: " + e.getMessage(), e);
                 return new ArrayList<>();
             }
         }
@@ -95,7 +95,7 @@ public class IDnsResolverProxy extends BinderInvocationStub {
                 }
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Private DNS configuration failed: " + e.getMessage());
+                Slog.w(TAG, "Private DNS configuration failed: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -113,7 +113,7 @@ public class IDnsResolverProxy extends BinderInvocationStub {
                 Slog.d(TAG, "DNS server configuration applied");
                 return result;
             } catch (Exception e) {
-                Slog.w(TAG, "DNS server configuration failed: " + e.getMessage());
+                Slog.w(TAG, "DNS server configuration failed: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -145,7 +145,7 @@ public class IDnsResolverProxy extends BinderInvocationStub {
                 }
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "DNS query timeout configuration failed: " + e.getMessage());
+                Slog.w(TAG, "DNS query timeout configuration failed: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -161,7 +161,7 @@ public class IDnsResolverProxy extends BinderInvocationStub {
 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "DNS resolver stats failed: " + e.getMessage());
+                Slog.w(TAG, "DNS resolver stats failed: " + e.getMessage(), e);
                 return null;
             }
         }

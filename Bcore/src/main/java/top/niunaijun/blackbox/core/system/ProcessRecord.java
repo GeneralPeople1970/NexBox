@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.core.system;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
 import android.os.ConditionVariable;
@@ -62,7 +64,7 @@ public class ProcessRecord extends Binder {
             try {
                 Process.killProcess(pid);
             } catch (Throwable e) {
-                e.printStackTrace();
+                Slog.e("ProcessRecord", "Container operation failed", e);
             }
         }
     }

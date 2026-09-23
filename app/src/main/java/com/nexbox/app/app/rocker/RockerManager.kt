@@ -1,9 +1,10 @@
 package com.nexbox.app.app.rocker
 
+import com.nexbox.app.util.NexLog
+
 import android.app.Activity
 import android.app.Application
 import android.content.Context
-import android.util.Log
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.RelativeLayout
@@ -31,37 +32,37 @@ object RockerManager {
     fun init(application: Application?, userId: Int) {
         try {
             if (isInitialized) {
-                Log.d(TAG, "RockerManager already initialized, skipping...")
+                NexLog.d(TAG, "RockerManager already initialized, skipping...")
                 return
             }
 
             if (application == null) {
-                Log.w(TAG, "Application is null, cannot initialize RockerManager")
+                NexLog.w(TAG, "Application is null, cannot initialize RockerManager")
                 return
             }
 
 
             if (!checkPermissions(application)) {
-                Log.w(TAG, "Required permissions not granted, RockerManager cannot initialize")
-                Log.w(TAG, "Please grant: ${getRequiredPermissions().joinToString(", ")}")
+                NexLog.w(TAG, "Required permissions not granted, RockerManager cannot initialize")
+                NexLog.w(TAG, "Please grant: ${getRequiredPermissions().joinToString(", ")}")
                 return
             }
 
             if (!BLocationManager.isFakeLocationEnable()) {
-                Log.d(TAG, "Fake location is not enabled, RockerManager will not initialize")
+                NexLog.d(TAG, "Fake location is not enabled, RockerManager will not initialize")
                 return
             }
 
-            Log.d(TAG, "Initializing RockerManager for userId: $userId")
+            NexLog.d(TAG, "Initializing RockerManager for userId: $userId")
 
             val enFloatView = initFloatView()
             if (enFloatView is EnFloatView) {
                 enFloatView.setListener { angle: Float, distance: Float ->
                     changeLocation(distance, angle, application.packageName, userId)
                 }
-                Log.d(TAG, "Floating view initialized successfully")
+                NexLog.d(TAG, "Floating view initialized successfully")
             } else {
-                Log.w(TAG, "Failed to initialize floating view")
+                NexLog.w(TAG, "Failed to initialize floating view")
                 return
             }
 
@@ -72,14 +73,14 @@ object RockerManager {
                             super.onActivityStarted(activity)
                             try {
                                 FloatingView.get().attach(activity)
-                                Log.d(
+                                NexLog.d(
                                         TAG,
                                         "Floating view attached to activity: ${activity.javaClass.simpleName}"
                                 )
                             } catch (e: Exception) {
-                                Log.e(
+                                NexLog.e(
                                         TAG,
-                                        "Error attaching floating view to activity: ${e.message}"
+                                        "Error attaching floating view to activity: ${e.message}", e
                                 )
                             }
                         }
@@ -88,14 +89,14 @@ object RockerManager {
                             super.onActivityStopped(activity)
                             try {
                                 FloatingView.get().detach(activity)
-                                Log.d(
+                                NexLog.d(
                                         TAG,
                                         "Floating view detached from activity: ${activity.javaClass.simpleName}"
                                 )
                             } catch (e: Exception) {
-                                Log.e(
+                                NexLog.e(
                                         TAG,
-                                        "Error detaching floating view from activity: ${e.message}"
+                                        "Error detaching floating view from activity: ${e.message}", e
                                 )
                             }
                         }
@@ -103,13 +104,13 @@ object RockerManager {
             )
 
             isInitialized = true
-            Log.d(
+            NexLog.d(
                     TAG,
                     "RockerManager initialized successfully - Floating GPS joystick is now active!"
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Error initializing RockerManager: ${e.message}")
-            Log.e(TAG, "Stack trace: ", e)
+            NexLog.e(TAG, "Error initializing RockerManager: ${e.message}", e)
+            NexLog.e(TAG, "Stack trace: ", e)
         }
     }
 
@@ -126,11 +127,11 @@ object RockerManager {
             view.layoutParams = params
 
             FloatingView.get().customView(view)
-            Log.d(TAG, "Floating view created successfully")
+            NexLog.d(TAG, "Floating view created successfully")
 
             FloatingView.get().view
         } catch (e: Exception) {
-            Log.e(TAG, "Error creating floating view: ${e.message}")
+            NexLog.e(TAG, "Error creating floating view: ${e.message}", e)
             null
         }
     }
@@ -139,11 +140,11 @@ object RockerManager {
         try {
             val location = BLocationManager.get().getLocation(userId, packageName)
             if (location == null) {
-                Log.w(TAG, "No current location found for package: $packageName, userId: $userId")
+                NexLog.w(TAG, "No current location found for package: $packageName, userId: $userId")
                 return
             }
 
-            Log.d(
+            NexLog.d(
                     TAG,
                     "Changing location - Distance: ${distance}m, Angle: ${angle}°, Current: ${location.latitude}, ${location.longitude}"
             )
@@ -164,10 +165,10 @@ object RockerManager {
 
             BLocationManager.get().setLocation(userId, packageName, newLocation)
 
-            Log.d(TAG, "Location updated - New: ${newLat}, ${newLng}")
+            NexLog.d(TAG, "Location updated - New: ${newLat}, ${newLng}")
         } catch (e: Exception) {
-            Log.e(TAG, "Error changing location: ${e.message}")
-            Log.e(TAG, "Stack trace: ", e)
+            NexLog.e(TAG, "Error changing location: ${e.message}", e)
+            NexLog.e(TAG, "Stack trace: ", e)
         }
     }
 
@@ -182,7 +183,7 @@ object RockerManager {
 
             val hasOverlayPermission = android.provider.Settings.canDrawOverlays(context)
             if (!hasOverlayPermission) {
-                Log.w(
+                NexLog.w(
                         TAG,
                         "Overlay permission not granted - RockerManager cannot show floating view"
                 )
@@ -194,14 +195,14 @@ object RockerManager {
                     ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) ==
                             android.content.pm.PackageManager.PERMISSION_GRANTED
             if (!hasLocationPermission) {
-                Log.w(TAG, "Location permission not granted - RockerManager cannot access location")
+                NexLog.w(TAG, "Location permission not granted - RockerManager cannot access location")
                 return false
             }
 
-            Log.d(TAG, "All required permissions are granted")
+            NexLog.d(TAG, "All required permissions are granted")
             true
         } catch (e: Exception) {
-            Log.e(TAG, "Error checking permissions: ${e.message}")
+            NexLog.e(TAG, "Error checking permissions: ${e.message}", e)
             false
         }
     }
@@ -219,9 +220,9 @@ object RockerManager {
     fun cleanup() {
         try {
             isInitialized = false
-            Log.d(TAG, "RockerManager cleaned up")
+            NexLog.d(TAG, "RockerManager cleaned up")
         } catch (e: Exception) {
-            Log.e(TAG, "Error during cleanup: ${e.message}")
+            NexLog.e(TAG, "Error during cleanup: ${e.message}", e)
         }
     }
 }

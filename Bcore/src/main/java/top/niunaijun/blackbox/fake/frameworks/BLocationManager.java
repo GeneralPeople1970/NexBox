@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.frameworks;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.os.IBinder;
 import android.os.RemoteException;
 
@@ -41,7 +43,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setPattern(userId, pkg, pattern);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -49,7 +51,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             return getService().getPattern(userId, pkg);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
         return CLOSE_MODE;
     }
@@ -58,7 +60,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setCell(userId, pkg, cell);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -66,7 +68,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setAllCell(userId, pkg, cells);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -74,7 +76,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             return getService().getNeighboringCell(userId, pkg);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
         return null;
     }
@@ -83,7 +85,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             return getService().getGlobalNeighboringCell();
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
         return null;
     }
@@ -92,7 +94,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setNeighboringCell(userId, pkg, cells);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -100,7 +102,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setGlobalCell(cell);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -108,7 +110,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setGlobalAllCell(cells);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -116,7 +118,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setGlobalNeighboringCell(cells);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -124,7 +126,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             return getService().getCell(userId, pkg);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
         return null;
     }
@@ -133,7 +135,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             return getService().getAllCell(userId, pkg);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
         return new ArrayList<>();
     }
@@ -142,7 +144,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setLocation(userId, pkg, location);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -150,7 +152,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             return getService().getLocation(userId, pkg);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
         return null;
     }
@@ -159,7 +161,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().setGlobalLocation(location);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -167,7 +169,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             return getService().getGlobalLocation();
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
         return null;
     }
@@ -176,7 +178,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().requestLocationUpdates(listener, BActivityThread.getAppPackageName(), BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 
@@ -184,7 +186,7 @@ public class BLocationManager extends BlackManager<IBLocationManagerService> {
         try {
             getService().removeUpdates(listener);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BLocationManager", "Container operation failed", e);
         }
     }
 }

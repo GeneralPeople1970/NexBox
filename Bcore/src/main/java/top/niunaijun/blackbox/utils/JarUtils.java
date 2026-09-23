@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.utils;
 
-import android.util.Log;
+import top.niunaijun.blackbox.utils.Slog;
+
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -53,7 +54,7 @@ public class JarUtils {
                 
                 
                 if (totalBytes % 102400 == 0 && System.currentTimeMillis() - lastLogTime > 1000) {
-                    Log.d(TAG, "Copying " + fileName + ": " + (totalBytes / 1024) + "KB");
+                    Slog.d(TAG, "Copying " + fileName + ": " + (totalBytes / 1024) + "KB");
                     lastLogTime = System.currentTimeMillis();
                 }
             }
@@ -67,13 +68,13 @@ public class JarUtils {
                 throw new IOException("Failed to move temporary file to target: " + target);
             }
             
-            Log.d(TAG, "Successfully copied " + fileName + " (" + totalBytes + " bytes)");
+            Slog.d(TAG, "Successfully copied " + fileName + " (" + totalBytes + " bytes)");
             
         } catch (IOException e) {
             
             if (tempFile != null && tempFile.exists()) {
                 if (!tempFile.delete()) {
-                    Log.w(TAG, "Failed to delete temporary file: " + tempFile);
+                    Slog.w(TAG, "Failed to delete temporary file: " + tempFile);
                 }
             }
             throw e;
@@ -82,7 +83,7 @@ public class JarUtils {
                 try {
                     output.close();
                 } catch (IOException e) {
-                    Log.w(TAG, "Failed to close output stream", e);
+                    Slog.w(TAG, "Failed to close output stream", e);
                 }
             }
         }
@@ -117,7 +118,7 @@ public class JarUtils {
             return hexString.toString();
             
         } catch (NoSuchAlgorithmException | IOException e) {
-            Log.w(TAG, "Failed to calculate file hash", e);
+            Slog.w(TAG, "Failed to calculate file hash", e);
             return null;
         }
     }
@@ -149,7 +150,7 @@ public class JarUtils {
             return entryCount > 0;
             
         } catch (IOException e) {
-            Log.w(TAG, "JAR file verification failed: " + jarFile.getName(), e);
+            Slog.w(TAG, "JAR file verification failed: " + jarFile.getName(), e);
             return false;
         }
     }
@@ -200,7 +201,7 @@ public class JarUtils {
             }
         }
         
-        Log.w(TAG, "Failed to delete file after " + retryCount + " attempts: " + file);
+        Slog.w(TAG, "Failed to delete file after " + retryCount + " attempts: " + file);
         return false;
     }
     

@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.nexbox.app.ui.components
 
@@ -9,16 +9,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectableGroup
@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -63,17 +64,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.nexbox.app.data.UiStyle
 import com.nexbox.app.ui.theme.LocalAppearance
 import com.nexbox.app.ui.theme.LocalNexBoxExtendedColors
 import com.nexbox.app.ui.theme.NexBoxAlpha
 import com.nexbox.app.ui.theme.NexBoxShapes
 import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.ui.theme.MiuixActionLabelStyle
+import com.nexbox.app.ui.theme.miuixChoiceLabelStyle
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button as MiuixButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
 import top.yukonga.miuix.kmp.basic.CardColors as MiuixCardColors
+import top.yukonga.miuix.kmp.basic.Checkbox as MiuixCheckbox
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator as MiuixCircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.FloatingActionButton as MiuixFloatingActionButton
 import top.yukonga.miuix.kmp.basic.HorizontalDivider as MiuixHorizontalDivider
@@ -147,7 +152,11 @@ fun Icon(painter: Painter, contentDescription: String?, modifier: Modifier = Mod
 
 @Composable
 fun IconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable () -> Unit) {
-    if (usesMiuix()) MiuixIconButton(onClick, modifier, enabled = enabled, content = content)
+    if (usesMiuix()) MiuixIconButton(onClick,
+        modifier.sizeIn(minWidth = NexBoxSpacing.touchTarget, minHeight = NexBoxSpacing.touchTarget)
+            .then(if (enabled) Modifier else Modifier.semantics { disabled() }), enabled = enabled) {
+        if (enabled) content() else NexBoxContentColor(LocalNexBoxExtendedColors.current.disabledContent, content)
+    }
     else androidx.compose.material3.IconButton(onClick, modifier, enabled = enabled, content = content)
 }
 
@@ -155,8 +164,13 @@ fun IconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Bool
 fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     if (usesMiuix()) {
         val foreground = if (enabled) MaterialTheme.colorScheme.onPrimary else LocalNexBoxExtendedColors.current.disabledOnPrimary
-        MiuixButton(onClick, modifier, enabled = enabled, colors = MiuixButtonDefaults.buttonColorsPrimary()) {
-            NexBoxContentColor(foreground) { content() }
+        val nativeColors = MiuixButtonDefaults.buttonColorsPrimary()
+        MiuixButton(onClick, modifier, enabled = enabled, cornerRadius = NexBoxShapes.buttonRadius,
+            minHeight = NexBoxSpacing.touchTarget,
+            insideMargin = PaddingValues(horizontal = NexBoxSpacing.buttonHorizontalPadding, vertical = NexBoxSpacing.md),
+            colors = MiuixButtonDefaults.buttonColors(
+                readableContainer(nativeColors.color, MaterialTheme.colorScheme.onPrimary), nativeColors.disabledColor)) {
+            MiuixButtonLabel(foreground) { content() }
         }
     } else androidx.compose.material3.Button(onClick, modifier, enabled = enabled, content = content)
 }
@@ -165,8 +179,10 @@ fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean 
 fun FilledTonalButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     if (usesMiuix()) {
         val foreground = if (enabled) MaterialTheme.colorScheme.onSecondaryContainer else LocalNexBoxExtendedColors.current.disabledOnSecondary
-        MiuixButton(onClick, modifier, enabled = enabled) {
-            NexBoxContentColor(foreground) { content() }
+        MiuixButton(onClick, modifier, enabled = enabled, cornerRadius = NexBoxShapes.buttonRadius,
+            minHeight = NexBoxSpacing.touchTarget,
+            insideMargin = PaddingValues(horizontal = NexBoxSpacing.buttonHorizontalPadding, vertical = NexBoxSpacing.md)) {
+            MiuixButtonLabel(foreground) { content() }
         }
     } else androidx.compose.material3.FilledTonalButton(onClick, modifier, enabled = enabled, content = content)
 }
@@ -174,27 +190,37 @@ fun FilledTonalButton(onClick: () -> Unit, modifier: Modifier = Modifier, enable
 @Composable
 fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     if (usesMiuix()) {
-        val foreground = if (enabled) MaterialTheme.colorScheme.primary else LocalNexBoxExtendedColors.current.disabledContent
-        // 边框圆角与按钮自身圆角必须是同一个数——此前边框写死 16.dp 而按钮用 Miuix 默认值，
-        // 只是碰巧相等。
-        MiuixButton(onClick, modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, NexBoxShapes.control),
-            enabled = enabled, cornerRadius = NexBoxShapes.controlRadius,
-            colors = MiuixButtonDefaults.buttonColors(Color.Transparent)) {
-            NexBoxContentColor(foreground) { content() }
-        }
+        FilledTonalButton(onClick, modifier, enabled, content)
     } else androidx.compose.material3.OutlinedButton(onClick, modifier, enabled = enabled, content = content)
 }
 
 @Composable
 fun TextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     if (usesMiuix()) {
-        val foreground = if (enabled) MaterialTheme.colorScheme.primary else LocalNexBoxExtendedColors.current.disabledContent
+        val scheme = MaterialTheme.colorScheme
+        val foreground = if (enabled) readableContent(readableContent(scheme.primary, scheme.background), scheme.surfaceContainerHigh)
+            else LocalNexBoxExtendedColors.current.disabledContent
         // Miuix TextButton only takes a String; Button retains arbitrary icons/label slots.
         MiuixButton(onClick, modifier, enabled = enabled, minWidth = NexBoxSpacing.touchTarget,
+            minHeight = NexBoxSpacing.touchTarget, cornerRadius = NexBoxShapes.buttonRadius,
+            insideMargin = PaddingValues(horizontal = NexBoxSpacing.choiceHorizontalPadding, vertical = NexBoxSpacing.md),
             colors = MiuixButtonDefaults.buttonColors(Color.Transparent)) {
-            NexBoxContentColor(foreground) { content() }
+            MiuixButtonLabel(foreground) { content() }
         }
     } else androidx.compose.material3.TextButton(onClick, modifier, enabled = enabled, content = content)
+}
+
+@Composable
+private fun MiuixButtonLabel(color: Color, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalTextStyle provides MiuixActionLabelStyle) {
+        NexBoxContentColor(color, content)
+    }
+}
+
+@Composable
+fun Checkbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    if (usesMiuix()) MiuixCheckbox(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled)
+    else androidx.compose.material3.Checkbox(checked, onCheckedChange, modifier, enabled)
 }
 
 @Composable
@@ -436,20 +462,22 @@ fun AlertDialog(
     dismissButton: (@Composable () -> Unit)? = null,
     icon: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
-    text: (@Composable () -> Unit)? = null
+    text: (@Composable () -> Unit)? = null,
+    searchState: NexBoxSearchState? = null
 ) {
     if (usesMiuix()) {
         val show = remember { mutableStateOf(true) }
         // A real window also works above AndroidView content. Cross-window backdrop is unsupported.
         WindowDialog(show = show, modifier = modifier, onDismissRequest = onDismissRequest) {
-            CompositionLocalProvider(LocalGlassAllowed provides false) {
+            CompositionLocalProvider(LocalGlassAllowed provides false, LocalSearchWindow provides true) {
                 Column(verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.lg)) {
                     icon?.invoke()
                     if (title != null) {
                         CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.titleLarge, content = title)
                     }
                     text?.invoke()
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                        verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
                         dismissButton?.invoke()
                         confirmButton()
                     }
@@ -460,7 +488,8 @@ fun AlertDialog(
         // 与 Miuix 分支同理：对话框渲染在独立窗口，采样不到主窗口背景。
         CompositionLocalProvider(LocalGlassAllowed provides false) {
             androidx.compose.material3.AlertDialog(onDismissRequest, confirmButton, modifier,
-                dismissButton, icon, title, text)
+                dismissButton, icon, title, text,
+                properties = DialogProperties(dismissOnBackPress = searchState?.active != true))
         }
     }
 }
@@ -500,7 +529,7 @@ fun PrimaryTabRow(selectedTabIndex: Int, modifier: Modifier = Modifier, tabs: @C
         Surface(
             modifier = modifier.fillMaxWidth()
                 .padding(horizontal = NexBoxSpacing.md, vertical = NexBoxSpacing.sm),
-            shape = NexBoxShapes.control,
+            shape = NexBoxShapes.choice,
             color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Row(Modifier.fillMaxWidth().selectableGroup().padding(NexBoxSpacing.xs)) {
@@ -515,19 +544,23 @@ fun PrimaryTabRow(selectedTabIndex: Int, modifier: Modifier = Modifier, tabs: @C
 fun Tab(selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, text: (@Composable () -> Unit)? = null) {
     if (usesMiuix()) {
         val scope = LocalMiuixTabRowScope.current
-        val container = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+        val container = if (selected && enabled) readableContainer(MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer) else Color.Transparent
         val content = when {
             !enabled -> LocalNexBoxExtendedColors.current.disabledContent
-            selected -> MaterialTheme.colorScheme.onPrimary
+            selected -> MaterialTheme.colorScheme.onPrimaryContainer
             else -> MaterialTheme.colorScheme.onSurface
         }
         val tabModifier = (if (scope != null) with(scope) { modifier.weight(1f) } else modifier)
             .semantics { role = Role.Tab; this.selected = selected }
         MiuixButton(onClick, tabModifier,
             enabled = enabled, minWidth = 0.dp, minHeight = NexBoxSpacing.touchTarget,
-            cornerRadius = NexBoxShapes.controlRadius,
+            cornerRadius = NexBoxShapes.buttonRadius,
+            insideMargin = PaddingValues(horizontal = NexBoxSpacing.choiceHorizontalPadding, vertical = NexBoxSpacing.md),
             colors = MiuixButtonDefaults.buttonColors(container)) {
-            NexBoxContentColor(content) { text?.invoke() }
+            CompositionLocalProvider(LocalTextStyle provides miuixChoiceLabelStyle(selected)) {
+                NexBoxContentColor(content) { text?.invoke() }
+            }
         }
     } else androidx.compose.material3.Tab(selected, onClick, modifier, enabled, text = text)
 }

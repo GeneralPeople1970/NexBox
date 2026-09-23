@@ -294,7 +294,7 @@ class AppearanceRepositoryTest {
 }
 
 /** A pure JVM fake: atomic snapshots/edits, real callbacks, and controllable storage failures. */
-private class MemoryPreferences(initialValues: Map<String, Any> = emptyMap()) : SharedPreferences {
+internal class MemoryPreferences(initialValues: Map<String, Any> = emptyMap()) : SharedPreferences {
     private val monitor = Any()
     private val values = initialValues.toMutableMap()
     private val listeners = CopyOnWriteArraySet<SharedPreferences.OnSharedPreferenceChangeListener>()

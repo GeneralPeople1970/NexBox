@@ -7,6 +7,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppsRepositoryPolicyTest {
+    @Test
+    fun invalidationWinsOverAnInFlightScanIncludingItsFinalPublication() {
+        val version = HostPreviewVersion()
+        assertFalse(version.isLoaded)
+        val stale = version.current
+        version.invalidate()
+        version.markLoaded(stale)
+        assertFalse(version.isLoaded)
+        version.markLoaded(version.current)
+        assertTrue(version.isLoaded)
+        version.invalidate()
+        assertFalse(version.isLoaded)
+    }
+
     private data class Entry(val packageName: String?, val icon: String? = null)
 
     @Test

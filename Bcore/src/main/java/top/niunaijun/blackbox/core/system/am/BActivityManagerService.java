@@ -73,7 +73,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         try {
             return processRecord.bActivityThread.acquireContentProviderClient(providerInfo);
         } catch (Throwable t) {
-            t.printStackTrace();
+            Slog.e("BActivityManagerService", "Container operation failed", t);
             return null;
         }
     }
@@ -98,7 +98,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
             try {
                 processRecord.bActivityThread.bindApplication();
             } catch (RemoteException e) {
-                e.printStackTrace();
+                Slog.e("BActivityManagerService", "Container operation failed", e);
             }
             }
         }

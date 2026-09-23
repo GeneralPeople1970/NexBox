@@ -39,6 +39,7 @@ android {
 
     defaultConfig {
         applicationId "com.nexbox.app"
+        manifestPlaceholders.nexboxAppLabel = "@string/app_name"
         minSdk rootProject.ext.minSdk
         targetSdk rootProject.ext.targetSdkVersion
         versionCode rootProject.ext.versionCode
@@ -69,6 +70,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Install diagnostic instrumentation beside a release-signed host, preserving its data.
+            if (providers.gradleProperty('nexboxLogTest').orNull == 'true') {
+                applicationIdSuffix '.logtest'
+                versionNameSuffix '-logs-test'
+                manifestPlaceholders.nexboxAppLabel = 'NexBox Logs Test'
+            }
+        }
         release {
             // 未配置密钥库时回退 debug 签名，保证构建不会中断；
             // 此时 assembleRelease 会打印显式警告，而不是静默产出 debug 签名的包。
@@ -88,6 +97,7 @@ android {
         targetCompatibility JavaVersion.VERSION_21
     }
     buildFeatures {
+        buildConfig true
         viewBinding true
         compose true
     }

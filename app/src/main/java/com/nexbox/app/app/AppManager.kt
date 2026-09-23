@@ -1,8 +1,9 @@
 package com.nexbox.app.app
 
+import com.nexbox.app.util.NexLog
+
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
 import com.nexbox.app.view.main.NexBoxLoader
 
 object AppManager {
@@ -13,7 +14,7 @@ object AppManager {
         try {
             NexBoxLoader()
         } catch (e: Exception) {
-            Log.e(TAG, "Error creating NexBoxLoader: ${e.message}")
+            NexLog.e(TAG, "Error creating NexBoxLoader: ${e.message}", e)
             NexBoxLoader()
         }
     }
@@ -23,7 +24,7 @@ object AppManager {
         try {
             mNexBoxLoader.getBlackBoxCore()
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting BlackBoxCore: ${e.message}")
+            NexLog.e(TAG, "Error getting BlackBoxCore: ${e.message}", e)
             throw e
         }
     }
@@ -33,7 +34,7 @@ object AppManager {
         try {
             App.getContext().getSharedPreferences("UserRemark", Context.MODE_PRIVATE)
         } catch (e: Exception) {
-            Log.e(TAG, "Error creating SharedPreferences: ${e.message}")
+            NexLog.e(TAG, "Error creating SharedPreferences: ${e.message}", e)
             throw e
         }
     }
@@ -43,7 +44,7 @@ object AppManager {
             mNexBoxLoader.attachBaseContext(context)
             mNexBoxLoader.addLifecycleCallback()
         } catch (e: Exception) {
-            Log.e(TAG, "Error in doAttachBaseContext: ${e.message}")
+            NexLog.e(TAG, "Error in doAttachBaseContext: ${e.message}", e)
         }
     }
 
@@ -51,7 +52,7 @@ object AppManager {
         try {
             mNexBoxLoader.doOnCreate()
         } catch (e: Exception) {
-            Log.e(TAG, "Error in doOnCreate: ${e.message}")
+            NexLog.e(TAG, "Error in doOnCreate: ${e.message}", e)
         }
     }
 }

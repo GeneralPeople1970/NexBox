@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.core.system.user;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.os.Parcel;
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService;
 import top.niunaijun.blackbox.core.system.am.BActivityManagerService;
@@ -226,7 +228,7 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
                 atomicFile.finishWrite(fileOutputStream);
                 return true;
             } catch (IOException e) {
-                e.printStackTrace();
+                Slog.e("BUserManagerService", "Could not persist user registry", e);
                 atomicFile.failWrite(fileOutputStream);
                 return false;
             } finally {
@@ -280,7 +282,7 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
                 // Never advertise a failed load as "no users": an absent-id install
                 // would otherwise erase the old profile's still-existing package/data state.
                 mUserLoadError = new IllegalStateException("User registry could not be read", e);
-                e.printStackTrace();
+                Slog.e("BUserManagerService", "Could not load user registry", e);
             } finally {
                 parcel.recycle();
                 CloseUtils.close(is);

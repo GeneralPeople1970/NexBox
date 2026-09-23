@@ -46,6 +46,9 @@ import com.nexbox.app.ui.components.LocalSettingsLayout
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.NexBoxTopAppBar
+import com.nexbox.app.ui.components.NexBoxSearchField
+import com.nexbox.app.ui.components.rememberNexBoxSearchState
+import com.nexbox.app.ui.components.dismissSearchFocusOnBlankTap
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Surface
 import com.nexbox.app.ui.components.Switch
@@ -57,6 +60,7 @@ import com.nexbox.app.ui.theme.LocalNexBoxExtendedColors
 import com.nexbox.app.util.LogSettings
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.newestLogsFirst
+import com.nexbox.app.util.searchLogs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -70,44 +74,47 @@ fun LogScreen(onBack: () -> Unit = {}) {
     val context = LocalContext.current
     val entries by NexLog.entries.collectAsStateWithLifecycle()
     val settings by NexLog.settings.collectAsStateWithLifecycle()
+    val storageError by NexLog.storageError.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var exporting by remember { mutableStateOf(false) }
     fun reportSaveResult(saved: Boolean) {
         if (!saved) Toast.makeText(context, R.string.logs_settings_failed, Toast.LENGTH_SHORT).show()
+    }
+    fun export(diagnostics: Boolean) {
+        if (exporting) return
+        val snapshot = entries.toList()
+        exporting = true
+        NexLog.i("Diagnostics", "action=export diagnostics=$diagnostics snapshotEntries=${snapshot.size}")
+        scope.launch {
+            try {
+                val uri = withContext(Dispatchers.IO) {
+                    if (diagnostics) NexLog.exportDiagnosticsForShare() else NexLog.exportForShare(snapshot)
+                } ?: error("Log export unavailable")
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = if (diagnostics) "application/zip" else "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("NexBox logs", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, context.getString(R.string.logs_share_title)))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                NexLog.e("Diagnostics", "action=export diagnostics=$diagnostics failed", error)
+                Toast.makeText(context, R.string.logs_export_failed, Toast.LENGTH_SHORT).show()
+            } finally { exporting = false }
+        }
     }
     LogScreenContent(
         entries = entries,
         settings = settings,
         onRecordingChange = { reportSaveResult(NexLog.setRecordingEnabled(it)) },
         onAdbChange = { reportSaveResult(NexLog.setAdbEnabled(it)) },
-        onClear = NexLog::clear,
+        onClear = { reportSaveResult(NexLog.clear()) },
+        onExportDiagnostics = { export(true) },
+        storageError = storageError,
         exporting = exporting,
-        onExport = {
-            if (!exporting) {
-                // Capture once: filtering, clearing or incoming logs cannot change this export.
-                val snapshot = entries.toList()
-                exporting = true
-                scope.launch {
-                    try {
-                        val uri = withContext(Dispatchers.IO) { NexLog.exportForShare(snapshot) }
-                            ?: error("Log export unavailable")
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            clipData = ClipData.newRawUri("NexBox logs", uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(send, context.getString(R.string.logs_share_title)))
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        Toast.makeText(context, R.string.logs_export_failed, Toast.LENGTH_SHORT).show()
-                    } finally {
-                        exporting = false
-                    }
-                }
-            }
-        },
+        onExport = { export(false) },
         onBack = onBack
     )
 }
@@ -122,20 +129,30 @@ internal fun LogScreenContent(
     onClear: () -> Unit,
     onExport: () -> Unit,
     exporting: Boolean = false,
+    onExportDiagnostics: (() -> Unit)? = null,
+    storageError: String? = null,
     onBack: () -> Unit = {}
 ) {
     var minLevel by rememberSaveable { mutableStateOf<NexLog.Level?>(null) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
-    val visible = remember(entries, minLevel) { entries.newestLogsFirst(minLevel) }
+    val search = rememberNexBoxSearchState()
+    val query = search.query
+    val visible = remember(entries, minLevel, query) { entries.newestLogsFirst(minLevel).searchLogs(query) }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
     val actionsEnabled = entries.isNotEmpty() && !exporting
+    val clearEnabled = !exporting && (entries.isNotEmpty() || onExportDiagnostics != null)
 
-    Scaffold(modifier = Modifier.testTag("logs-screen"), topBar = {
-        NexBoxTopAppBar(
-            title = stringResource(R.string.logs_title),
-            onBack = onBack,
-            actions = { LogLevelMenu(minLevel) { minLevel = it } }
-        )
+    Scaffold(modifier = Modifier.testTag("logs-screen").dismissSearchFocusOnBlankTap(search), topBar = {
+        Column {
+            NexBoxTopAppBar(
+                title = stringResource(R.string.logs_title),
+                onBack = onBack,
+                actions = { LogLevelMenu(minLevel) { minLevel = it } }
+            )
+            NexBoxSearchField(search, stringResource(R.string.logs_search),
+                Modifier.padding(horizontal = NexBoxSpacing.screenPadding, vertical = NexBoxSpacing.sm),
+                maxQueryLength = 160, testTag = "logs-search")
+        }
     }) { innerPadding ->
         // A single scrolling surface stays usable in landscape and at large font scales.
         // Stable entry IDs retain the reading position when new logs arrive.
@@ -181,6 +198,20 @@ internal fun LogScreenContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = NexBoxSpacing.sm, bottom = NexBoxSpacing.sectionGap)
                 )
+                storageError?.let { detail ->
+                    Text(stringResource(R.string.logs_storage_error, detail),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(bottom = NexBoxSpacing.md).testTag("logs-storage-error"))
+                }
+                onExportDiagnostics?.let { exportDiagnostics ->
+                    TextButton(onClick = exportDiagnostics, enabled = !exporting,
+                        modifier = Modifier.testTag("logs-export-diagnostics")) {
+                        Text(stringResource(R.string.logs_export_diagnostics))
+                    }
+                    Text(stringResource(R.string.logs_diagnostics_hint), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = NexBoxSpacing.md))
+                }
             }
             item(key = "toolbar", contentType = "toolbar") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -193,14 +224,14 @@ internal fun LogScreenContent(
                         modifier = Modifier.testTag("logs-export")) {
                         Text(stringResource(if (exporting) R.string.logs_exporting else R.string.logs_export))
                     }
-                    IconButton(onClick = { confirmClear = true }, enabled = actionsEnabled,
+                    IconButton(onClick = { confirmClear = true }, enabled = clearEnabled,
                         modifier = Modifier.testTag("logs-clear").semantics {
                             // Miuix IconButton removes its click action when disabled, but does
                             // not expose Disabled. Retain an explicit accessible state here.
-                            if (!actionsEnabled) disabled()
+                            if (!clearEnabled) disabled()
                         }) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = stringResource(R.string.logs_clear),
-                            tint = if (actionsEnabled) MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (clearEnabled) MaterialTheme.colorScheme.onSurfaceVariant
                                 else LocalNexBoxExtendedColors.current.disabledContent)
                     }
                 }
@@ -226,17 +257,19 @@ internal fun LogScreenContent(
                     val filteredOut = entries.isNotEmpty()
                     NexBoxEmptyState(
                         message = stringResource(when {
+                            filteredOut && query.isNotBlank() -> R.string.logs_search_empty
                             filteredOut -> R.string.logs_filtered_empty
                             !settings.recordingEnabled -> R.string.logs_recording_off
                             else -> R.string.logs_empty
                         }),
                         supporting = stringResource(when {
+                            filteredOut && query.isNotBlank() -> R.string.logs_search_hint
                             filteredOut -> R.string.logs_filtered_empty_hint
                             !settings.recordingEnabled -> R.string.logs_recording_off_hint
                             else -> R.string.logs_empty_hint
                         }),
                         action = when {
-                            filteredOut -> {{ TextButton(onClick = { minLevel = null }) {
+                            filteredOut -> {{ TextButton(onClick = { minLevel = null; search.close() }) {
                                 Text(stringResource(R.string.logs_reset_filter))
                             } }}
                             !settings.recordingEnabled -> {{ TextButton(onClick = { onRecordingChange(true) }) {
@@ -297,6 +330,10 @@ private fun LogEntryRow(entry: NexLog.Entry, time: String) {
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.xs)) {
                     Text(entry.tag, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    entry.origin?.let { origin ->
+                        Text(origin.label(), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
+                    }
                     Text(entry.message, style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp)
                 }

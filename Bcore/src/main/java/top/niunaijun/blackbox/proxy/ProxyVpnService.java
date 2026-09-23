@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
-import android.util.Log;
 
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -157,8 +156,8 @@ public class ProxyVpnService extends VpnService {
             }
             
         } catch (Exception e) {
-            Slog.e(TAG, "Error establishing VPN: " + e.getMessage());
-            e.printStackTrace();
+            Slog.e(TAG, "Error establishing VPN: " + e.getMessage(), e);
+            Slog.e("ProxyVpnService", "Container operation failed", e);
             
             mIsEstablished = false;
         }
@@ -199,9 +198,9 @@ public class ProxyVpnService extends VpnService {
                         }
                     }
                 } catch (InterruptedException e) {
-                    Slog.w(TAG, "Network monitoring interrupted: " + e.getMessage());
+                    Slog.w(TAG, "Network monitoring interrupted: " + e.getMessage(), e);
                 } catch (Exception e) {
-                    Slog.e(TAG, "Error in network monitoring: " + e.getMessage());
+                    Slog.e(TAG, "Error in network monitoring: " + e.getMessage(), e);
                 }
             }
         }, "BlackBoxNetworkHandler");
@@ -218,7 +217,7 @@ public class ProxyVpnService extends VpnService {
             Thread.sleep(1000); 
             establishVpn();
         } catch (Exception e) {
-            Slog.e(TAG, "Failed to re-establish VPN: " + e.getMessage());
+            Slog.e(TAG, "Failed to re-establish VPN: " + e.getMessage(), e);
         }
     }
 
@@ -237,7 +236,7 @@ public class ProxyVpnService extends VpnService {
                 mVpnInterface = null;
                 Slog.d(TAG, "VPN interface closed");
             } catch (Exception e) {
-                Slog.w(TAG, "Error closing VPN interface: " + e.getMessage());
+                Slog.w(TAG, "Error closing VPN interface: " + e.getMessage(), e);
             }
         }
     }

@@ -3,8 +3,8 @@ package com.nexbox.app.app
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
-import android.util.Log
 import com.nexbox.app.util.NexLog
+import com.nexbox.app.util.HostLifecycleLogging
 import org.osmdroid.config.Configuration
 import top.niunaijun.blackbox.BlackBoxCore
 import java.io.File
@@ -27,16 +27,18 @@ class App : Application() {
         try {
             super.attachBaseContext(base)
 
+            if (base != null) NexLog.install(base)
+
             try {
                 BlackBoxCore.get().closeCodeInit()
             } catch (e: Exception) {
-                Log.e("App", "Error in closeCodeInit: ${e.message}")
+                NexLog.e("App", "Error in closeCodeInit: ${e.message}", e)
             }
 
             try {
                 BlackBoxCore.get().onBeforeMainApplicationAttach(this, base)
             } catch (e: Exception) {
-                Log.e("App", "Error in onBeforeMainApplicationAttach: ${e.message}")
+                NexLog.e("App", "Error in onBeforeMainApplicationAttach: ${e.message}", e)
             }
 
             mContext = base!!
@@ -44,16 +46,16 @@ class App : Application() {
             try {
                 AppManager.doAttachBaseContext(base)
             } catch (e: Exception) {
-                Log.e("App", "Error in doAttachBaseContext: ${e.message}")
+                NexLog.e("App", "Error in doAttachBaseContext: ${e.message}", e)
             }
 
             try {
                 BlackBoxCore.get().onAfterMainApplicationAttach(this, base)
             } catch (e: Exception) {
-                Log.e("App", "Error in onAfterMainApplicationAttach: ${e.message}")
+                NexLog.e("App", "Error in onAfterMainApplicationAttach: ${e.message}", e)
             }
         } catch (e: Exception) {
-            Log.e("App", "Critical error in attachBaseContext: ${e.message}")
+            NexLog.e("App", "Critical error in attachBaseContext: ${e.message}", e)
             if (base != null) {
                 mContext = base
             }
@@ -65,15 +67,20 @@ class App : Application() {
             super.onCreate()
 
             NexLog.install(this)
+            HostLifecycleLogging.install(this)
 
             configureOsmdroid()
 
             AppManager.doOnCreate()
-            NexLog.i("App", "NexBox host process ready (pid=${android.os.Process.myPid()})")
+            NexLog.i("App", "stage=applicationReady pid=${android.os.Process.myPid()}")
         } catch (e: Exception) {
-            Log.e("App", "Error in onCreate: ${e.message}")
             NexLog.e("App", "Error in onCreate", e)
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        NexLog.w("App", "stage=memoryPressure level=$level")
     }
 
     /**
@@ -94,7 +101,7 @@ class App : Application() {
             config.osmdroidBasePath = File(cacheDir, "osmdroid")
             config.osmdroidTileCache = File(config.osmdroidBasePath, "tiles")
         } catch (e: Exception) {
-            Log.e("App", "Error configuring osmdroid: ${e.message}")
+            NexLog.e("App", "Error configuring osmdroid: ${e.message}", e)
         }
     }
 }

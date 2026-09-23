@@ -81,7 +81,7 @@ public final class LocationListenerCompat {
                     return;
             }
         } catch (Throwable t) {
-            Slog.w(TAG, "dispatchLocationChanged failed: " + t.getMessage());
+            Slog.w(TAG, "dispatchLocationChanged failed: " + t.getMessage(), t);
         }
     }
 

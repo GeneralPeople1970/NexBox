@@ -84,7 +84,7 @@ public class LevelDbProxy extends ClassInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "LevelDB get error, returning null: " + e.getMessage());
+                Slog.w(TAG, "LevelDB get error, returning null: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -102,7 +102,7 @@ public class LevelDbProxy extends ClassInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "LevelDB put error, returning false: " + e.getMessage());
+                Slog.w(TAG, "LevelDB put error, returning false: " + e.getMessage(), e);
                 return false;
             }
         }
@@ -120,7 +120,7 @@ public class LevelDbProxy extends ClassInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "LevelDB delete error, returning false: " + e.getMessage());
+                Slog.w(TAG, "LevelDB delete error, returning false: " + e.getMessage(), e);
                 return false;
             }
         }

@@ -7,6 +7,7 @@ import com.nexbox.app.app.AppManager
 import com.nexbox.app.bean.GmsBean
 import com.nexbox.app.bean.GmsInstallBean
 import com.nexbox.app.util.getString
+import com.nexbox.app.util.NexLog
 
 
 class GmsRepository {
@@ -26,13 +27,15 @@ class GmsRepository {
         }
 
         mInstalledLiveData.postValue(userList)
+        userList.forEach { NexLog.d("GMS", "action=readState userId=${it.userId} installed=${it.isInstalled} traces=${it.hasTraces}") }
+        NexLog.d("GMS", "action=listProfiles count=${userList.size}")
     }
 
     fun installGms(
         userID: Int,
         mUpdateInstalledLiveData: MutableLiveData<GmsInstallBean>
     ) {
-        val installResult = BlackBoxCore.get().installGms(userID)
+        val installResult = installCore(userID)
 
         val installedNow = BlackBoxCore.get().isInstallGms(userID)
         val hasTracesNow = BlackBoxCore.get().hasGmsTraces(userID)
@@ -53,7 +56,7 @@ class GmsRepository {
     ) {
         var isSuccess = false
         if (BlackBoxCore.get().isInstallGms(userID)) {
-            isSuccess = BlackBoxCore.get().uninstallGms(userID)
+            isSuccess = uninstallCore(userID)
         }
 
         val installedNow = BlackBoxCore.get().isInstallGms(userID)
@@ -74,7 +77,7 @@ class GmsRepository {
         userID: Int,
         mUpdateInstalledLiveData: MutableLiveData<GmsInstallBean>
     ) {
-        val isSuccess = BlackBoxCore.get().wipeGms(userID)
+        val isSuccess = wipeCore(userID)
 
         val installedNow = BlackBoxCore.get().isInstallGms(userID)
         val hasTracesNow = BlackBoxCore.get().hasGmsTraces(userID)
@@ -103,20 +106,36 @@ class GmsRepository {
                 userList.add(GmsBean(userId, userName, isInstalled, hasTraces))
             }
         }
+        userList.forEach { NexLog.d("GMS", "action=readState userId=${it.userId} installed=${it.isInstalled} traces=${it.hasTraces}") }
+        NexLog.d("GMS", "action=listProfiles count=${userList.size}")
         return userList
     }
 
     fun installGms(userID: Int) {
-        BlackBoxCore.get().installGms(userID)
+        installCore(userID)
     }
 
     fun uninstallGms(userID: Int) {
         if (BlackBoxCore.get().isInstallGms(userID)) {
-            BlackBoxCore.get().uninstallGms(userID)
+            uninstallCore(userID)
+        } else {
+            NexLog.w("GMS", "action=uninstall userId=$userID skipped=not_installed")
         }
     }
 
     fun clearGmsData(userID: Int) {
-        BlackBoxCore.get().wipeGms(userID)
+        wipeCore(userID)
+    }
+
+    private fun installCore(userId: Int) = NexLog.trace("GMS", "install", "userId=$userId") { operation ->
+        BlackBoxCore.get().installGms(userId).also {
+            operation.finish(it.success, "reason=${it.msg}")
+        }
+    }
+    private fun uninstallCore(userId: Int) = NexLog.trace("GMS", "uninstall", "userId=$userId") { operation ->
+        BlackBoxCore.get().uninstallGms(userId).also { operation.finish(it) }
+    }
+    private fun wipeCore(userId: Int) = NexLog.trace("GMS", "wipe", "userId=$userId") { operation ->
+        BlackBoxCore.get().wipeGms(userId).also { operation.finish(it) }
     }
 }

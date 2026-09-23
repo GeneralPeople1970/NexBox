@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.media;
 
+import top.niunaijun.blackbox.utils.OperationLog;
+
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
@@ -41,17 +43,20 @@ public final class BlackBoxMediaStore {
     }
 
     public static void removeUser(int userId) {
-        synchronized (DB_LOCK) {
-            SQLiteDatabase db = getDatabaseLocked();
-            db.beginTransaction();
-            try {
-                String where = BlackBoxMediaContract.COL_USER_ID + "=?";
-                String[] args = {String.valueOf(userId)};
-                db.delete(BlackBoxMediaContract.TABLE_MEDIA, where, args);
-                db.delete(BlackBoxMediaContract.TABLE_SCAN_STATE, where, args);
-                db.setTransactionSuccessful();
-            } finally { db.endTransaction(); }
-        }
+        OperationLog.call(TAG, "removeUserMedia", "userId=" + userId, () -> {
+            synchronized (DB_LOCK) {
+                SQLiteDatabase db = getDatabaseLocked();
+                db.beginTransaction();
+                try {
+                    String where = BlackBoxMediaContract.COL_USER_ID + "=?";
+                    String[] args = {String.valueOf(userId)};
+                    db.delete(BlackBoxMediaContract.TABLE_MEDIA, where, args);
+                    db.delete(BlackBoxMediaContract.TABLE_SCAN_STATE, where, args);
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+            }
+            return null;
+        });
     }
 
     public static File getImagesRoot(int userId) {
@@ -86,52 +91,57 @@ public final class BlackBoxMediaStore {
     }
 
     public static BlackBoxMediaEntry importMedia(Context context, int userId, Uri sourceUri, String mimeHint) throws IOException {
-        if (sourceUri == null) {
-            throw new IOException("Missing source URI");
-        }
-        ensureRoots(userId);
-        String resolvedMime = context.getContentResolver().getType(sourceUri);
-        if (TextUtils.isEmpty(resolvedMime)) {
-            resolvedMime = mimeHint;
-        }
-        String displayName = queryDisplayName(context, sourceUri);
-        if (TextUtils.isEmpty(displayName)) {
-            displayName = "shared_" + System.currentTimeMillis();
-        }
-        if (TextUtils.isEmpty(resolvedMime)) {
-            resolvedMime = guessMimeFromName(displayName);
-        }
-        int mediaType = BlackBoxMediaContract.mediaTypeForMime(resolvedMime);
-        if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_NONE) {
-            throw new IOException("Only images and videos are supported");
-        }
+        return OperationLog.call(TAG, "importMedia", "userId=" + userId + " source=content-provider", () -> {
+            if (sourceUri == null) {
+                throw new IOException("Missing source URI");
+            }
+            ensureRoots(userId);
+            String resolvedMime = context.getContentResolver().getType(sourceUri);
+            if (TextUtils.isEmpty(resolvedMime)) {
+                resolvedMime = mimeHint;
+            }
+            String displayName = queryDisplayName(context, sourceUri);
+            if (TextUtils.isEmpty(displayName)) {
+                displayName = "shared_" + System.currentTimeMillis();
+            }
+            if (TextUtils.isEmpty(resolvedMime)) {
+                resolvedMime = guessMimeFromName(displayName);
+            }
+            int mediaType = BlackBoxMediaContract.mediaTypeForMime(resolvedMime);
+            if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_NONE) {
+                throw new IOException("Only images and videos are supported");
+            }
 
-        File targetDir = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
-                ? getVideosRoot(userId)
-                : getImagesRoot(userId);
-        if (!targetDir.exists()) {
-            BzFileUtils.mkdirs(targetDir);
-        }
+            File targetDir = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                    ? getVideosRoot(userId)
+                    : getImagesRoot(userId);
+            if (!targetDir.exists()) {
+                BzFileUtils.mkdirs(targetDir);
+            }
 
-        String safeName = buildSafeDisplayName(displayName, resolvedMime, mediaType);
-        File target = uniqueFile(targetDir, safeName);
-        InputStream inputStream = context.getContentResolver().openInputStream(sourceUri);
-        if (inputStream == null) {
-            throw new IOException("Unable to open source URI");
-        }
-        BzFileUtils.copyFile(inputStream, target);
-        BlackBoxMediaEntry entry = upsertFile(userId, target, mediaType, resolvedMime);
-        refreshStoredState(userId, entry.getMediaType());
-        return entry;
+            String safeName = buildSafeDisplayName(displayName, resolvedMime, mediaType);
+            File target = uniqueFile(targetDir, safeName);
+            InputStream inputStream = context.getContentResolver().openInputStream(sourceUri);
+            if (inputStream == null) {
+                throw new IOException("Unable to open source URI");
+            }
+            BzFileUtils.copyFile(inputStream, target);
+            BlackBoxMediaEntry entry = upsertFile(userId, target, mediaType, resolvedMime);
+            refreshStoredState(userId, entry.getMediaType());
+            return entry;
+        });
     }
 
     public static void rescanUser(int userId) {
-        ensureRoots(userId);
-        synchronized (DB_LOCK) {
-            SQLiteDatabase database = getDatabaseLocked();
-            scanRootLocked(database, userId, MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE, getImagesRoot(userId));
-            scanRootLocked(database, userId, MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO, getVideosRoot(userId));
-        }
+        OperationLog.call(TAG, "rescanMedia", "userId=" + userId, () -> {
+            ensureRoots(userId);
+            synchronized (DB_LOCK) {
+                SQLiteDatabase database = getDatabaseLocked();
+                scanRootLocked(database, userId, MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE, getImagesRoot(userId));
+                scanRootLocked(database, userId, MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO, getVideosRoot(userId));
+            }
+            return null;
+        });
     }
 
     public static Cursor query(int userId, Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
@@ -155,12 +165,12 @@ public final class BlackBoxMediaStore {
                         orderBy
                 );
             } catch (Throwable firstError) {
-                Slog.w(TAG, "Media query fallback for projection/selection: " + firstError.getMessage());
+                Slog.w(TAG, "Media query fallback for projection/selection: " + firstError.getMessage(), firstError);
                 try {
                     List<BlackBoxMediaEntry> entries = queryEntriesLocked(database, finalSelection, finalSelectionArgs, null);
                     return buildCompatCursor(projection, entries);
                 } catch (Throwable secondError) {
-                    Slog.w(TAG, "Media query broad fallback: " + secondError.getMessage());
+                    Slog.w(TAG, "Media query broad fallback: " + secondError.getMessage(), secondError);
                     String broadSelection = buildSelection(uri, userId, mediaType, null);
                     List<BlackBoxMediaEntry> entries = queryEntriesLocked(database, broadSelection, null, null);
                     return buildCompatCursor(projection, entries);
@@ -385,21 +395,23 @@ public final class BlackBoxMediaStore {
     }
 
     public static int delete(int userId, Uri uri, String selection, String[] selectionArgs) {
-        int mediaType = resolveMediaType(uri);
-        synchronized (DB_LOCK) {
-            SQLiteDatabase database = getDatabaseLocked();
-            String finalSelection = buildSelection(uri, userId, mediaType, selection);
-            String[] finalSelectionArgs = buildSelectionArgs(uri, userId, selectionArgs);
-            List<BlackBoxMediaEntry> entries = queryEntriesLocked(database, finalSelection, finalSelectionArgs, null);
-            for (BlackBoxMediaEntry entry : entries) {
-                BzFileUtils.deleteDir(entry.getFilePath());
+        return OperationLog.call(TAG, "deleteMedia", "userId=" + userId, () -> {
+            int mediaType = resolveMediaType(uri);
+            synchronized (DB_LOCK) {
+                SQLiteDatabase database = getDatabaseLocked();
+                String finalSelection = buildSelection(uri, userId, mediaType, selection);
+                String[] finalSelectionArgs = buildSelectionArgs(uri, userId, selectionArgs);
+                List<BlackBoxMediaEntry> entries = queryEntriesLocked(database, finalSelection, finalSelectionArgs, null);
+                for (BlackBoxMediaEntry entry : entries) {
+                    BzFileUtils.deleteDir(entry.getFilePath());
+                }
+                int deleted = database.delete(BlackBoxMediaContract.TABLE_MEDIA, finalSelection, finalSelectionArgs);
+                if (deleted > 0) {
+                    refreshStoredState(userId, mediaType);
+                }
+                return deleted;
             }
-            int deleted = database.delete(BlackBoxMediaContract.TABLE_MEDIA, finalSelection, finalSelectionArgs);
-            if (deleted > 0) {
-                refreshStoredState(userId, mediaType);
-            }
-            return deleted;
-        }
+        });
     }
 
     public static ParcelFileDescriptor openFile(int userId, Uri uri, String mode) throws IOException {
@@ -826,7 +838,7 @@ public final class BlackBoxMediaStore {
                 return cursor.getString(0);
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to query display name: " + e.getMessage());
+            Slog.w(TAG, "Failed to query display name: " + e.getMessage(), e);
         }
         String lastSegment = uri.getLastPathSegment();
         if (TextUtils.isEmpty(lastSegment)) {
@@ -969,7 +981,7 @@ public final class BlackBoxMediaStore {
             metadata.height = parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
             metadata.duration = parseLong(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to read video metadata for " + file.getName() + ": " + e.getMessage());
+            Slog.w(TAG, "Failed to read video metadata for " + file.getName() + ": " + e.getMessage(), e);
         } finally {
             try {
                 retriever.release();

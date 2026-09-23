@@ -40,19 +40,19 @@ public class SafeContextWrapper extends ContextWrapper {
                 return base.getResources();
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting resources from base context: " + e.getMessage());
+            Slog.w(TAG, "Error getting resources from base context: " + e.getMessage(), e);
         }
         
         
         try {
             return fallbackContext.getResources();
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting fallback resources: " + e.getMessage());
+            Slog.w(TAG, "Error getting fallback resources: " + e.getMessage(), e);
             
             try {
                 return new Resources(null, null, null);
             } catch (Exception e2) {
-                Slog.w(TAG, "Error creating minimal resources: " + e2.getMessage());
+                Slog.w(TAG, "Error creating minimal resources: " + e2.getMessage(), e2);
                 
                 return null;
             }
@@ -67,14 +67,14 @@ public class SafeContextWrapper extends ContextWrapper {
                 return base.getPackageManager();
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting package manager from base context: " + e.getMessage());
+            Slog.w(TAG, "Error getting package manager from base context: " + e.getMessage(), e);
         }
         
         
         try {
             return fallbackContext.getPackageManager();
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting fallback package manager: " + e.getMessage());
+            Slog.w(TAG, "Error getting fallback package manager: " + e.getMessage(), e);
             return null;
         }
     }
@@ -87,7 +87,7 @@ public class SafeContextWrapper extends ContextWrapper {
                 return base.getApplicationContext();
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting application context from base context: " + e.getMessage());
+            Slog.w(TAG, "Error getting application context from base context: " + e.getMessage(), e);
         }
         
         return fallbackContext.getApplicationContext();
@@ -101,7 +101,7 @@ public class SafeContextWrapper extends ContextWrapper {
                 return base.getClassLoader();
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting class loader from base context: " + e.getMessage());
+            Slog.w(TAG, "Error getting class loader from base context: " + e.getMessage(), e);
         }
         
         return fallbackContext.getClassLoader();
@@ -115,7 +115,7 @@ public class SafeContextWrapper extends ContextWrapper {
                 return base.getContentResolver();
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting content resolver from base context: " + e.getMessage());
+            Slog.w(TAG, "Error getting content resolver from base context: " + e.getMessage(), e);
         }
         
         return fallbackContext.getContentResolver();
@@ -129,7 +129,7 @@ public class SafeContextWrapper extends ContextWrapper {
                 return base.getAssets();
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting assets from base context: " + e.getMessage());
+            Slog.w(TAG, "Error getting assets from base context: " + e.getMessage(), e);
         }
         
         return fallbackContext.getAssets();
@@ -143,7 +143,7 @@ public class SafeContextWrapper extends ContextWrapper {
                 return base.getSystemService(name);
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting system service from base context: " + e.getMessage());
+            Slog.w(TAG, "Error getting system service from base context: " + e.getMessage(), e);
         }
         
         return fallbackContext.getSystemService(name);

@@ -27,6 +27,7 @@ import com.nexbox.app.ui.components.UserTab
 import com.nexbox.app.ui.components.NexBoxUserBar
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.ui.theme.NexBoxTheme
+import com.nexbox.app.view.list.XpForegroundHostRule
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -35,7 +36,8 @@ import org.junit.runner.RunWith
 /** Exercise overflow with sparse IDs without creating or modifying real sandbox users. */
 @RunWith(AndroidJUnit4::class)
 class UserBarUiTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule(order = 0) val foreground: org.junit.rules.TestRule = XpForegroundHostRule()
+    @get:Rule(order = 1) val compose = createComposeRule()
 
     @Test
     fun fixedWidthUsersScrollAndLongPressTargetsCorrectUserInBothStyles() {

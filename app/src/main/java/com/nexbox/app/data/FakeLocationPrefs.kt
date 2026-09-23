@@ -3,6 +3,7 @@ package com.nexbox.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.nexbox.app.app.App
+import com.nexbox.app.util.NexLog
 import java.util.concurrent.CancellationException
 import top.niunaijun.blackbox.fake.frameworks.BUserManager
 
@@ -41,7 +42,8 @@ object FakeLocationPrefs {
         stateStore.clearUser(userId, createTime)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        NexLog.e("LocationPrefs", "action=clearUser userId=$userId generation=$createTime", error)
         false
     }
 
@@ -50,7 +52,8 @@ object FakeLocationPrefs {
         if (userId < 0 || created == null || created <= 0) fallback else action(created)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        NexLog.w("LocationPrefs", "action=readUserState userId=$userId fallback=true", error)
         fallback
     }
 }
@@ -97,15 +100,18 @@ internal class FakeLocationPreferenceStore(private val preferences: SharedPrefer
             preferences.all
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NexLog.e("LocationPrefs", "action=snapshot fieldCount=${keys.size}", error)
             return@synchronized false
         }
         var cancellation: CancellationException? = null
         try {
             if (preferences.edit().apply(edit).commit()) return@synchronized true
+            NexLog.w("LocationPrefs", "action=commit returned=false fieldCount=${keys.size} rollback=attempting")
         } catch (cancelled: CancellationException) {
             cancellation = cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NexLog.e("LocationPrefs", "action=commit failed fieldCount=${keys.size} rollback=attempting", error)
             // Restore only our keys: commit(false) may still have updated SharedPreferences memory.
         }
         try {
@@ -120,10 +126,12 @@ internal class FakeLocationPreferenceStore(private val preferences: SharedPrefer
                     else -> rollback.remove(key)
                 }
             }
-            rollback.commit()
+            val restored = rollback.commit()
+            if (!restored) NexLog.e("LocationPrefs", "action=rollback returned=false fieldCount=${keys.size}")
         } catch (cancelled: CancellationException) {
             if (cancellation == null) cancellation = cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NexLog.e("LocationPrefs", "action=rollback failed fieldCount=${keys.size}", error)
             // Failure remains explicit even when the best-effort rollback cannot reach storage.
         }
         cancellation?.let { throw it }

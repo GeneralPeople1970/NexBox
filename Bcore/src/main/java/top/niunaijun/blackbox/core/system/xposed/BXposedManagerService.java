@@ -70,7 +70,7 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
                 if (!store.migrateLegacy(legacy)) Slog.w(TAG, store.error());
             } catch (IOException | RuntimeException e) {
                 // Leave migration unfinished, so a later launch can retry. Nothing is auto-enabled.
-                Slog.w(TAG, "Cannot read legacy Xposed selections: " + e.getMessage());
+                Slog.w(TAG, "Cannot read legacy Xposed selections: " + e.getMessage(), e);
             }
         }
         BPackageManagerService.get().addPackageMonitor(new PackageMonitor() {
@@ -136,7 +136,7 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
             else Slog.w(TAG, store.error());
             return saved;
         } catch (IllegalArgumentException e) {
-            Slog.w(TAG, "Invalid Xposed module selection: " + e.getMessage());
+            Slog.w(TAG, "Invalid Xposed module selection: " + e.getMessage(), e);
             return false;
         }
     }
@@ -220,8 +220,10 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
             reports.remove(key);
             reports.put(key, report);
             while (reports.size() > MAX_REPORTS) reports.remove(reports.keySet().iterator().next());
-            Slog.i(TAG, "module=" + modulePackage + " target=" + report.targetPackage + " user=" + report.userId
-                    + " process=" + report.processName + " loaded=" + loaded + " detail=" + report.detail);
+            String diagnostic = "action=moduleLoad module=" + modulePackage + " target=" + report.targetPackage
+                    + " userId=" + report.userId + " pid=" + report.pid + " process=" + report.processName
+                    + " loaded=" + loaded + " restartRequired=" + report.restartRequired + " detail=" + report.detail;
+            if (loaded) Slog.i(TAG, diagnostic); else Slog.e(TAG, diagnostic);
         }
     }
 

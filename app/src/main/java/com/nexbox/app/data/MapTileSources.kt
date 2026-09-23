@@ -1,6 +1,7 @@
 package com.nexbox.app.data
 
 import android.content.Context
+import com.nexbox.app.util.NexLog
 import java.net.URI
 import java.security.MessageDigest
 
@@ -82,14 +83,21 @@ class MapTilePreferences(context: Context) {
             values["custom_template"] as? String ?: "",
             values["custom_attribution"] as? String ?: ""
         ).takeIf(MapTileSettings::isValid) ?: MapTileSettings()
-    }.getOrDefault(MapTileSettings())
+    }.onFailure { NexLog.w("Map", "action=loadTileSettings fallback=default", it) }.getOrDefault(MapTileSettings())
 
     fun save(settings: MapTileSettings): Boolean {
-        if (!settings.isValid()) return false
+        if (!settings.isValid()) {
+            NexLog.w("Map", "action=saveTileSettings rejected=invalid_template provider=${settings.provider}")
+            return false
+        }
         return runCatching {
             preferences.edit().putString("provider", settings.provider.preferenceValue)
                 .putString("custom_template", settings.customTemplate)
                 .putString("custom_attribution", settings.customAttribution).commit()
-        }.getOrDefault(false)
+        }.onFailure { NexLog.e("Map", "action=saveTileSettings failed", it) }
+            .getOrDefault(false).also { saved ->
+                val message = "action=saveTileSettings provider=${settings.provider} success=$saved"
+                if (saved) NexLog.i("Map", message) else NexLog.w("Map", message)
+            }
     }
 }

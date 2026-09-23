@@ -89,6 +89,13 @@ val Typography = Typography(
 /** Miuix 保留原生字号；不能把其 18sp 小顶栏、17sp 正文压成 MD3 的 14sp 标签。 */
 val MiuixTextStyles = defaultTextStyles()
 
+val MiuixActionLabelStyle = TextStyle(fontFamily = FontFamily.Default, fontSize = 17.sp,
+    lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+
+fun miuixChoiceLabelStyle(selected: Boolean) = TextStyle(fontFamily = FontFamily.Default,
+    fontSize = 15.sp, lineHeight = 22.sp,
+    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
+
 /** 同一皮肤下 facade 与原生控件使用同一文字刻度，但两种皮肤不必长得一样。 */
 val MiuixTypography = Typography.copy(
     headlineLarge = MiuixTextStyles.title1,

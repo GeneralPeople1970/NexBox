@@ -80,7 +80,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.restartProcess(packageName, processName, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -168,7 +168,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 return service.startActivities(userId, intent, resolvedType, resultTo, options);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return -1;
     }
@@ -215,7 +215,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 return service.stopService(intent, resolvedType, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return -1;
     }
@@ -227,7 +227,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 return serviceManager.bindService(service, binder, resolvedType, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -239,7 +239,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.unbindService(binder, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -250,7 +250,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.stopServiceToken(componentName, token, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -261,7 +261,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.onStartCommand(proxyIntent, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -272,7 +272,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 return service.onServiceUnbind(proxyIntent, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -284,7 +284,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.onServiceDestroy(proxyIntent, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -314,7 +314,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 return service.sendBroadcast(intent, resolvedType, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -326,7 +326,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 return service.peekService(intent, resolvedType, userId);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -338,7 +338,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.onActivityCreated(taskId, token, activityRecord);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -349,7 +349,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.onActivityResumed(token);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -360,7 +360,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.onActivityDestroyed(token);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -371,7 +371,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
                 service.onFinishActivity(token);
             }
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -379,7 +379,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         try {
             return getService().getRunningAppProcesses(callerPackage, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -388,7 +388,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         try {
             return getService().getRunningServices(callerPackage, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -401,7 +401,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         try {
             getService().finishBroadcast(data);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -409,7 +409,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         try {
             return getService().getCallingPackage(token, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -418,7 +418,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         try {
             return getService().getCallingActivity(token, userId);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -427,7 +427,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         try {
             getService().getIntentSender(target, packageName, uid, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
     }
 
@@ -435,7 +435,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         try {
             return getService().getPackageForIntentSender(target, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return null;
     }
@@ -444,7 +444,7 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         try {
             return getService().getUidForIntentSender(target, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BActivityManager", "Container operation failed", e);
         }
         return -1;
     }

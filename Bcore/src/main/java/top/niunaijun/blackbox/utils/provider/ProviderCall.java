@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils.provider;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,7 +18,7 @@ public class ProviderCall {
         try {
             return call(authority, BlackBoxCore.getContext(), methodName, arg, bundle, 5);
         } catch (IllegalAccessException e) {
-            e.printStackTrace();
+            Slog.e("ProviderCall", "Container operation failed", e);
         }
         return null;
     }
@@ -88,7 +90,7 @@ public class ProviderCall {
             try {
                 return call();
             } catch (IllegalAccessException e) {
-                e.printStackTrace();
+                Slog.e("ProviderCall", "Container operation failed", e);
             }
             return null;
         }

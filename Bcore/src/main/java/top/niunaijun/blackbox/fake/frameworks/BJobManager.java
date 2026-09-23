@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.frameworks;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.job.JobInfo;
 import android.os.RemoteException;
 
@@ -25,7 +27,7 @@ public class BJobManager extends BlackManager<IBJobManagerService> {
         try {
             return getService().schedule(info, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BJobManager", "Container operation failed", e);
         }
         return null;
     }
@@ -34,7 +36,7 @@ public class BJobManager extends BlackManager<IBJobManagerService> {
         try {
             return getService().queryJobRecord(processName, jobId, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BJobManager", "Container operation failed", e);
         }
         return null;
     }
@@ -43,7 +45,7 @@ public class BJobManager extends BlackManager<IBJobManagerService> {
         try {
             getService().cancelAll(processName, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BJobManager", "Container operation failed", e);
         }
     }
 
@@ -51,7 +53,7 @@ public class BJobManager extends BlackManager<IBJobManagerService> {
         try {
             return getService().cancel(processName, jobId, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BJobManager", "Container operation failed", e);
         }
         return -1;
     }

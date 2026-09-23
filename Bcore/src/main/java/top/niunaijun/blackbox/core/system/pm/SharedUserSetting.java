@@ -51,7 +51,7 @@ public final class SharedUserSetting implements Parcelable {
             BzFileUtils.writeParcelToOutput(parcel, fileOutputStream);
             atomicFile.finishWrite(fileOutputStream);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("SharedUserSetting", "Container operation failed", e);
             atomicFile.failWrite(fileOutputStream);
         } finally {
             parcel.recycle();

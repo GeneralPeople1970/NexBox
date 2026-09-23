@@ -18,6 +18,7 @@ import com.nexbox.app.view.main.ShortcutActivity
 object ShortcutUtil {
 
     fun createShortcut(context: Context, info: AppInfo, userID: Int) {
+        NexLog.i("Shortcut", "action=prepare package=${info.packageName} userId=$userID")
         if (ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
             val labelName = if (userID > 0) "${info.name} ($userID)" else info.name
             val intent = Intent(context, ShortcutActivity::class.java)
@@ -37,6 +38,7 @@ object ShortcutUtil {
                     val iconBitmap = try {
                         info.icon?.toBitmap()
                     } catch (e: Exception) {
+                        NexLog.w("Shortcut", "action=loadIcon package=${info.packageName} userId=$userID", e)
                         null
                     }
 
@@ -49,12 +51,16 @@ object ShortcutUtil {
                         builder.setIcon(IconCompat.createWithBitmap(iconBitmap))
                     }
 
-                    ShortcutManagerCompat.requestPinShortcut(context, builder.build(), null)
+                    NexLog.trace("Shortcut", "requestPin", "package=${info.packageName} userId=$userID") { operation ->
+                        val accepted = ShortcutManagerCompat.requestPinShortcut(context, builder.build(), null)
+                        operation.finish(accepted, "launcherRequestAccepted=$accepted userConfirmationNotObserved=true")
+                    }
                     showAllowPermissionDialog(context)
                 }
-                .setNegativeButton(R.string.cancel, null)
+                .setNegativeButton(R.string.cancel) { _, _ -> NexLog.i("Shortcut", "action=cancel package=${info.packageName} userId=$userID") }
                 .show()
         } else {
+            NexLog.w("Shortcut", "action=requestPin unsupported=true package=${info.packageName} userId=$userID")
             toast(R.string.cannot_create_shortcut)
         }
     }

@@ -1,12 +1,13 @@
 package com.nexbox.app.app
 
+import com.nexbox.app.util.NexLog
+
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -112,6 +113,7 @@ object AppFreezeButtonManager {
             return
         }
         val userId = BActivityThread.getUserId()
+        NexLog.i(TAG, "action=instantFreeze stage=requested package=$packageName userId=$userId delayMs=$INSTANT_FREEZE_DELAY_MS")
         try {
             remove(activity)
             closeGuestTask(activity)
@@ -120,16 +122,16 @@ object AppFreezeButtonManager {
                         try {
                             BlackBoxCore.get().stopPackage(packageName, userId)
                         } catch (e: Exception) {
-                            Log.e(
+                            NexLog.e(
                                     TAG,
-                                    "Instant freeze failed for $packageName userId=$userId: ${e.message}"
+                                    "Instant freeze failed for $packageName userId=$userId: ${e.message}", e
                             )
                         }
                     },
                     INSTANT_FREEZE_DELAY_MS
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Instant freeze failed for $packageName userId=$userId: ${e.message}")
+            NexLog.e(TAG, "Instant freeze failed for $packageName userId=$userId: ${e.message}", e)
         }
     }
 
@@ -137,16 +139,16 @@ object AppFreezeButtonManager {
         try {
             activity.moveTaskToBack(true)
         } catch (e: Exception) {
-            Log.w(TAG, "moveTaskToBack failed: ${e.message}")
+            NexLog.w(TAG, "moveTaskToBack failed: ${e.message}", e)
         }
         try {
             activity.finishAndRemoveTask()
         } catch (e: Exception) {
-            Log.w(TAG, "finishAndRemoveTask failed: ${e.message}")
+            NexLog.w(TAG, "finishAndRemoveTask failed: ${e.message}", e)
             try {
                 activity.finishAffinity()
             } catch (inner: Exception) {
-                Log.w(TAG, "finishAffinity failed: ${inner.message}")
+                NexLog.w(TAG, "finishAffinity failed: ${inner.message}", inner)
             }
         }
     }

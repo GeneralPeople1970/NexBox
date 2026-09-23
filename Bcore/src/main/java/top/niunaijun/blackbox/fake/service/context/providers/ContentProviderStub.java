@@ -113,7 +113,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 
                 Throwable cause = e.getCause();
                 if (isUidMismatchError(cause)) {
-                    Slog.w(TAG, "UID mismatch in ContentProvider call, returning safe default: " + cause.getMessage());
+                    Slog.w(TAG, "UID mismatch in ContentProvider call, returning safe default: " + cause.getMessage(), e);
                     return getSafeDefaultValue(methodName, method.getReturnType());
                 } else if (cause instanceof RuntimeException) {
                     String message = cause.getMessage();
@@ -131,7 +131,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                         Slog.w(TAG, "Bypassing Samsung Account child-account provider failure");
                         return synthetic;
                     }
-                    Slog.w(TAG, "Error in call method, returning safe default: " + e.getMessage());
+                    Slog.w(TAG, "Error in call method, returning safe default: " + e.getMessage(), e);
                     return getSafeDefaultValue(methodName, method.getReturnType());
                 }
                 
@@ -146,7 +146,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             
             Throwable cause = e.getCause();
             if (isUidMismatchError(cause)) {
-                Slog.w(TAG, "UID mismatch in " + methodName + ", returning safe default: " + cause.getMessage());
+                Slog.w(TAG, "UID mismatch in " + methodName + ", returning safe default: " + cause.getMessage(), e);
                 return getSafeDefaultValue(methodName, method.getReturnType());
             }
             throw e.getCause();
@@ -361,7 +361,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                         setUidMethod.invoke(attributionSource, BlackBoxCore.getHostUid());
                         Slog.d(TAG, "Fixed AttributionSource UID via setter method");
                     } catch (Exception e3) {
-                        Slog.w(TAG, "Could not fix AttributionSource UID: " + e3.getMessage());
+                        Slog.w(TAG, "Could not fix AttributionSource UID: " + e3.getMessage(), e3);
                     }
                 }
             }
@@ -377,7 +377,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error fixing AttributionSource UID: " + e.getMessage());
+            Slog.w(TAG, "Error fixing AttributionSource UID: " + e.getMessage(), e);
         }
     }
 

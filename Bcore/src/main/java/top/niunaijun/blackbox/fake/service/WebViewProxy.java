@@ -117,7 +117,7 @@ public class WebViewProxy extends ClassInvocationStub {
                         }
                     } catch (Throwable e) {
                         
-                        Slog.w(TAG, "WebView: AppCache not supported: " + e.getMessage());
+                        Slog.w(TAG, "WebView: AppCache not supported: " + e.getMessage(), e);
                     }
 
                     

@@ -2,7 +2,6 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.os.Bundle;
 import android.provider.Settings;
-import android.util.Log;
 
 import java.lang.reflect.Method;
 

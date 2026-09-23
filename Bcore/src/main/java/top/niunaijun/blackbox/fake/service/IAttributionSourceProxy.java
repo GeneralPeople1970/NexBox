@@ -58,7 +58,7 @@ public class IAttributionSourceProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error creating AttributionSource, using fallback: " + e.getMessage());
+                Slog.w(TAG, "Error creating AttributionSource, using fallback: " + e.getMessage(), e);
                 return createSafeAttributionSource(BlackBoxCore.getHostUid(), BlackBoxCore.getHostPkg());
             }
         }
@@ -97,7 +97,7 @@ public class IAttributionSourceProxy extends ClassInvocationStub {
                 
                 return null;
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create safe AttributionSource: " + e.getMessage());
+                Slog.e(TAG, "Failed to create safe AttributionSource: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -113,7 +113,7 @@ public class IAttributionSourceProxy extends ClassInvocationStub {
                 Slog.d(TAG, "Intercepting enforceCallingUid to prevent UID mismatch crashes");
                 return null; 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in enforceCallingUid hook: " + e.getMessage());
+                Slog.w(TAG, "Error in enforceCallingUid hook: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -129,7 +129,7 @@ public class IAttributionSourceProxy extends ClassInvocationStub {
                 Slog.d(TAG, "Intercepting enforceCallingUidAndPid to prevent UID mismatch crashes");
                 return null; 
             } catch (Exception e) {
-                Slog.w(TAG, "Error in enforceCallingUidAndPid hook: " + e.getMessage());
+                Slog.w(TAG, "Error in enforceCallingUidAndPid hook: " + e.getMessage(), e);
                 return null;
             }
         }
@@ -152,7 +152,7 @@ public class IAttributionSourceProxy extends ClassInvocationStub {
                 
                 return createSafeAttributionSource(BlackBoxCore.getHostUid(), BlackBoxCore.getHostPkg());
             } catch (Exception e) {
-                Slog.w(TAG, "Error in fromParcel, using fallback: " + e.getMessage());
+                Slog.w(TAG, "Error in fromParcel, using fallback: " + e.getMessage(), e);
                 return createSafeAttributionSource(BlackBoxCore.getHostUid(), BlackBoxCore.getHostPkg());
             }
         }
@@ -167,7 +167,7 @@ public class IAttributionSourceProxy extends ClassInvocationStub {
                 
                 Slog.d(TAG, "Fixed AttributionSource UID to: " + BlackBoxCore.getHostUid());
             } catch (Exception e) {
-                Slog.w(TAG, "Could not fix AttributionSource UID: " + e.getMessage());
+                Slog.w(TAG, "Could not fix AttributionSource UID: " + e.getMessage(), e);
             }
         }
         
@@ -178,7 +178,7 @@ public class IAttributionSourceProxy extends ClassInvocationStub {
                 constructor.setAccessible(true);
                 return constructor.newInstance(uid, packageName, null);
             } catch (Exception e) {
-                Slog.e(TAG, "Failed to create safe AttributionSource fallback: " + e.getMessage());
+                Slog.e(TAG, "Failed to create safe AttributionSource fallback: " + e.getMessage(), e);
                 return null;
             }
         }

@@ -92,7 +92,7 @@ public class XiaomiDeviceDetector {
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error detecting Xiaomi device: " + e.getMessage());
+            Slog.w(TAG, "Error detecting Xiaomi device: " + e.getMessage(), e);
         }
         
         sIsXiaomiDevice = false;
@@ -133,7 +133,7 @@ public class XiaomiDeviceDetector {
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting MIUI version: " + e.getMessage());
+            Slog.w(TAG, "Error getting MIUI version: " + e.getMessage(), e);
         }
         
         sMiuiVersion = "Unknown";
@@ -179,7 +179,7 @@ public class XiaomiDeviceDetector {
                 return version >= 12;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error checking MIUI version: " + e.getMessage());
+            Slog.w(TAG, "Error checking MIUI version: " + e.getMessage(), e);
         }
         
         return false;
@@ -204,7 +204,7 @@ public class XiaomiDeviceDetector {
                 return version >= 13;
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error checking MIUI version: " + e.getMessage());
+            Slog.w(TAG, "Error checking MIUI version: " + e.getMessage(), e);
         }
         
         return false;
@@ -305,7 +305,7 @@ public class XiaomiDeviceDetector {
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error checking Xiaomi system properties: " + e.getMessage());
+            Slog.w(TAG, "Error checking Xiaomi system properties: " + e.getMessage(), e);
         }
         
         return false;
@@ -367,7 +367,7 @@ public class XiaomiDeviceDetector {
             java.lang.reflect.Method getMethod = systemPropertiesClass.getMethod("get", String.class);
             return (String) getMethod.invoke(null, key);
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting system property " + key + ": " + e.getMessage());
+            Slog.w(TAG, "Error getting system property " + key + ": " + e.getMessage(), e);
             return null;
         }
     }

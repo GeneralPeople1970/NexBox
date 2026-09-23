@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nexbox.app.R
@@ -22,8 +23,11 @@ import com.nexbox.app.data.AppearanceSettings
 import com.nexbox.app.data.UiStyle
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.NexBoxTopAppBar
+import com.nexbox.app.ui.components.NexBoxSearchField
+import com.nexbox.app.ui.components.NexBoxSearchState
 import com.nexbox.app.ui.theme.NexBoxTheme
 import com.nexbox.app.util.AppListPermissionState
+import com.nexbox.app.view.list.XpForegroundHostRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,7 +37,8 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AppListUiTest {
-    @get:Rule val composeRule = createComposeRule()
+    @get:Rule(order = 0) val foreground: org.junit.rules.TestRule = XpForegroundHostRule()
+    @get:Rule(order = 1) val composeRule = createComposeRule()
 
     @Test
     fun backNavigationIsAnnouncedAsBackAndInvokesTheCallbackInBothSkins() {
@@ -55,8 +60,7 @@ class AppListUiTest {
     @Test
     fun closingTheRealSearchActionClearsTheFilterFocusAndKeyboardInBothSkins() {
         val style = mutableStateOf(UiStyle.MATERIAL3)
-        val query = mutableStateOf("hook")
-        val active = mutableStateOf(true)
+        val search = NexBoxSearchState("hook", true)
         var clearedFocus = 0
         var hiddenKeyboard = 0
         val focus = object : FocusManager {
@@ -71,25 +75,25 @@ class AppListUiTest {
             NexBoxTheme(appearance = AppearanceSettings(uiStyle = style.value)) {
                 CompositionLocalProvider(LocalFocusManager provides focus, LocalSoftwareKeyboardController provides keyboard) {
                     Column {
-                        AppSearchAction(active.value, onActiveChange = { active.value = it }, onQueryChange = { query.value = it })
-                        listOf("hook-visible", "other-visible").filter { it.contains(query.value) }.forEach { Text(it) }
+                        NexBoxSearchField(search, "Search")
+                        listOf("hook-visible", "other-visible").filter { it.contains(search.query) }.forEach { Text(it) }
                     }
                 }
             }
         }
         val closeSearch = resource(R.string.app_search_close)
         UiStyle.entries.forEachIndexed { index, skin ->
-            composeRule.runOnIdle { style.value = skin; query.value = "hook"; active.value = true }
+            composeRule.runOnIdle { style.value = skin; search.query = "hook"; search.active = true }
             composeRule.onNodeWithText("other-visible").assertDoesNotExist()
             composeRule.onNodeWithContentDescription(closeSearch).performClick()
             composeRule.runOnIdle {
-                assertEquals("", query.value)
-                assertFalse(active.value)
+                assertEquals("", search.query)
+                assertFalse(search.active)
                 assertEquals(index + 1, clearedFocus)
                 assertEquals(index + 1, hiddenKeyboard)
             }
             composeRule.onNodeWithText("other-visible").assertExists()
-            composeRule.onNodeWithContentDescription(resource(R.string.app_search_open)).assertExists()
+            composeRule.onNodeWithTag("nexbox-search").assertExists()
         }
     }
 

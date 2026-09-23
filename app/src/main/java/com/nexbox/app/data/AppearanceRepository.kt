@@ -2,6 +2,7 @@ package com.nexbox.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -98,7 +99,8 @@ class AppearanceRepository internal constructor(private val preferences: SharedP
             val previous = mutableSettings.value
             try {
                 preferences.edit().apply(edit).apply()
-            } catch (_: RuntimeException) {
+            } catch (error: RuntimeException) {
+                NexLog.e("Appearance", "action=save success=false", error)
                 mutableSettings.value = previous
                 mutableSaveErrors.tryEmit(Unit)
                 return
@@ -106,6 +108,7 @@ class AppearanceRepository internal constructor(private val preferences: SharedP
             // apply() has already updated the in-memory preference map, even when a listener is
             // scheduled for a later main-thread turn. A read failure must not discard known state.
             mutableSettings.value = readSnapshot()?.toAppearanceSettings() ?: update(previous)
+            NexLog.i("Appearance", "action=save before=$previous after=${mutableSettings.value}")
         }
     }
 
@@ -113,7 +116,8 @@ class AppearanceRepository internal constructor(private val preferences: SharedP
         // One snapshot prevents mixed versions and allows wrong-typed/corrupt keys to fall back
         // individually instead of crashing getString()/getBoolean() during application startup.
         preferences.all
-    } catch (_: RuntimeException) {
+    } catch (error: RuntimeException) {
+        NexLog.w("Appearance", "action=load usingPreviousOrDefault=true", error)
         null
     }
 

@@ -16,7 +16,6 @@ import android.os.IInterface;
 import android.os.Looper;
 import android.os.Message;
 import android.os.RemoteException;
-import android.util.Log;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -103,7 +102,7 @@ public class ActivityStack {
         if (resolveInfo == null || resolveInfo.activityInfo == null) {
             return 0;
         }
-        Log.d(TAG, "startActivityLocked : " + resolveInfo.activityInfo);
+        Slog.d(TAG, "startActivityLocked : " + resolveInfo.activityInfo);
         ActivityInfo activityInfo = resolveInfo.activityInfo;
 
         ActivityRecord sourceRecord = findActivityRecordByToken(userId, resultTo);
@@ -170,7 +169,7 @@ public class ActivityStack {
                         ActivityRecord next = targetActivityRecord.task.activities.get(i);
                         if (next != targetActivityRecord) {
                             next.finished = true;
-                            Log.d(TAG, "makerFinish: " + next.component.toString());
+                            Slog.d(TAG, "makerFinish: " + next.component.toString());
                         } else {
                             if (singleTop) {
                                 newIntentRecord = targetActivityRecord;
@@ -263,7 +262,7 @@ public class ActivityStack {
         try {
             activityRecord.processRecord.bActivityThread.handleNewIntent(activityRecord.token, intent);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("ActivityStack", "Container operation failed", e);
         }
     }
 
@@ -316,7 +315,7 @@ public class ActivityStack {
             BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).startActivity(appThread, BlackBoxCore.getHostPkg(), intent,
                     resolvedType, resultTo, resultWho, requestCode, flags, null, options);
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("ActivityStack", "Container operation failed", e);
         }
         return 0;
     }
@@ -356,7 +355,7 @@ public class ActivityStack {
             Slog.d(TAG, activityInfo + ", windowIsTranslucent: " + windowIsTranslucent
                     + ", forceOpaqueProxy: " + forceOpaqueProxy);
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("ActivityStack", "Container operation failed", e);
             shadow.setComponent(new ComponentName(BlackBoxCore.getHostPkg(), ProxyManifest.getProxyActivity(vpid)));
         } finally {
             if (typedArray != null) {
@@ -482,7 +481,7 @@ public class ActivityStack {
             record.processRecord = processRecord;
             record.task = taskRecord;
             taskRecord.addTopActivity(record);
-            Log.d(TAG, "onActivityCreated : " + record.component.toString());
+            Slog.d(TAG, "onActivityCreated : " + record.component.toString());
         }
     }
 
@@ -493,7 +492,7 @@ public class ActivityStack {
             if (activityRecord == null) {
                 return;
             }
-            Log.d(TAG, "onActivityResumed : " + activityRecord.component.toString());
+            Slog.d(TAG, "onActivityResumed : " + activityRecord.component.toString());
             activityRecord.task.removeActivity(activityRecord);
             activityRecord.task.addTopActivity(activityRecord);
         }
@@ -507,7 +506,7 @@ public class ActivityStack {
                 return;
             }
             activityRecord.finished = true;
-            Log.d(TAG, "onActivityDestroyed : " + activityRecord.component.toString());
+            Slog.d(TAG, "onActivityDestroyed : " + activityRecord.component.toString());
             activityRecord.task.removeActivity(activityRecord);
         }
     }
@@ -520,7 +519,7 @@ public class ActivityStack {
                 return;
             }
             activityRecord.finished = true;
-            Log.d(TAG, "onFinishActivity : " + activityRecord.component.toString());
+            Slog.d(TAG, "onFinishActivity : " + activityRecord.component.toString());
         }
     }
 

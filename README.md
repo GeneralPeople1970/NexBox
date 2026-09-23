@@ -10,7 +10,7 @@
 GMS 管理及 Xposed Java Hook。界面使用 Jetpack Compose，支持 Material 3 / Miuix 与底栏玻璃。
 
 [下载 1.0](https://github.com/GeneralPeople1970/NexBox/releases/tag/v1.0) ·
-Android 12+ · ARM 64/32 位 · 显示版本 1.0，版本码 102。
+Android 12+ · ARM 64/32 位 · 源码版本 1.1，版本码 103。
 
 ## 模块
 
@@ -38,10 +38,40 @@ Xposed 支持传统 API 93 / 现代 API 101–102，仅作用于分身应用，�
 
 Linux/macOS 使用 `bash ./gradlew`。APK 输出到 `build/debug` 与 `build/release`，默认按 ABI 拆分并提供通用包；
 加 `-PnexboxAbis=arm64-v8a` 或 `-PnexboxAbis=armeabi-v7a` 可仅编译单一架构。
-文件名统一为 `NexBox-<版本>-<架构>-<debug或release>.apk`，例如 `NexBox-1.0-arm64-v8a-debug.apk`；
+文件名统一为 `NexBox-<版本>-<架构>-<debug或release>.apk`，例如 `NexBox-1.1-arm64-v8a-debug.apk`；
 架构使用 `arm64-v8a`、`armeabi-v7a` 或 `universal`。
 正式签名优先读取环境变量，其次读取 `local.properties`；未配置有效密钥库时会警告并回退 Debug 签名，该包只供测试。
 不同签名不能直接覆盖安装；不要为换包而直接卸载含重要分身数据的旧版本。
+
+### Debug 自检与定位
+
+使用 Python 3.11+、JDK 21 和上述 Android 工具链：
+
+```powershell
+python scripts/verify_debug.py --abi arm64-v8a
+```
+
+找不到 JDK 时加 `--java-home "你的 JDK 21 目录"`；`--abi all` 检查两种 ARM 架构。
+多个会话同时工作时加 `--isolated`，在忽略的 `.tmp_debug_*` 源码快照中独立构建，避免争抢输出目录；
+快照路径与指纹写入报告并保留供重跑，不复制签名密钥或本地签名配置。
+入口依次做工具链检查、三个模块的 JVM 测试、宿主/设备测试 APK 编译、原生符号核对。
+每轮生成独立的 `build/debug-verification/<runId>/summary.md` 和 `report.json`，保留失败阶段、
+测试类/方法、完整命令输出、堆栈及单用例重跑命令；不会把旧 XML、空测试或超时记作通过。
+APK 副本与 SHA-256 一起留存；`native-symbols.zip` 按 ELF build ID 匹配 Bcore、Xposed 与 LSPlant
+的源码行符号，供 NDK `llvm-addr2line -C -f -e <解压后的 ABI/libxxx.so> <崩溃 pc 偏移>` 定位。
+预编译 Dobby、libc++ 和系统库不保证有源码符号。Debug Bcore 保留符号和栈帧，Release 配置不变。
+
+默认不连接设备，也不声称真机测试通过。在专用测试设备上确认签名、手动安装该轮保存的宿主及测试 APK 后：
+
+```powershell
+python scripts/verify_debug.py --reuse-build build/debug-verification/<runId>/report.json --device <设备序列号> --device-suite both
+```
+
+`contracts`（默认）仅做只读包结构、Parcelable 与服务恢复合约；`native` 跑独立 ART Hook 自测；
+`both` 执行两组。安装包哈希不匹配、ADB 未授权、架构不符、runner 崩溃、空选择与超时均明确失败，
+跳过用例单独统计。入口不安装/卸载应用、不清数据、不修改日志开关，也不运行日志页面测试。
+设备报告只留本地，不自动上传。真实 guest 生命周期与第三方应用兼容性仍需 NexProbe 专项验收。
+诊断工具自身的回归测试：`python -m unittest discover -s scripts/tests -v`。
 
 ### GitHub Actions
 
@@ -52,7 +82,7 @@ Linux/macOS 使用 `bash ./gradlew`。APK 输出到 `build/debug` 与 `build/rel
 
 - Debug：`arm64-v8a`、`armeabi-v7a`、`universal`。
 - Release：`arm64-v8a`、`armeabi-v7a`、`universal`，保留优化和混淆。
-- 统一命名为 `NexBox-<版本>-<架构>-<debug或release>.apk`，例如 `NexBox-1.0-universal-release.apk`。
+- 统一命名为 `NexBox-<版本>-<架构>-<debug或release>.apk`，例如 `NexBox-1.1-universal-release.apk`。
 
 当前所有包只供测试：工作流显式传入 `-PnexboxTestSigning=true`，六个 APK 共用该运行器的临时 Debug 密钥，
 不读取本地或环境变量中的正式签名，不需要 Actions signing Secrets。不同运行的测试签名可能变化，
@@ -72,6 +102,21 @@ Linux/macOS 使用 `bash ./gradlew`。APK 输出到 `build/debug` 与 `build/rel
 同一发布中包含六个 APK、`SHA256SUMS`、构建信息和 Release 混淆映射。
 Actions Artifact 保留 7 天；**Release 附件不随该期限过期**，保留发布和附件即可继续下载。
 Android 12+ 不等于只支持 64 位；32 位包需要支持 32 位的系统，当前容器不能跨位数运行含原生库的应用。
+
+## 日志排障
+
+入口是「设置 → 关于 → 日志调试」。本地记录与 ADB 输出独立、默认关闭，复现问题前按需开启。
+宿主操作、Bcore、原生层与 Xposed 运行时使用同一条受控日志通道；不抓取分身应用自身或系统 Logcat。
+日志包含进程、线程、会话，关键操作另带操作 ID、分身编号/代次、结果与耗时，支持等级和关键词筛选。
+
+- 「导出全部」只分享本次内存记录；「导出诊断包」另含轮转历史、已记录的崩溃、版本/设备环境和系统维护的退出原因。
+- 本地历史为 4 × 1 MiB，崩溃文件最多 10 份；清空包含旧版本地日志，不清理系统记录或已分享到其他应用的副本。
+- 敏感标识、认证信息、URI 参数、个人路径与坐标会脱敏；高频 DEBUG/VERBOSE 限频，并报告丢弃/恢复情况。分享前仍应检查内容。
+- ADB 使用 `adb logcat -s NexBox`；日志不自动上传，诊断目录不进入 Android 云备份或设备迁移。
+
+设备回归可用 `-PnexboxLogTest=true` 构建独立的 `com.nexbox.app.logtest` 宿主，避免覆盖正式签名包。
+`DiagnosticRelayTest` 在该独立包中验证跨进程、原生、崩溃与导出链路；`LogScreenUiTest` 使用隔离状态。
+这些测试不安装测试分身，分身内部行为继续由独立测试应用负责。
 
 ## 仓库范围
 

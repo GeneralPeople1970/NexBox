@@ -1,5 +1,4 @@
 #include <jni.h>
-#include <android/log.h>
 #include <dobby.h>
 #include <lsplant.hpp>
 #include <mutex>
@@ -11,6 +10,18 @@ namespace {
 bool initialized = false;
 void* art_handle = nullptr; // Resolvers retained by LSPlant must outlive JNI_OnLoad.
 std::mutex symbol_mutex;
+
+void report_initialization_failure(JNIEnv* env, jclass bridge, const char* detail, jthrowable failure = nullptr) {
+    auto report = env->GetStaticMethodID(bridge, "reportInitializationFailure", "(Ljava/lang/String;Ljava/lang/Throwable;)V");
+    if (report == nullptr) { env->ExceptionClear(); return; }
+    auto message = env->NewStringUTF(detail);
+    if (message != nullptr) {
+        env->CallStaticVoidMethod(bridge, report, message, failure);
+        env->DeleteLocalRef(message);
+    }
+    // Reporting is best-effort and must not replace the original initialization result.
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
 
 void* resolve(const std::string_view name, bool prefix) {
     std::lock_guard lock(symbol_mutex);
@@ -133,8 +144,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         return JNI_ERR;
     art_handle = xdl_open("libart.so", XDL_DEFAULT);
     if (!art_handle) {
-        __android_log_print(ANDROID_LOG_ERROR, "NexBox-Xposed",
-                            "xdl_open(libart.so) failed; cannot resolve ART symbols");
+        report_initialization_failure(env, bridge, "xdl_open(libart.so) failed; cannot resolve ART symbols");
+        env->DeleteLocalRef(bridge);
         return JNI_VERSION_1_6; // Java reports failure, not a fake loaded state.
     }
     try {
@@ -151,17 +162,18 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         if (!initialized) {
             // Init returns false (no throw) when it cannot verify/patch ART — most often because the
             // process runs under ARM binary translation (x86 emulator) so Dobby cannot hook the real ART.
-            __android_log_print(ANDROID_LOG_ERROR, "NexBox-Xposed",
-                                "lsplant::Init returned false; inline ART hooks unavailable "
-                                "(commonly x86 emulator ARM translation — use a physical arm64 device)");
+            if (!env->ExceptionCheck()) report_initialization_failure(env, bridge,
+                    "lsplant::Init returned false; inline ART hooks unavailable (verify on a native ARM device)");
         }
     } catch (...) {
         initialized = false;
-        __android_log_print(ANDROID_LOG_ERROR, "NexBox-Xposed", "LSPlant initialization failed");
+        if (!env->ExceptionCheck()) report_initialization_failure(env, bridge, "LSPlant initialization failed");
     }
     if (env->ExceptionCheck()) {
-        env->ExceptionDescribe();
+        auto failure = env->ExceptionOccurred();
         env->ExceptionClear();
+        report_initialization_failure(env, bridge, "Java exception during LSPlant initialization", failure);
+        if (failure != nullptr) env->DeleteLocalRef(failure);
         initialized = false;
     }
     env->DeleteLocalRef(bridge);

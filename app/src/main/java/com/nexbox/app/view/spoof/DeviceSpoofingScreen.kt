@@ -1,5 +1,7 @@
 package com.nexbox.app.view.spoof
 
+import com.nexbox.app.util.NexLog
+
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -139,14 +141,17 @@ fun DeviceSpoofingScreen(
             Button(
                 onClick = {
                     if (manufacturer.isBlank() || model.isBlank()) {
+                        NexLog.w("DeviceProfile", "action=save rejected=missing_fields userId=$userId")
                         Toast.makeText(context, context.getString(R.string.device_spoofing_fill_required), Toast.LENGTH_SHORT).show()
                         return@Button
                     }
                     if (!DeviceSpoofManager.isValidAndroidId(androidId)) {
+                        NexLog.w("DeviceProfile", "action=save rejected=invalid_identifier userId=$userId")
                         Toast.makeText(context, context.getString(R.string.device_spoofing_invalid_android_id), Toast.LENGTH_SHORT).show()
                         return@Button
                     }
                     if (draftProfile.simProfile.validationError() != null) {
+                        NexLog.w("DeviceProfile", "action=save rejected=invalid_sim_profile userId=$userId")
                         Toast.makeText(context, R.string.sim_profile_invalid, Toast.LENGTH_SHORT).show()
                         return@Button
                     }
@@ -166,6 +171,7 @@ fun DeviceSpoofingScreen(
                 OutlinedButton(
                     onClick = {
                         val randomProfile = DeviceSpoofManager.randomizeIdentifiers(draftProfile)
+                        NexLog.i("DeviceProfile", "action=randomizeIdentifiers userId=$userId draftOnly=true")
                         draftProfile = randomProfile
                         androidId = randomProfile.androidId
                     },

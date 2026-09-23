@@ -5,7 +5,6 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
-import android.util.Log;
 
 import java.io.File;
 import java.io.IOException;
@@ -87,7 +86,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to initialize fallback class loaders: " + e.getMessage());
+            Slog.w(TAG, "Failed to initialize fallback class loaders: " + e.getMessage(), e);
         }
     }
 
@@ -121,7 +120,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
                     return result;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "ClassLoader: loadClass failed for " + className + ", trying fallbacks: " + e.getMessage());
+                Slog.w(TAG, "ClassLoader: loadClass failed for " + className + ", trying fallbacks: " + e.getMessage(), e);
             }
             
             
@@ -167,7 +166,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
                     return result;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "ClassLoader: findClass failed for " + className + ", trying fallbacks: " + e.getMessage());
+                Slog.w(TAG, "ClassLoader: findClass failed for " + className + ", trying fallbacks: " + e.getMessage(), e);
             }
             
             
@@ -213,7 +212,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
                     return result;
                 }
             } catch (Exception e) {
-                Slog.w(TAG, "ClassLoader: forName failed for " + className + ", trying fallbacks: " + e.getMessage());
+                Slog.w(TAG, "ClassLoader: forName failed for " + className + ", trying fallbacks: " + e.getMessage(), e);
             }
             
             
@@ -255,7 +254,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
             try {
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "DexFile: openDexFile failed for " + sourceFile + ", returning null: " + e.getMessage());
+                Slog.w(TAG, "DexFile: openDexFile failed for " + sourceFile + ", returning null: " + e.getMessage(), e);
                 return null; 
             }
         }
@@ -290,7 +289,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
                     }
                 }
                 
-                Slog.w(TAG, "DexPathList: loadDexFile failed, returning null: " + e.getMessage());
+                Slog.w(TAG, "DexPathList: loadDexFile failed, returning null: " + e.getMessage(), e);
                 return null; 
             }
         }
@@ -336,7 +335,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
                 }
                 
             } catch (Exception ex) {
-                Slog.w(TAG, "Error extracting corrupted file path: " + ex.getMessage());
+                Slog.w(TAG, "Error extracting corrupted file path: " + ex.getMessage(), ex);
             }
             
             return null;
@@ -387,7 +386,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
             return true;
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error validating DEX file " + sourceFile + ": " + e.getMessage());
+            Slog.w(TAG, "Error validating DEX file " + sourceFile + ": " + e.getMessage(), e);
             sDexFileCache.put(sourceFile, false);
             return false;
         }
@@ -424,7 +423,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error recovering DEX file: " + e.getMessage());
+            Slog.w(TAG, "Error recovering DEX file: " + e.getMessage(), e);
         }
         
         return null;
@@ -447,7 +446,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error finding alternative APK file: " + e.getMessage());
+            Slog.w(TAG, "Error finding alternative APK file: " + e.getMessage(), e);
         }
         return null;
     }
@@ -466,7 +465,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error recovering DexPathList: " + e.getMessage());
+            Slog.w(TAG, "Error recovering DexPathList: " + e.getMessage(), e);
         }
         return null;
     }
@@ -479,7 +478,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
             Slog.d(TAG, "Creating fallback DexPathList with: " + fallbackApk);
             return null; 
         } catch (Exception e) {
-            Slog.w(TAG, "Error creating fallback DexPathList: " + e.getMessage());
+            Slog.w(TAG, "Error creating fallback DexPathList: " + e.getMessage(), e);
             return null;
         }
     }

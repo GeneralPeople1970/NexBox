@@ -7,7 +7,6 @@ import android.content.pm.ServiceInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Message;
-import android.util.Log;
 
 import androidx.annotation.NonNull;
 
@@ -193,7 +192,7 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 BRActivityClientActivityClientControllerSingleton.get(o)._set_mKnownInstance(iActivityClientProxy.getProxyInvocation());
             }
         } catch (Throwable t) {
-            t.printStackTrace();
+            Slog.e("HCallbackProxy", "Container operation failed", t);
         }
     }
 }

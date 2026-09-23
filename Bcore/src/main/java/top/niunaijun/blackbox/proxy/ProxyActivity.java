@@ -3,7 +3,6 @@ package top.niunaijun.blackbox.proxy;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
-import android.util.Log;
 
 import androidx.annotation.Nullable;
 
@@ -24,7 +23,7 @@ public class ProxyActivity extends Activity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        Log.d(TAG, "onCreate");
+        Slog.d(TAG, "onCreate");
         finish();
 
         HookManager.get().checkEnv(HCallbackProxy.class);

@@ -1,9 +1,9 @@
 package top.niunaijun.blackbox.xposed;
 
+
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.os.ParcelFileDescriptor;
-import android.util.Log;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
@@ -37,8 +37,8 @@ final class ModernXposedInterface implements XposedInterface {
     @Override public ApplicationInfo getModuleApplicationInfo() { return new ApplicationInfo(moduleInfo); }
     @Override public void log(int priority, String tag, String msg) { log(priority, tag, msg, null); }
     @Override public void log(int priority, String tag, String msg, Throwable tr) {
-        Log.println(priority, tag == null ? "NexBox-Xposed" : tag,
-                "[" + moduleInfo.packageName + "] " + msg + (tr == null ? "" : "\n" + Log.getStackTraceString(tr)));
+        RuntimeLog.write(priority, tag == null ? "NexBox-Xposed" : tag,
+                "[" + moduleInfo.packageName + "] " + msg, tr);
     }
     @Override public SharedPreferences getRemotePreferences(String group) { throw noRemote(); }
     @Override public String[] listRemoteFiles() { throw noRemote(); }

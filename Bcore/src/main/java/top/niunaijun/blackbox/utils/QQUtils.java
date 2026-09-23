@@ -1,7 +1,8 @@
 package top.niunaijun.blackbox.utils;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.content.Context;
-import android.util.Log;
 
 import java.lang.reflect.Field;
 
@@ -13,9 +14,9 @@ public class QQUtils {
             Field uin_reportlog_level = aClass.getDeclaredField("UIN_REPORTLOG_LEVEL");
             uin_reportlog_level.setAccessible(true);
             uin_reportlog_level.set(null, 1000);
-            Log.d("QQUtils", "hackLog: success");
+            Slog.d("QQUtils", "hackLog: success");
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("QQUtils", "Container operation failed", e);
         }
     }
 }

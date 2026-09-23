@@ -89,7 +89,7 @@ public class ActivityManagerCommonProxy {
                             }
                         }
                     } catch (Exception e) {
-                        Slog.w(TAG, "Could not verify if this is BlackBox app: " + e.getMessage());
+                        Slog.w(TAG, "Could not verify if this is BlackBox app: " + e.getMessage(), e);
                     }
                 }
                 

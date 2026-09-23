@@ -35,7 +35,7 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
             try {
                 BRAppOpsManager.get(appOpsManager)._set_mService(getProxyInvocation());
             } catch (Exception e) {
-                e.printStackTrace();
+                Slog.e("IAppOpsManagerProxy", "Container operation failed", e);
             }
         }
         replaceSystemService(Context.APP_OPS_SERVICE);

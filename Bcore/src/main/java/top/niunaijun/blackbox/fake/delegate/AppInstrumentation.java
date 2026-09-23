@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.delegate;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
@@ -14,7 +16,6 @@ import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.text.TextUtils;
-import android.util.Log;
 
 import java.lang.reflect.Field;
 import java.util.Locale;
@@ -67,7 +68,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             mBaseInstrumentation = (Instrumentation) mInstrumentation;
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInstrumentation(this);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("AppInstrumentation", "Container operation failed", e);
         }
     }
 
@@ -115,7 +116,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     }
 
     private void checkActivity(Activity activity) {
-        Log.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
+        Slog.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
         HackAppUtils.enableQQLogOutput(activity.getPackageName(), activity.getClassLoader());
         checkHCallback();
         HookManager.get().checkEnv(IActivityClientProxy.class);
@@ -210,11 +211,11 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
             boolean patched = forceResourcesOnContextChain(activity, packageRes);
             if (patched) {
-                Log.w(TAG, "Auto-repaired resource context for pkg=" + pkg + " activity=" + activity.getClass().getName());
+                Slog.w(TAG, "Auto-repaired resource context for pkg=" + pkg + " activity=" + activity.getClass().getName());
             }
         } catch (PackageManager.NameNotFoundException ignored) {
         } catch (Throwable t) {
-            Log.w(TAG, "Failed to auto-repair resource context for " + pkg, t);
+            Slog.w(TAG, "Failed to auto-repair resource context for " + pkg, t);
         }
     }
 
@@ -307,11 +308,11 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             Throwable error
     ) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         if (error != null) {
-            Log.w(TAG, "Application init failed for package=" + packageName
+            Slog.w(TAG, "Application init failed for package=" + packageName
                     + ", class=" + originalClassName
                     + ", switching to plain Application via " + reason, error);
         } else {
-            Log.w(TAG, "Using plain Application for package=" + packageName
+            Slog.w(TAG, "Using plain Application for package=" + packageName
                     + ", class=" + originalClassName
                     + " due to " + reason);
         }
@@ -459,9 +460,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             Locale stableLocale = Locale.US;
             newConfig.setLocale(stableLocale);
             res.updateConfiguration(newConfig, res.getDisplayMetrics());
-            Log.w(TAG, "Applied stable-locale resource fallback for package=" + pkg);
+            Slog.w(TAG, "Applied stable-locale resource fallback for package=" + pkg);
         } catch (Throwable t) {
-            Log.w(TAG, "Failed to apply stable-locale resource fallback for package=" + pkg, t);
+            Slog.w(TAG, "Failed to apply stable-locale resource fallback for package=" + pkg, t);
         }
     }
 
@@ -481,9 +482,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             if (loadedApk != null) {
                 setFieldIfPresent(loadedApk, "mResources", safe);
             }
-            Log.w(TAG, "Installed package-root SafeResources for package=" + pkg + " class=" + safe.getClass().getName());
+            Slog.w(TAG, "Installed package-root SafeResources for package=" + pkg + " class=" + safe.getClass().getName());
         } catch (Throwable t) {
-            Log.w(TAG, "Failed to install package-root SafeResources for package=" + pkg, t);
+            Slog.w(TAG, "Failed to install package-root SafeResources for package=" + pkg, t);
         }
     }
 

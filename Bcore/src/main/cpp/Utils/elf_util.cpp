@@ -11,7 +11,7 @@
 
 using namespace SandHook;
 #define LOG_TAG "ELF_UTIL"
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) nexbox_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 template<typename T>
 inline constexpr auto offsetOf(ElfW(Ehdr) *head, ElfW(Off) off) {

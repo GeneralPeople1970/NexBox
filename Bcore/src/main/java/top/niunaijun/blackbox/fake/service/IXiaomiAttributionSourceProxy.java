@@ -59,7 +59,7 @@ public class IXiaomiAttributionSourceProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Xiaomi AttributionSource constructor hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Xiaomi AttributionSource constructor hook: " + e.getMessage(), e);
                 
                 return AttributionSourceUtils.createSafeAttributionSource();
             }
@@ -104,7 +104,7 @@ public class IXiaomiAttributionSourceProxy extends ClassInvocationStub {
                 
                 return result;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in Xiaomi fromParcel hook: " + e.getMessage());
+                Slog.w(TAG, "Error in Xiaomi fromParcel hook: " + e.getMessage(), e);
                 
                 return AttributionSourceUtils.createSafeAttributionSource();
             }

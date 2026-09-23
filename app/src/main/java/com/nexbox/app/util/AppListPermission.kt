@@ -14,11 +14,62 @@ import kotlinx.coroutines.CancellationException
 
 internal enum class AppListPermissionState { GRANTED, DENIED, UNKNOWN }
 
-/** QUERY_ALL_PACKAGES is not a runtime permission: this helper only inspects it and opens settings. */
-internal object AppListPermission {
-    fun read(context: Context): AppListPermissionState = inspect(Build.VERSION.SDK_INT) {
-        context.checkSelfPermission(Manifest.permission.QUERY_ALL_PACKAGES) == PackageManager.PERMISSION_GRANTED
+internal enum class MiuiAppListPermission { UNSUPPORTED, GRANTED, DENIED, UNKNOWN }
+
+internal data class HostAppListAccess(val native: AppListPermissionState, val miui: MiuiAppListPermission) {
+    // Unsupported ROMs retain Android's native package visibility behavior, even if its bit is unreadable.
+    val canEnumerate: Boolean get() = miui == MiuiAppListPermission.UNSUPPORTED || miui == MiuiAppListPermission.GRANTED
+    val state: AppListPermissionState get() = when (miui) {
+        MiuiAppListPermission.DENIED -> AppListPermissionState.DENIED
+        MiuiAppListPermission.UNKNOWN -> AppListPermissionState.UNKNOWN
+        else -> native
     }
+}
+
+internal class HostAppListAccessException(val access: HostAppListAccess) : SecurityException("Application list permission required")
+
+/** QUERY_ALL_PACKAGES stays a manifest permission; only the capability-detected OEM permission is requested. */
+internal object AppListPermission {
+    const val MIUI_PERMISSION = "com.android.permission.GET_INSTALLED_APPS"
+
+    fun read(context: Context): AppListPermissionState = access(context).state
+
+    @Suppress("DEPRECATION")
+    fun access(context: Context): HostAppListAccess = HostAppListAccess(
+        native = inspect(Build.VERSION.SDK_INT) {
+            context.checkSelfPermission(Manifest.permission.QUERY_ALL_PACKAGES) == PackageManager.PERMISSION_GRANTED
+        },
+        miui = inspectMiui(supported = {
+            try { context.packageManager.getPermissionInfo(MIUI_PERMISSION, 0); true }
+            catch (_: PackageManager.NameNotFoundException) { false }
+        }, granted = { context.checkSelfPermission(MIUI_PERMISSION) == PackageManager.PERMISSION_GRANTED })
+    )
+
+    internal fun inspectMiui(supported: () -> Boolean, granted: () -> Boolean): MiuiAppListPermission = try {
+        if (!supported()) MiuiAppListPermission.UNSUPPORTED
+        else if (granted()) MiuiAppListPermission.GRANTED else MiuiAppListPermission.DENIED
+    } catch (e: CancellationException) { throw e }
+    catch (_: Exception) { MiuiAppListPermission.UNKNOWN }
+
+    fun requireHostAccess(context: Context) {
+        val access = access(context)
+        if (!access.canEnumerate) {
+            NexLog.w("Permissions", "action=enumerateApps rejected=true native=${access.native} vendor=${access.miui}")
+            throw HostAppListAccessException(access)
+        }
+    }
+
+    fun wasRequested(context: Context): Boolean = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        .all["miui_app_list_requested"] as? Boolean ?: false
+
+    fun markRequested(context: Context) {
+        NexLog.i("Permissions", "action=requestHostAppList")
+        context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE).edit()
+            .putBoolean("miui_app_list_requested", true).apply()
+    }
+
+    fun canRequest(context: Context): Boolean = !wasRequested(context) ||
+        context.activity()?.shouldShowRequestPermissionRationale(MIUI_PERMISSION) == true
 
     /** An unreadable vendor permission state is not evidence of a denial. */
     fun inspect(sdkInt: Int, isGranted: () -> Boolean): AppListPermissionState {
@@ -84,10 +135,12 @@ internal object AppListPermission {
         for (target in targets) {
             try {
                 start(target)
+                NexLog.i("Permissions", "action=openSettings target=$target dispatched=true")
                 return true
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                NexLog.w("Permissions", "action=openSettings target=$target fallback=true", error)
                 // ActivityNotFoundException and SecurityException are normal on other ROM versions.
             }
         }
@@ -98,5 +151,11 @@ internal object AppListPermission {
         is Activity -> true
         is ContextWrapper -> baseContext !== this && baseContext.hasActivity()
         else -> false
+    }
+
+    private tailrec fun Context.activity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> if (baseContext !== this) baseContext.activity() else null
+        else -> null
     }
 }

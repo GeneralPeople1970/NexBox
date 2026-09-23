@@ -59,7 +59,7 @@ public class ContextCompat {
             try {
                 context.getPackageManager();
             } catch (Throwable e) {
-                e.printStackTrace();
+                Slog.e("ContextCompat", "Container operation failed", e);
             }
 
             String contextPkg = null;
@@ -119,7 +119,7 @@ public class ContextCompat {
             try {
                 BRContentResolver.get(context.getContentResolver())._set_mPackageName(pkg);
             } catch (Exception e) {
-                Slog.w(TAG, "Failed to fix content resolver: " + e.getMessage());
+                Slog.w(TAG, "Failed to fix content resolver: " + e.getMessage(), e);
             }
 
             try {
@@ -134,11 +134,11 @@ public class ContextCompat {
 
                 fixAttributionSourceState(BRContextImpl.get(context).getAttributionSource(), pkg, uid);
             } catch (Exception e) {
-                Slog.w(TAG, "Failed to fix attribution source state: " + e.getMessage());
+                Slog.w(TAG, "Failed to fix attribution source state: " + e.getMessage(), e);
             }
         } catch (Exception e) {
-            Slog.e(TAG, "Error in ContextCompat.fix: " + e.getMessage());
-            e.printStackTrace();
+            Slog.e(TAG, "Error in ContextCompat.fix: " + e.getMessage(), e);
+            Slog.e("ContextCompat", "Container operation failed", e);
         }
     }
 

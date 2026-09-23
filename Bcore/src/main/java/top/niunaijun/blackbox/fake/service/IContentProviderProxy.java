@@ -45,7 +45,7 @@ public class IContentProviderProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in query hook: " + e.getMessage());
+                Slog.w(TAG, "Error in query hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -64,7 +64,7 @@ public class IContentProviderProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in insert hook: " + e.getMessage());
+                Slog.w(TAG, "Error in insert hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -83,7 +83,7 @@ public class IContentProviderProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in update hook: " + e.getMessage());
+                Slog.w(TAG, "Error in update hook: " + e.getMessage(), e);
                 
                 return 0;
             }
@@ -102,7 +102,7 @@ public class IContentProviderProxy extends ClassInvocationStub {
                 
                 return method.invoke(who, args);
             } catch (Exception e) {
-                Slog.w(TAG, "Error in delete hook: " + e.getMessage());
+                Slog.w(TAG, "Error in delete hook: " + e.getMessage(), e);
                 
                 return 0;
             }
@@ -129,7 +129,7 @@ public class IContentProviderProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in call hook: " + e.getMessage());
+                Slog.w(TAG, "Error in call hook: " + e.getMessage(), e);
                 
                 return null;
             }
@@ -156,7 +156,7 @@ public class IContentProviderProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getString hook: " + e.getMessage());
+                Slog.w(TAG, "Error in getString hook: " + e.getMessage(), e);
                 
                 return "";
             }
@@ -183,7 +183,7 @@ public class IContentProviderProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getStringForUser hook: " + e.getMessage());
+                Slog.w(TAG, "Error in getStringForUser hook: " + e.getMessage(), e);
                 
                 return "";
             }

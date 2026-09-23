@@ -1,7 +1,8 @@
 package top.niunaijun.blackbox.fake.hook;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.text.TextUtils;
-import android.util.Log;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -75,7 +76,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 try {
                     addMethodHook(name, (MethodHook) clazz.newInstance());
                 } catch (Throwable t) {
-                    t.printStackTrace();
+                    Slog.e("ClassInvocationStub", "Container operation failed", t);
                 }
             }
         }
@@ -86,7 +87,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 try {
                     addMethodHook(name, (MethodHook) clazz.newInstance());
                 } catch (Throwable t) {
-                    t.printStackTrace();
+                    Slog.e("ClassInvocationStub", "Container operation failed", t);
                 }
             }
         }

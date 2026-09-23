@@ -30,7 +30,7 @@ public class AttributionSourceUtils {
                     fixAttributionSourceUid(arg);
                     Slog.d(TAG, "Fixed AttributionSource UID in method arguments");
                 } catch (Exception e) {
-                    Slog.w(TAG, "Failed to fix AttributionSource in args: " + e.getMessage());
+                    Slog.w(TAG, "Failed to fix AttributionSource in args: " + e.getMessage(), e);
                 }
             }
         }
@@ -42,7 +42,7 @@ public class AttributionSourceUtils {
                 try {
                     fixAttributionSourceInBundle(arg);
                 } catch (Exception e) {
-                    Slog.w(TAG, "Failed to fix AttributionSource in Bundle: " + e.getMessage());
+                    Slog.w(TAG, "Failed to fix AttributionSource in Bundle: " + e.getMessage(), e);
                 }
             }
         }
@@ -96,7 +96,7 @@ public class AttributionSourceUtils {
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error fixing AttributionSource UID: " + e.getMessage());
+            Slog.w(TAG, "Error fixing AttributionSource UID: " + e.getMessage(), e);
         }
     }
 
@@ -123,7 +123,7 @@ public class AttributionSourceUtils {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error fixing AttributionSource in Bundle: " + e.getMessage());
+            Slog.w(TAG, "Error fixing AttributionSource in Bundle: " + e.getMessage(), e);
         }
     }
 
@@ -151,14 +151,14 @@ public class AttributionSourceUtils {
                     
                     fixAttributionSourceUid(attributionSource);
                 } catch (Exception e2) {
-                    Slog.w(TAG, "Could not create safe AttributionSource: " + e2.getMessage());
+                    Slog.w(TAG, "Could not create safe AttributionSource: " + e2.getMessage(), e2);
                     return null;
                 }
             }
             
             return attributionSource;
         } catch (Exception e) {
-            Slog.w(TAG, "Error creating safe AttributionSource: " + e.getMessage());
+            Slog.w(TAG, "Error creating safe AttributionSource: " + e.getMessage(), e);
             return null;
         }
     }
@@ -195,7 +195,7 @@ public class AttributionSourceUtils {
             return true;
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error validating AttributionSource: " + e.getMessage());
+            Slog.w(TAG, "Error validating AttributionSource: " + e.getMessage(), e);
             return false;
         }
     }

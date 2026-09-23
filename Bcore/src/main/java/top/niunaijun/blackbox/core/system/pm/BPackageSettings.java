@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.core.system.pm;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.AtomicFile;
@@ -99,7 +101,7 @@ public class BPackageSettings implements Parcelable {
                 atomicFile.finishWrite(fileOutputStream);
                 return true;
             } catch (Throwable e) {
-                e.printStackTrace();
+                Slog.e("BPackageSettings", "Container operation failed", e);
                 atomicFile.failWrite(fileOutputStream);
                 return false;
             } finally {

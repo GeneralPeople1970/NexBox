@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.core;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
@@ -146,7 +148,7 @@ public class IOCore {
             }
             proc(rule);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("IOCore", "Container operation failed", e);
         }
         for (String key : rule.keySet()) {
             get().addRedirect(key, rule.get(key));

@@ -108,7 +108,7 @@ public final class FakeLocationPendingIntentDispatcher {
             try {
                 loc = BLocationManager.get().getLocation(r.userId, r.packageName);
             } catch (Throwable t) {
-                Slog.w(TAG, "getLocation failed: " + t.getMessage());
+                Slog.w(TAG, "getLocation failed: " + t.getMessage(), t);
                 continue;
             }
             if (loc == null) {
@@ -140,7 +140,7 @@ public final class FakeLocationPendingIntentDispatcher {
                 // App unregistered/died; drop it.
                 RECORDS.remove(pi);
             } catch (Throwable t) {
-                Slog.w(TAG, "PendingIntent send failed: " + t.getMessage());
+                Slog.w(TAG, "PendingIntent send failed: " + t.getMessage(), t);
             }
         }
     }

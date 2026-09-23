@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.app.dispatcher;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -63,7 +65,7 @@ public class AppServiceDispatcher {
             record.addBinder(intent, iBinder);
             return iBinder;
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("AppServiceDispatcher", "Container operation failed", e);
         }
         return null;
     }
@@ -86,7 +88,7 @@ public class AppServiceDispatcher {
             BlackBoxCore.getBActivityManager().onStartCommand(proxyIntent, stubRecord.mUserId);
             return i;
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("AppServiceDispatcher", "Container operation failed", e);
         }
         return START_NOT_STICKY;
     }
@@ -97,7 +99,7 @@ public class AppServiceDispatcher {
                 try {
                     record.getService().onDestroy();
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    Slog.e("AppServiceDispatcher", "Container operation failed", e);
                 }
             }
         }
@@ -111,7 +113,7 @@ public class AppServiceDispatcher {
                 try {
                     record.getService().onConfigurationChanged(newConfig);
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    Slog.e("AppServiceDispatcher", "Container operation failed", e);
                 }
             }
         }
@@ -124,7 +126,7 @@ public class AppServiceDispatcher {
                 try {
                     record.getService().onLowMemory();
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    Slog.e("AppServiceDispatcher", "Container operation failed", e);
                 }
             }
         }
@@ -137,7 +139,7 @@ public class AppServiceDispatcher {
                 try {
                     record.getService().onTrimMemory(level);
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    Slog.e("AppServiceDispatcher", "Container operation failed", e);
                 }
             }
         }
@@ -176,7 +178,7 @@ public class AppServiceDispatcher {
 
             }
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("AppServiceDispatcher", "Container operation failed", e);
         }
         return false;
     }
@@ -204,7 +206,7 @@ public class AppServiceDispatcher {
                     mService.remove(new Intent.FilterComparison(intent));
                 }
             } catch (Throwable e) {
-                e.printStackTrace();
+                Slog.e("AppServiceDispatcher", "Container operation failed", e);
             }
         }
     }

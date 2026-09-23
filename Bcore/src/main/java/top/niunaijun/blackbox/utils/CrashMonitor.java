@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.xposed.RuntimeLog;
 import top.niunaijun.blackbox.app.BActivityThread;
 
 
@@ -130,7 +131,7 @@ public class CrashMonitor {
             Slog.d(TAG, "Registered " + sRecoveryStrategies.size() + " recovery strategies");
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to register recovery strategies: " + e.getMessage());
+            Slog.w(TAG, "Failed to register recovery strategies: " + e.getMessage(), e);
         }
     }
     
@@ -143,6 +144,7 @@ public class CrashMonitor {
             Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread thread, Throwable throwable) {
+                    RuntimeLog.crash(thread, throwable);
                     handleCrash("JavaException", thread, throwable);
 
                     // Never swallow guest-app crashes: swallowing leaves app in black-screen limbo.
@@ -182,7 +184,7 @@ public class CrashMonitor {
             Slog.d(TAG, "Global crash handlers installed");
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install global crash handlers: " + e.getMessage());
+            Slog.w(TAG, "Failed to install global crash handlers: " + e.getMessage(), e);
         }
     }
     
@@ -192,7 +194,7 @@ public class CrashMonitor {
             
             Slog.d(TAG, "System error handler prepared");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install system error handler: " + e.getMessage());
+            Slog.w(TAG, "Failed to install system error handler: " + e.getMessage(), e);
         }
     }
     
@@ -214,7 +216,7 @@ public class CrashMonitor {
             Slog.d(TAG, "Crash monitoring started");
             
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to start crash monitoring: " + e.getMessage());
+            Slog.w(TAG, "Failed to start crash monitoring: " + e.getMessage(), e);
         }
     }
     
@@ -282,10 +284,10 @@ public class CrashMonitor {
             }
             
             
-            writeCrashLog(crashInfo);
+            // The host-owned diagnostic sink persists crashes only when recording is enabled.
             
         } catch (Exception e) {
-            Slog.e(TAG, "Error handling crash: " + e.getMessage());
+            Slog.e(TAG, "Error handling crash: " + e.getMessage(), e);
         }
     }
     
@@ -299,7 +301,7 @@ public class CrashMonitor {
             return new CrashInfo(crashType, packageName, errorMessage, stackTrace, false);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error creating crash info: " + e.getMessage());
+            Slog.w(TAG, "Error creating crash info: " + e.getMessage(), e);
             return new CrashInfo(crashType, "unknown", "Error creating crash info", "", false);
         }
     }
@@ -358,45 +360,13 @@ public class CrashMonitor {
             return false;
             
         } catch (Exception e) {
-            Slog.e(TAG, "Error during crash recovery: " + e.getMessage());
+            Slog.e(TAG, "Error during crash recovery: " + e.getMessage(), e);
             return false;
         }
     }
     
     
-    private static void writeCrashLog(CrashInfo crashInfo) {
-        try {
-            Context context = BlackBoxCore.getContext();
-            if (context == null) return;
-            
-            File logDir = new File(context.getFilesDir(), "crash_logs");
-            if (!logDir.exists()) {
-                logDir.mkdirs();
-            }
-            
-            String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date(crashInfo.timestamp));
-            File logFile = new File(logDir, "crash_" + timestamp + ".log");
-            
-            try (PrintWriter writer = new PrintWriter(new FileWriter(logFile))) {
-                writer.println("=== CRASH LOG ===");
-                writer.println("Timestamp: " + new Date(crashInfo.timestamp));
-                writer.println("Crash Type: " + crashInfo.crashType);
-                writer.println("Package: " + crashInfo.packageName);
-                writer.println("Error: " + crashInfo.errorMessage);
-                writer.println("Recovered: " + crashInfo.wasRecovered);
-                writer.println("=== STACK TRACE ===");
-                writer.println(crashInfo.stackTrace);
-                writer.println("=== END ===");
-            }
-            
-            Slog.d(TAG, "Crash log written to: " + logFile.getAbsolutePath());
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to write crash log: " + e.getMessage());
-        }
-    }
-    
-    
+
     private static void performHealthCheck() {
         try {
             Slog.d(TAG, "Performing periodic health check...");
@@ -430,7 +400,7 @@ public class CrashMonitor {
                    ", Threads: " + threadCount);
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error during health check: " + e.getMessage());
+            Slog.w(TAG, "Error during health check: " + e.getMessage(), e);
         }
     }
     
@@ -470,7 +440,7 @@ public class CrashMonitor {
             }
             
         } catch (Exception e) {
-            Slog.w(TAG, "Error analyzing crash patterns: " + e.getMessage());
+            Slog.w(TAG, "Error analyzing crash patterns: " + e.getMessage(), e);
         }
     }
     
@@ -529,7 +499,7 @@ public class CrashMonitor {
                 
                 return true; 
             } catch (Exception e) {
-                Slog.w(TAG, "Java exception recovery failed: " + e.getMessage());
+                Slog.w(TAG, "Java exception recovery failed: " + e.getMessage(), e);
                 return false;
             }
         }
@@ -558,7 +528,7 @@ public class CrashMonitor {
                 
                 return true; 
             } catch (Exception e) {
-                Slog.w(TAG, "Native crash recovery failed: " + e.getMessage());
+                Slog.w(TAG, "Native crash recovery failed: " + e.getMessage(), e);
                 return false;
             }
         }
@@ -589,7 +559,7 @@ public class CrashMonitor {
                 
                 return true; 
             } catch (Exception e) {
-                Slog.w(TAG, "DEX corruption recovery failed: " + e.getMessage());
+                Slog.w(TAG, "DEX corruption recovery failed: " + e.getMessage(), e);
                 return false;
             }
         }
@@ -620,7 +590,7 @@ public class CrashMonitor {
                 
                 return true; 
             } catch (Exception e) {
-                Slog.w(TAG, "WebView crash recovery failed: " + e.getMessage());
+                Slog.w(TAG, "WebView crash recovery failed: " + e.getMessage(), e);
                 return false;
             }
         }
@@ -653,7 +623,7 @@ public class CrashMonitor {
                 System.gc();
                 return true;
             } catch (Exception e) {
-                Slog.w(TAG, "Memory crash recovery failed: " + e.getMessage());
+                Slog.w(TAG, "Memory crash recovery failed: " + e.getMessage(), e);
                 return false;
             }
         }

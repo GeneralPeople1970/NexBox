@@ -53,7 +53,7 @@ public class ISettingsSystemProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getStringForUser hook: " + e.getMessage());
+                Slog.w(TAG, "Error in getStringForUser hook: " + e.getMessage(), e);
                 
                 return "";
             }
@@ -80,7 +80,7 @@ public class ISettingsSystemProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in getString hook: " + e.getMessage());
+                Slog.w(TAG, "Error in getString hook: " + e.getMessage(), e);
                 
                 return "";
             }
@@ -107,7 +107,7 @@ public class ISettingsSystemProxy extends ClassInvocationStub {
                 }
                 throw e;
             } catch (Exception e) {
-                Slog.w(TAG, "Error in putString hook: " + e.getMessage());
+                Slog.w(TAG, "Error in putString hook: " + e.getMessage(), e);
                 
                 return false;
             }

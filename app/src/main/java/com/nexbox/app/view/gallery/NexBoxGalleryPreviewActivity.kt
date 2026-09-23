@@ -69,6 +69,7 @@ import com.nexbox.app.ui.theme.NexBoxAppearanceHost
 import com.nexbox.app.ui.theme.NexBoxShapes
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.toast
+import com.nexbox.app.util.NexLog
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -135,15 +136,19 @@ class NexBoxGalleryPreviewActivity : ComponentActivity() {
     private fun loadEntry() {
         busy = true
         lifecycleScope.launch {
+            val operation = NexLog.operation("Gallery", "loadEntry", "userId=$userId mediaId=$mediaId")
             try {
                 currentEntry = withContext(Dispatchers.IO) { BlackBoxMediaStore.getEntry(userId, mediaId) }
+                operation.finish(currentEntry != null)
                 if (currentEntry == null) {
                     toast(R.string.nexbox_gallery_item_missing)
                     finish()
                 }
             } catch (e: CancellationException) {
+                operation.fail(e)
                 throw e
             } catch (e: Exception) {
+                operation.fail(e)
                 toast(R.string.nexbox_gallery_item_missing)
                 finish()
             } finally {
@@ -157,15 +162,19 @@ class NexBoxGalleryPreviewActivity : ComponentActivity() {
         if (busy) return
         busy = true
         lifecycleScope.launch {
+            val operation = NexLog.operation("Gallery", "deleteEntry", "userId=$userId mediaId=$mediaId")
             try {
                 val deleted = withContext(Dispatchers.IO) { BlackBoxMediaStore.delete(userId, entry.privateUri, null, null) > 0 }
+                operation.finish(deleted)
                 if (deleted) {
                     setResult(RESULT_OK)
                     finish()
                 } else toast(R.string.nexbox_gallery_delete_failed)
             } catch (e: CancellationException) {
+                operation.fail(e)
                 throw e
             } catch (e: Exception) {
+                operation.fail(e)
                 toast(R.string.nexbox_gallery_delete_failed)
             } finally {
                 busy = false
@@ -183,6 +192,7 @@ class NexBoxGalleryPreviewActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                NexLog.e("Gallery", "action=openGuest userId=$userId", e)
                 toast(R.string.nexbox_gallery_open_guest_failed)
             } finally {
                 busy = false
@@ -202,16 +212,20 @@ class NexBoxGalleryPreviewActivity : ComponentActivity() {
         }
         busy = true
         lifecycleScope.launch {
+            val operation = NexLog.operation("Gallery", "resolveShareTargets", "userId=$userId mediaId=$mediaId mime=$mimeType")
             try {
                 val targets = withContext(Dispatchers.IO) { findShareTargets(shareIntent, mimeType) }
+                operation.finish(targets.isNotEmpty(), "targetCount=${targets.size}")
                 if (targets.isEmpty()) toast(R.string.nexbox_gallery_share_no_targets)
                 else {
                     pendingShareIntent = shareIntent
                     shareTargets = targets
                 }
             } catch (e: CancellationException) {
+                operation.fail(e)
                 throw e
             } catch (e: Exception) {
+                operation.fail(e)
                 toast(R.string.nexbox_gallery_share_failed)
             } finally {
                 busy = false
@@ -241,8 +255,11 @@ class NexBoxGalleryPreviewActivity : ComponentActivity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
+            NexLog.i("Gallery", "action=shareToGuest stage=dispatch userId=$userId mediaId=$mediaId targetPackage=${info.packageName} activity=${info.name}")
             BlackBoxCore.get().startActivity(intent, userId)
+            NexLog.i("Gallery", "action=shareToGuest stage=dispatched userId=$userId mediaId=$mediaId")
         } catch (e: Exception) {
+            NexLog.e("Gallery", "action=shareToGuest userId=$userId mediaId=$mediaId", e)
             toast(R.string.nexbox_gallery_share_failed)
         }
     }

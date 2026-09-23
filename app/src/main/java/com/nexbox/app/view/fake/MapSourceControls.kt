@@ -30,6 +30,8 @@ import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.OutlinedTextField
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
+import com.nexbox.app.ui.components.NexBoxChoiceRow
+import com.nexbox.app.ui.components.usesMiuix
 import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.MapTileIndex
 
@@ -60,15 +62,18 @@ internal fun MapSourceDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.map_source_help), style = MaterialTheme.typography.bodySmall)
                 MapTileProvider.entries.forEach { choice ->
-                    TextButton(
+                    val label = stringResource(when (choice) {
+                        MapTileProvider.CARTO -> R.string.map_source_carto
+                        MapTileProvider.OPEN_STREET_MAP -> R.string.map_source_osm
+                        MapTileProvider.CUSTOM -> R.string.map_source_custom
+                    })
+                    if (usesMiuix()) NexBoxChoiceRow(label, choice == provider,
+                        onClick = { provider = choice; invalid = false }, enabled = !saving)
+                    else TextButton(
                         onClick = { provider = choice; invalid = false }, enabled = !saving,
                         modifier = Modifier.fillMaxWidth().semantics { selected = choice == provider }
                     ) {
-                        Text(stringResource(when (choice) {
-                            MapTileProvider.CARTO -> R.string.map_source_carto
-                            MapTileProvider.OPEN_STREET_MAP -> R.string.map_source_osm
-                            MapTileProvider.CUSTOM -> R.string.map_source_custom
-                        }), modifier = Modifier.weight(1f))
+                        Text(label, modifier = Modifier.weight(1f))
                         if (choice == provider) Icon(Icons.Default.Check, null)
                     }
                 }

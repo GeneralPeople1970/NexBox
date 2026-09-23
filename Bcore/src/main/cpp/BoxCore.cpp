@@ -16,6 +16,64 @@
 #include "Utils/HexDump.h"
 #include "Utils/VirtualSpoof.h"
 #include "hidden_api.h"
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+static std::atomic<bool> logging_enabled{false};
+static JavaVM *logging_vm = nullptr;
+static jclass logging_class = nullptr;
+static jmethodID logging_method = nullptr;
+static thread_local bool inside_logging = false;
+
+int nexbox_log_print(int priority, const char *tag, const char *format, ...) {
+    if (!logging_enabled.load(std::memory_order_acquire) || inside_logging || logging_vm == nullptr) return 0;
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    if (logging_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_EDETACHED) {
+        if (logging_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return 0;
+        attached = true;
+    }
+    if (env == nullptr || env->ExceptionCheck()) {
+        if (attached) logging_vm->DetachCurrentThread();
+        return 0;
+    }
+    inside_logging = true;
+    char text[8192];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    const auto length = static_cast<jsize>(strlen(text));
+    jbyteArray message = env->NewByteArray(length);
+    jstring category = nullptr;
+    if (message != nullptr) {
+        env->SetByteArrayRegion(message, 0, length, reinterpret_cast<const jbyte *>(text));
+        category = env->NewStringUTF(tag);
+        if (category != nullptr && !env->ExceptionCheck())
+            env->CallStaticVoidMethod(logging_class, logging_method, priority, category, message);
+    }
+    // There was no exception on entry. Never propagate diagnostic allocation/callback failures.
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (category != nullptr) env->DeleteLocalRef(category);
+    if (message != nullptr) env->DeleteLocalRef(message);
+    inside_logging = false;
+    if (attached) logging_vm->DetachCurrentThread();
+    return 0;
+}
+
+static void setLoggingEnabled(JNIEnv *, jclass, jboolean enabled) {
+    logging_enabled.store(enabled && logging_class != nullptr && logging_method != nullptr, std::memory_order_release);
+}
+
+static void diagnosticLogProbe(JNIEnv *env, jclass, jstring marker) {
+    if (marker == nullptr) return;
+    const char *text = env->GetStringUTFChars(marker, nullptr);
+    if (text == nullptr) return;
+    nexbox_log_print(ANDROID_LOG_INFO, "NativeProbe", "marker=%s native diagnostic probe", text);
+    env->ReleaseStringUTFChars(marker, text);
+}
 
 struct {
     JavaVM *vm;
@@ -183,6 +241,8 @@ void setSimSpoof(JNIEnv *env, jclass clazz, jobjectArray names, jobjectArray val
 }
 
 static JNINativeMethod gMethods[] = {
+        {"setLoggingEnabled", "(Z)V", (void *) setLoggingEnabled},
+        {"diagnosticLogProbe", "(Ljava/lang/String;)V", (void *) diagnosticLogProbe},
         {"disableHiddenApi", "()Z",                               (void *) disableHiddenApi},
         {"disableResourceLoading", "()Z",                         (void *) disableResourceLoading},
         {"hideXposed", "()V",                                     (void *) hideXposed},
@@ -224,5 +284,13 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
         return JNI_EVERSION;
     }
     registerMethod(env);
+    jclass logger = env->FindClass(VMCORE_CLASS);
+    if (logger != nullptr) {
+        logging_class = static_cast<jclass>(env->NewGlobalRef(logger));
+        logging_method = env->GetStaticMethodID(logger, "emitNativeLog", "(ILjava/lang/String;[B)V");
+        env->DeleteLocalRef(logger);
+    }
+    if (env->ExceptionCheck()) return JNI_ERR;
+    logging_vm = vm;
     return JNI_VERSION_1_6;
 }

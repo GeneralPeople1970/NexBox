@@ -9,7 +9,8 @@
 #include "VirtualSpoof.h"
 
 #define LOG_TAG "VirtualSpoof"
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+#include "../Log.h"
+#define LOGD(...) nexbox_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
 
 static int (*orig_system_property_get)(const char *, char *) = nullptr;
 using PropertyCallback = void (*)(void *, const char *, const char *, uint32_t);

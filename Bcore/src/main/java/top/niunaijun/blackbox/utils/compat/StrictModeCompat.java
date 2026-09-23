@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils.compat;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import black.android.os.BRStrictMode;
 
 public class StrictModeCompat {
@@ -20,7 +22,7 @@ public class StrictModeCompat {
                 BRStrictMode.get()._set_sVmPolicyMask(sVmPolicyMask);
                 return true;
             } catch (Throwable e2) {
-                e2.printStackTrace();
+                Slog.e("StrictModeCompat", "Container operation failed", e2);
             }
         }
         return false;

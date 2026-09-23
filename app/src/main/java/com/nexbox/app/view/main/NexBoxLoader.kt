@@ -1,8 +1,9 @@
 package com.nexbox.app.view.main
 
+import com.nexbox.app.util.NexLog
+
 import android.app.Application
 import android.content.Context
-import android.util.Log
 import java.io.File
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
@@ -32,7 +33,7 @@ class NexBoxLoader {
         return try {
             mHideRoot
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting hideRoot: ${e.message}")
+            NexLog.e(TAG, "Error getting hideRoot: ${e.message}", e)
             false
         }
     }
@@ -41,7 +42,7 @@ class NexBoxLoader {
         try {
             this.mHideRoot = hideRoot
         } catch (e: Exception) {
-            Log.e(TAG, "Error setting hideRoot: ${e.message}")
+            NexLog.e(TAG, "Error setting hideRoot: ${e.message}", e)
         }
     }
 
@@ -49,7 +50,7 @@ class NexBoxLoader {
         return try {
             mDisableFlagSecure
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting disableFlagSecure: ${e.message}")
+            NexLog.e(TAG, "Error getting disableFlagSecure: ${e.message}", e)
             false
         }
     }
@@ -58,7 +59,7 @@ class NexBoxLoader {
         try {
             this.mDisableFlagSecure = disable
         } catch (e: Exception) {
-            Log.e(TAG, "Error setting disableFlagSecure: ${e.message}")
+            NexLog.e(TAG, "Error setting disableFlagSecure: ${e.message}", e)
         }
     }
 
@@ -66,7 +67,7 @@ class NexBoxLoader {
         return try {
             mDaemonEnable
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting daemonEnable: ${e.message}")
+            NexLog.e(TAG, "Error getting daemonEnable: ${e.message}", e)
             false
         }
     }
@@ -75,7 +76,7 @@ class NexBoxLoader {
         try {
             this.mDaemonEnable = enable
         } catch (e: Exception) {
-            Log.e(TAG, "Error setting daemonEnable: ${e.message}")
+            NexLog.e(TAG, "Error setting daemonEnable: ${e.message}", e)
         }
     }
 
@@ -83,7 +84,7 @@ class NexBoxLoader {
         return try {
             mShowShortcutPermissionDialog
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting showShortcutPermissionDialog: ${e.message}")
+            NexLog.e(TAG, "Error getting showShortcutPermissionDialog: ${e.message}", e)
             true
         }
     }
@@ -92,7 +93,7 @@ class NexBoxLoader {
         try {
             this.mShowShortcutPermissionDialog = show
         } catch (e: Exception) {
-            Log.e(TAG, "Error setting showShortcutPermissionDialog: ${e.message}")
+            NexLog.e(TAG, "Error setting showShortcutPermissionDialog: ${e.message}", e)
         }
     }
 
@@ -100,7 +101,7 @@ class NexBoxLoader {
         return try {
             mUseVpnNetwork
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting useVpnNetwork: ${e.message}")
+            NexLog.e(TAG, "Error getting useVpnNetwork: ${e.message}", e)
             false
         }
     }
@@ -109,7 +110,7 @@ class NexBoxLoader {
         try {
             this.mUseVpnNetwork = enable
         } catch (e: Exception) {
-            Log.e(TAG, "Error setting useVpnNetwork: ${e.message}")
+            NexLog.e(TAG, "Error setting useVpnNetwork: ${e.message}", e)
         }
     }
 
@@ -117,7 +118,7 @@ class NexBoxLoader {
         return try {
             BlackBoxCore.get()
         } catch (e: Exception) {
-            Log.e(TAG, "Error getting BlackBoxCore: ${e.message}")
+            NexLog.e(TAG, "Error getting BlackBoxCore: ${e.message}", e)
             throw e
         }
     }
@@ -133,10 +134,11 @@ class NexBoxLoader {
                                         context: Context?,
                                         userId: Int
                                 ) {
+                                    NexLog.i("GuestLifecycle", "stage=beforeCreateApplication package=$packageName guestProcess=$processName userId=$userId")
                                     try {
                                         DeviceSpoofManager.applyToCurrentProcess(userId)
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error in beforeCreateApplication: ${e.message}")
+                                        NexLog.e(TAG, "Error in beforeCreateApplication: ${e.message}", e)
                                     }
                                 }
 
@@ -146,6 +148,7 @@ class NexBoxLoader {
                                         application: Application?,
                                         userId: Int
                                 ) {
+                                    NexLog.i("GuestLifecycle", "stage=beforeOnCreate package=$packageName guestProcess=$processName userId=$userId")
                                 }
 
                                 override fun afterApplicationOnCreate(
@@ -154,12 +157,13 @@ class NexBoxLoader {
                                         application: Application?,
                                         userId: Int
                                 ) {
+                                    NexLog.i("GuestLifecycle", "stage=afterOnCreate package=$packageName guestProcess=$processName userId=$userId")
                                     try {
                                         RockerManager.init(application, userId)
                                     } catch (e: Exception) {
-                                        Log.e(
+                                        NexLog.e(
                                                 TAG,
-                                                "Error in afterApplicationOnCreate: ${e.message}"
+                                                "Error in afterApplicationOnCreate: ${e.message}", e
                                         )
                                     }
                                 }
@@ -168,6 +172,7 @@ class NexBoxLoader {
                                         packageName: String?,
                                         userId: Int
                                 ): Boolean {
+                                    NexLog.w("Permissions", "action=requestStorage package=$packageName userId=$userId")
                                     try {
                                         val intent =
                                                 android.content.Intent(
@@ -179,15 +184,16 @@ class NexBoxLoader {
                                         App.getContext().sendBroadcast(intent)
                                         return false
                                     } catch (e: Exception) {
-                                        Log.e(
+                                        NexLog.e(
                                                 TAG,
-                                                "Error in onStoragePermissionNeeded: ${e.message}"
+                                                "Error in onStoragePermissionNeeded: ${e.message}", e
                                         )
                                         return false
                                     }
                                 }
 
                                 override fun onActivityStarted(activity: android.app.Activity) {
+                                    NexLog.d("GuestLifecycle", "stage=activityStarted activity=${activity.javaClass.name}")
                                     try {
                                         AppFreezeButtonManager.sync(activity)
                                         AppFreezeManager.onActivityStarted(
@@ -195,11 +201,12 @@ class NexBoxLoader {
                                                 BActivityThread.getUserId()
                                         )
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error in onActivityStarted: ${e.message}")
+                                        NexLog.e(TAG, "Error in onActivityStarted: ${e.message}", e)
                                     }
                                 }
 
                                 override fun onActivityResumed(activity: android.app.Activity) {
+                                    NexLog.d("GuestLifecycle", "stage=activityResumed activity=${activity.javaClass.name}")
                                     try {
                                         AppFreezeButtonManager.sync(activity)
                                         AppFreezeManager.onActivityResumed(
@@ -207,11 +214,12 @@ class NexBoxLoader {
                                                 BActivityThread.getUserId()
                                         )
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error in onActivityResumed: ${e.message}")
+                                        NexLog.e(TAG, "Error in onActivityResumed: ${e.message}", e)
                                     }
                                 }
 
                                 override fun onActivityStopped(activity: android.app.Activity) {
+                                    NexLog.d("GuestLifecycle", "stage=activityStopped activity=${activity.javaClass.name}")
                                     try {
                                         AppFreezeManager.onActivityStopped(
                                                 BActivityThread.getAppPackageName(),
@@ -222,7 +230,7 @@ class NexBoxLoader {
                                             AppFreezeButtonManager.remove(activity)
                                         }
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error in onActivityStopped: ${e.message}")
+                                        NexLog.e(TAG, "Error in onActivityStopped: ${e.message}", e)
                                     }
                                 }
 
@@ -233,7 +241,7 @@ class NexBoxLoader {
                                     try {
                                         AppFreezeButtonManager.sync(activity)
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error in onActivityCreated: ${e.message}")
+                                        NexLog.e(TAG, "Error in onActivityCreated: ${e.message}", e)
                                     }
                                 }
 
@@ -241,13 +249,13 @@ class NexBoxLoader {
                                     try {
                                         AppFreezeButtonManager.remove(activity)
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error in onActivityDestroyed: ${e.message}")
+                                        NexLog.e(TAG, "Error in onActivityDestroyed: ${e.message}", e)
                                     }
                                 }
                             }
                     )
         } catch (e: Exception) {
-            Log.e(TAG, "Error adding lifecycle callback: ${e.message}")
+            NexLog.e(TAG, "Error adding lifecycle callback: ${e.message}", e)
         }
     }
 
@@ -261,7 +269,7 @@ class NexBoxLoader {
                                     return try {
                                         context.packageName
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error getting package name: ${e.message}")
+                                        NexLog.e(TAG, "Error getting package name: ${e.message}", e)
                                         "unknown"
                                     }
                                 }
@@ -270,7 +278,7 @@ class NexBoxLoader {
                                     return try {
                                         mHideRoot
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error checking hideRoot: ${e.message}")
+                                        NexLog.e(TAG, "Error checking hideRoot: ${e.message}", e)
                                         false
                                     }
                                 }
@@ -279,7 +287,7 @@ class NexBoxLoader {
                                     return try {
                                         mDaemonEnable
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error checking daemonEnable: ${e.message}")
+                                        NexLog.e(TAG, "Error checking daemonEnable: ${e.message}", e)
                                         false
                                     }
                                 }
@@ -288,7 +296,7 @@ class NexBoxLoader {
                                     return try {
                                         mUseVpnNetwork
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error checking useVpnNetwork: ${e.message}")
+                                        NexLog.e(TAG, "Error checking useVpnNetwork: ${e.message}", e)
                                         false
                                     }
                                 }
@@ -297,7 +305,7 @@ class NexBoxLoader {
                                     return try {
                                         mDisableFlagSecure
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error checking disableFlagSecure: ${e.message}")
+                                        NexLog.e(TAG, "Error checking disableFlagSecure: ${e.message}", e)
                                         false
                                     }
                                 }
@@ -321,18 +329,18 @@ class NexBoxLoader {
                                             BlackBoxCore.getBPackageManager().service
                                                 ?.isInstalled(packageName, userId) == true
                                         if (!confirmed) {
-                                            Log.w(TAG, "requestInstallPackage not confirmed: ${result.msg}")
+                                            NexLog.w(TAG, "requestInstallPackage not confirmed: ${result.msg}")
                                         }
                                         confirmed
                                     } catch (e: Exception) {
-                                        Log.e(TAG, "Error in requestInstallPackage: ${e.message}")
+                                        NexLog.e(TAG, "Error in requestInstallPackage: ${e.message}", e)
                                         false
                                     }
                                 }
                             }
                     )
         } catch (e: Exception) {
-            Log.e(TAG, "Error in attachBaseContext: ${e.message}")
+            NexLog.e(TAG, "Error in attachBaseContext: ${e.message}", e)
         }
     }
 
@@ -341,13 +349,13 @@ class NexBoxLoader {
             BlackBoxCore.get().doCreate()
             try {
                 BlackBoxCore.get().addServiceAvailableCallback {
-                    Log.d(TAG, "Services became available")
+                    NexLog.d(TAG, "Services became available")
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error registering service available callback: ${e.message}")
+                NexLog.e(TAG, "Error registering service available callback: ${e.message}", e)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error in doOnCreate: ${e.message}")
+            NexLog.e(TAG, "Error in doOnCreate: ${e.message}", e)
         }
     }
 

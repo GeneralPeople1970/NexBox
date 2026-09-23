@@ -31,6 +31,9 @@ object NexBoxSpacing {
     val appIcon = 52.dp
     val listIcon = 40.dp
     val touchTarget = 48.dp
+    val searchHeight = 52.dp
+    val buttonHorizontalPadding = 20.dp
+    val choiceHorizontalPadding = 16.dp
     val userTabWidth = 112.dp
     val tabIndicatorHeight = 3.dp
     val aboutLogo = 88.dp

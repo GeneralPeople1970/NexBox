@@ -1,5 +1,7 @@
 package com.nexbox.app.data
 
+import com.nexbox.app.util.NexLog
+
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import top.niunaijun.blackbox.entity.location.BLocation
@@ -22,7 +24,10 @@ class FakeLocationRepository internal constructor(
     /** Number of packages confirmed applied, or -1 when the operation could not be confirmed. */
     fun applyGlobalLocation(userId: Int, latitude: Double, longitude: Double): Int {
         val point = FakeLocationPoint(latitude, longitude)
-        if (userId < 0 || !point.isValid) return -1
+        if (userId < 0 || !point.isValid) {
+            NexLog.w("Location", "action=apply rejected=invalid_parameters userId=$userId")
+            return -1
+        }
         return updateUser(userId, point, enabled = true)
     }
 
@@ -42,12 +47,14 @@ class FakeLocationRepository internal constructor(
             count
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            NexLog.w("Location", "action=enabledAppCount userId=$userId serviceUnavailable=true", error)
             -1
         }
     }
 
     private fun updateUser(userId: Int, point: FakeLocationPoint?, enabled: Boolean): Int = synchronized(userLock(userId)) {
+        val operation = NexLog.operation("Location", "applyProfile", "userId=$userId enabled=$enabled")
         var identity: Long? = null
         var previousPreference: SavedFakeLocation? = null
         var preferenceAttempted = false
@@ -57,6 +64,7 @@ class FakeLocationRepository internal constructor(
             identity = backend.userIdentity(userId)
             backend.checkAvailable()
             val packages = backend.installedPackages(userId).distinct()
+            operation.step("enumerated", "generation=$identity packageCount=${packages.size}")
             previousPreference = preferences.read(userId, identity)
             // Complete the snapshot before touching any package: a failed enumeration/read is not
             // an empty, successfully disabled profile.
@@ -69,6 +77,7 @@ class FakeLocationRepository internal constructor(
                 touched += pkg
                 backend.write(userId, identity, pkg, desired)
                 check(backend.read(userId, pkg) == desired) { "Location write was not confirmed" }
+                operation.step("packageConfirmed", "package=$pkg generation=$identity")
             }
             check(backend.userIdentity(userId) == identity) { "Location user changed" }
             preferenceAttempted = true
@@ -76,9 +85,12 @@ class FakeLocationRepository internal constructor(
                 else previousPreference.copy(enabled = false)
             check(preferences.save(userId, identity, nextPreference)) { "Could not save location preferences" }
             check(backend.userIdentity(userId) == identity) { "Location user changed" }
+            operation.finish(detail = "generation=$identity confirmedPackages=${packages.size}")
             packages.size
         } catch (failure: Exception) {
             var cancellation = failure as? CancellationException
+            var rollbackFailures = 0
+            operation.step("rollbackStart", "generation=$identity touchedPackages=${touched.size} reason=${failure.javaClass.simpleName}")
             if (identity != null) {
                 for (pkg in touched.asReversed()) {
                     try {
@@ -86,20 +98,28 @@ class FakeLocationRepository internal constructor(
                         backend.write(userId, identity, pkg, snapshots.getValue(pkg))
                     } catch (cancelled: CancellationException) {
                         if (cancellation == null) cancellation = cancelled
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        rollbackFailures++
+                        NexLog.w("Location", "op=${operation.id} action=rollback package=$pkg userId=$userId generation=$identity", error)
                         // Still report failure; never claim all packages are back to the old state.
                     }
                 }
                 if (preferenceAttempted && previousPreference != null) {
                     try {
-                        preferences.save(userId, identity, previousPreference)
+                        if (!preferences.save(userId, identity, previousPreference)) {
+                            rollbackFailures++
+                            NexLog.w("Location", "op=${operation.id} action=rollbackPreferences userId=$userId generation=$identity success=false")
+                        }
                     } catch (cancelled: CancellationException) {
                         if (cancellation == null) cancellation = cancelled
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        rollbackFailures++
+                        NexLog.w("Location", "op=${operation.id} action=rollbackPreferences userId=$userId generation=$identity", error)
                         // Generation-scoped keys cannot overwrite the new profile's preferences.
                     }
                 }
             }
+            operation.fail(failure, "generation=$identity touchedPackages=${touched.size} rollbackFailures=$rollbackFailures")
             cancellation?.let { throw it }
             -1
         }

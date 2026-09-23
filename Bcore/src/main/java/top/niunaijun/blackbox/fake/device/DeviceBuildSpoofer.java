@@ -51,7 +51,7 @@ public final class DeviceBuildSpoofer {
             long offset = ((Number) staticFieldOffset.invoke(unsafe, field)).longValue();
             putObject.invoke(unsafe, base, offset, value);
         } catch (Throwable e) {
-            Slog.w(TAG, "Unable to spoof Build." + fieldName + ": " + e.getMessage());
+            Slog.w(TAG, "Unable to spoof Build." + fieldName + ": " + e.getMessage(), e);
         }
     }
 
@@ -62,7 +62,7 @@ public final class DeviceBuildSpoofer {
             field.setAccessible(true);
             return field.get(null);
         } catch (Throwable e) {
-            Slog.w(TAG, "Unable to access Unsafe: " + e.getMessage());
+            Slog.w(TAG, "Unable to access Unsafe: " + e.getMessage(), e);
             return null;
         }
     }

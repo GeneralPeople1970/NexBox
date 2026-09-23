@@ -1,6 +1,7 @@
 package com.nexbox.app.biz.cache
 
 import android.content.Context
+import com.nexbox.app.util.NexLog
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
@@ -27,7 +28,9 @@ class AppSharedPreferenceDelegate<T>(
         }
     }
 
-    override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) = NexLog.trace(
+        "Settings", "writePreference", "key=${property.name} value=${if (value is Boolean || value is Number) value else "<redacted>"}"
+    ) {
         val key = property.name
         val editor = prefs.edit()
         when (value) {

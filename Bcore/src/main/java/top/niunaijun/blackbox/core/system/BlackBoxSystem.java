@@ -2,7 +2,6 @@ package top.niunaijun.blackbox.core.system;
 
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.util.Log;
 
 import java.io.IOException;
 import java.io.InputStream;

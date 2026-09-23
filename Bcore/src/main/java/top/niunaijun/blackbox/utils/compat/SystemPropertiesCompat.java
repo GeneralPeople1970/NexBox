@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils.compat;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.text.TextUtils;
 
 import top.niunaijun.blackbox.utils.Reflector;
@@ -13,7 +15,7 @@ public class SystemPropertiesCompat {
                     .method("get", String.class, String.class)
                     .call(key, def);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("SystemPropertiesCompat", "Container operation failed", e);
         }
         return def;
     }
@@ -24,7 +26,7 @@ public class SystemPropertiesCompat {
                     .method("get", String.class)
                     .call(key);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("SystemPropertiesCompat", "Container operation failed", e);
         }
         return null;
     }
@@ -39,7 +41,7 @@ public class SystemPropertiesCompat {
                     .method("getInt", String.class, int.class)
                     .call(key, def);
         } catch (Exception e) {
-            e.printStackTrace();
+            Slog.e("SystemPropertiesCompat", "Container operation failed", e);
         }
         return def;
     }

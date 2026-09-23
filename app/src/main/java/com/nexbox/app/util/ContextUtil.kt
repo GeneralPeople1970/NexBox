@@ -7,7 +7,7 @@ import android.provider.Settings
 
 object ContextUtil {
 
-    fun Context.openAppSystemSettings() {
+    fun Context.openAppSystemSettings() = NexLog.trace("Permissions", "openAppSettings") {
         startActivity(Intent().apply {
             action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

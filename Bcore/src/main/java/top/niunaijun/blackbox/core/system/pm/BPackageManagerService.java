@@ -105,7 +105,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             try {
                 return BlackBoxCore.getPackageManager().getApplicationInfo(packageName, flags);
             } catch (PackageManager.NameNotFoundException e) {
-                e.printStackTrace();
+                Slog.e("BPackageManagerService", "Container operation failed", e);
             }
             return null;
         }
@@ -310,7 +310,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             try {
                 return BlackBoxCore.getPackageManager().getPackageInfo(packageName, flags);
             } catch (PackageManager.NameNotFoundException e) {
-                e.printStackTrace();
+                Slog.e("BPackageManagerService", "Container operation failed", e);
             }
             return null;
         }
@@ -1033,7 +1033,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             onPackageInstalled(bPackageSettings.pkg.packageName, userId);
             return result.installSuccess(aPackage.packageName);
         } catch (Throwable t) {
-            t.printStackTrace();
+            Slog.e("BPackageManagerService", "Container operation failed", t);
             String detail = t.getMessage();
             return result.installError("Installation failed: " + t.getClass().getSimpleName()
                     + (TextUtils.isEmpty(detail) ? "" : ": " + detail));
@@ -1343,7 +1343,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             PackageParserCompat.collectCertificates(parser, aPackage, 0);
             return aPackage;
         } catch (Throwable t) {
-            t.printStackTrace();
+            Slog.e("BPackageManagerService", "Container operation failed", t);
         }
         return null;
     }

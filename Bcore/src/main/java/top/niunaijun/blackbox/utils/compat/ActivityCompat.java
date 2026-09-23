@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils.compat;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 
 import android.app.Activity;
 import android.app.ActivityManager;
@@ -42,7 +44,7 @@ public class ActivityCompat {
                 typedArray.recycle();
             }
         } catch (Throwable e) {
-            e.printStackTrace();
+            Slog.e("ActivityCompat", "Container operation failed", e);
         }
 
         Intent intent = activity.getIntent();
@@ -63,7 +65,7 @@ public class ActivityCompat {
 
                 activity.setTaskDescription(new ActivityManager.TaskDescription(label, icon));
             } catch (Throwable e) {
-                e.printStackTrace();
+                Slog.e("ActivityCompat", "Container operation failed", e);
             }
         }
     }

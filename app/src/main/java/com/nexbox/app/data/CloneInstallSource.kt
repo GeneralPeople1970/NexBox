@@ -2,6 +2,8 @@ package com.nexbox.app.data
 
 import android.net.Uri
 import com.nexbox.app.app.App
+import com.nexbox.app.util.NexLog
+import com.nexbox.app.util.LogPrivacy
 import java.io.File
 import java.util.zip.ZipFile
 import top.niunaijun.blackbox.BlackBoxCore
@@ -13,10 +15,14 @@ data class CloneInstallSource(
     private val temporary: File? = null,
     val fromInstalledPackage: Boolean = false
 ) : AutoCloseable {
-    override fun close() { temporary?.delete() }
+    override fun close() {
+        temporary?.let {
+            if (it.exists() && !it.delete()) NexLog.w("Install", "action=releaseStagedSource package=$packageName success=false")
+        }
+    }
 }
 
-fun prepareCloneSource(source: String): CloneInstallSource {
+fun prepareCloneSource(source: String): CloneInstallSource = NexLog.trace("Install", "prepareSource", "source=${LogPrivacy.source(source)}") { operation ->
     val context = App.getContext()
     val normalized = source.trim()
     val uri = Uri.parse(normalized)
@@ -24,7 +30,8 @@ fun prepareCloneSource(source: String): CloneInstallSource {
         !normalized.endsWith(".apks", true)) {
         val info = context.packageManager.getPackageInfo(normalized, 0)
         require(info.packageName != BlackBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
-        return CloneInstallSource(requireNotNull(info.applicationInfo?.sourceDir), info.packageName,
+        operation.step("hostPackageValidated", "package=${info.packageName}")
+        return@trace CloneInstallSource(requireNotNull(info.applicationInfo?.sourceDir), info.packageName,
             fromInstalledPackage = true)
     }
 
@@ -37,10 +44,12 @@ fun prepareCloneSource(source: String): CloneInstallSource {
             else -> error("Unsupported APK source")
         }
         input.use { from -> staged.outputStream().use { to -> from.copyTo(to) } }
+        operation.step("documentStaged", "bytes=${staged.length()}")
         val directPackage = context.packageManager.getPackageArchiveInfo(staged.path, 0)?.packageName
         if (directPackage != null) {
             require(directPackage != BlackBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
-            return CloneInstallSource(staged.path, directPackage, staged)
+            operation.step("apkValidated", "package=$directPackage")
+            return@trace CloneInstallSource(staged.path, directPackage, staged)
         }
 
         // Keep bundles identifiable even when a content URI has no extension or only one APK.
@@ -52,6 +61,7 @@ fun prepareCloneSource(source: String): CloneInstallSource {
                 val entries = zip.entries().asSequence()
                     .filter { !it.isDirectory && it.name.endsWith(".apk", true) }.toList()
                 require(entries.isNotEmpty() && entries.size <= 256) { "Invalid APK bundle" }
+                operation.step("bundleInspected", "apkCount=${entries.size}")
                 for (entry in entries) {
                     // Never use archive entry paths as extraction destinations.
                     val apk = File.createTempFile("clone-part-", ".apk", context.cacheDir)
@@ -67,7 +77,8 @@ fun prepareCloneSource(source: String): CloneInstallSource {
             require(packageNames.size == 1) { "APK bundle contains different applications" }
             val packageName = packageNames.single()
             require(packageName != BlackBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
-            return CloneInstallSource(bundle.path, packageName, bundle)
+            operation.step("bundleValidated", "package=$packageName")
+            return@trace CloneInstallSource(bundle.path, packageName, bundle)
         } catch (e: Exception) { bundle.delete(); throw e }
     } catch (e: Exception) { staged.delete(); throw e }
 }

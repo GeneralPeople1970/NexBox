@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.core.system.am;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -9,7 +11,6 @@ import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.RemoteException;
-import android.util.Log;
 
 import java.util.HashMap;
 import java.util.List;
@@ -56,7 +57,7 @@ public class ActiveServices {
                 try {
                     BlackBoxCore.getContext().startService(stubServiceIntent);
                 } catch (Throwable e) {
-                    e.printStackTrace();
+                    Slog.e("ActiveServices", "Container operation failed", e);
                 }
             }
         }).start();
@@ -70,7 +71,7 @@ public class ActiveServices {
                 return 0;
             }
             if (runningServiceRecord.mBindCount.get() > 0) {
-                Log.d(TAG, "There are also connections");
+                Slog.d(TAG, "There are also connections");
                 return 0;
             }
             runningServiceRecord.mStartId.set(0);
@@ -126,7 +127,7 @@ public class ActiveServices {
                             }
                         }, 0);
                     } catch (RemoteException e) {
-                        e.printStackTrace();
+                        Slog.e("ActiveServices", "Container operation failed", e);
                     }
                     connectedService.mIBinder = binder;
                     connectedService.mIntent = intent;
@@ -256,7 +257,7 @@ public class ActiveServices {
         try {
             return processRecord.bActivityThread.peekService(intent);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("ActiveServices", "Container operation failed", e);
         }
         return null;
     }

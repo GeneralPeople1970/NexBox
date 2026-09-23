@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.frameworks;
 
+import top.niunaijun.blackbox.utils.Slog;
+
 import android.accounts.Account;
 import android.accounts.AuthenticatorDescription;
 import android.accounts.IAccountManagerResponse;
@@ -29,7 +31,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getPassword(account, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -39,7 +41,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getUserData(account, key, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -48,7 +50,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getAuthenticatorTypes(BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -57,7 +59,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getAccountsForPackage(packageName, uid, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -66,7 +68,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getAccountsByTypeForPackage(type, packageName, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -75,7 +77,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getAccountsAsUser(type, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -85,7 +87,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().getAccountByTypeAndFeatures(response, accountType, features, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
     
@@ -94,7 +96,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().getAccountsByFeatures(response, accountType, features, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -102,7 +104,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().addAccountExplicitly(account, password, extras, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return false;
     }
@@ -112,7 +114,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().removeAccountAsUser(response, account, expectActivityLaunch, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -120,7 +122,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().removeAccountExplicitly(account, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return false;
     }
@@ -130,7 +132,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().copyAccountToUser(response, account, userFrom, userTo);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -138,7 +140,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().invalidateAuthToken(accountType, authToken, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -146,7 +148,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().peekAuthToken(account, authTokenType, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -155,7 +157,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().setAuthToken(account, authTokenType, authToken, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -164,7 +166,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().setPassword(account, password, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -172,7 +174,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().clearPassword(account, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -180,7 +182,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().setUserData(account, key, value, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -188,7 +190,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().updateAppPermission(account, authTokenType, uid, value);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -198,7 +200,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().getAuthToken(response, account, authTokenType, notifyOnAuthFailure, expectActivityLaunch, options, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -208,7 +210,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().addAccount(response, accountType, authTokenType, requiredFeatures, expectActivityLaunch, options, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -218,7 +220,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().addAccountAsUser(response, accountType, authTokenType, requiredFeatures, expectActivityLaunch, options, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -227,7 +229,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().updateCredentials(response, account, authTokenType, expectActivityLaunch, options, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -236,7 +238,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().editProperties(response, accountType, expectActivityLaunch, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -245,7 +247,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().confirmCredentialsAsUser(response, account, options, expectActivityLaunch, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -253,7 +255,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().accountAuthenticated(account, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return false;
     }
@@ -263,7 +265,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().getAuthTokenLabel(response, accountType, authTokenType, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -272,7 +274,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getPackagesAndVisibilityForAccount(account, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -282,7 +284,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().addAccountExplicitlyWithVisibility(account, password, extras, visibility, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return false;
     }
@@ -291,7 +293,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().setAccountVisibility(account, packageName, newVisibility, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return false;
     }
@@ -300,7 +302,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getAccountVisibility(account, packageName, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         
         return 3;
@@ -311,7 +313,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             return getService().getAccountsAndVisibilityForPackage(packageName, accountType, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
         return null;
     }
@@ -320,7 +322,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().registerAccountListener(accountTypes, opPackageName, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 
@@ -328,7 +330,7 @@ public class BAccountManager extends BlackManager<IBAccountManagerService> {
         try {
             getService().unregisterAccountListener(accountTypes, opPackageName, BActivityThread.getUserId());
         } catch (RemoteException e) {
-            e.printStackTrace();
+            Slog.e("BAccountManager", "Container operation failed", e);
         }
     }
 }

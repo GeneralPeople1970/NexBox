@@ -41,6 +41,8 @@ import com.nexbox.app.data.ThemeMode
 import com.nexbox.app.data.UiStyle
 import com.nexbox.app.ui.theme.NexBoxTheme
 import com.nexbox.app.view.apps.HomeHeader
+import com.nexbox.app.view.list.XpForegroundHostRule
+import com.nexbox.app.ui.components.NexBoxSearchState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -52,7 +54,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 class HomeHeaderUiTest {
-    @get:Rule
+    @get:Rule(order = 0) val foreground: org.junit.rules.TestRule = XpForegroundHostRule()
+    @get:Rule(order = 1)
     val composeRule = createComposeRule()
 
     @Test
@@ -67,19 +70,16 @@ class HomeHeaderUiTest {
             val title = title().assertIsDisplayed()
                 .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
             val titleBounds = title.fetchSemanticsNode().boundsInRoot
-            val actionBounds = action(false).assertIsDisplayed().assertHasClickAction()
+            val actionBounds = editor().assertIsDisplayed().assertHasClickAction()
                 .fetchSemanticsNode().boundsInRoot
             val miuix = configuration.style == UiStyle.MIUIX
             val expectedInset = with(composeRule.density) { (if (miuix) 28.dp else 16.dp).toPx() }
             if (configuration.direction == LayoutDirection.Ltr) {
                 assertEquals("$context left-aligned title", headerBounds.left + expectedInset, titleBounds.left, tolerance)
-                assertTrue("$context title must stay clear of search",
-                    titleBounds.right <= actionBounds.left || titleBounds.top >= actionBounds.bottom)
             } else {
                 assertEquals("$context logical-start title", headerBounds.right - expectedInset, titleBounds.right, tolerance)
-                assertTrue("$context title must stay clear of search",
-                    titleBounds.left >= actionBounds.right || titleBounds.top >= actionBounds.bottom)
             }
+            assertTrue("$context search must be below the title", titleBounds.bottom <= actionBounds.top)
 
             val layouts = mutableListOf<TextLayoutResult>()
             title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { getLayout ->
@@ -100,29 +100,31 @@ class HomeHeaderUiTest {
     }
 
     @Test
-    fun closingSearchClearsTheQueryAndRestoresTheBrandWithoutMovingTheAction() {
+    fun searchNeverReplacesTheBrandOrMovesItsField() {
         val state = HeaderState()
         composeRule.setContent { HeaderFixture(state) }
 
         configurations.forEach { configuration ->
             composeRule.runOnIdle { state.configuration = configuration }
-            val before = action(false).fetchSemanticsNode().boundsInRoot
-            action(false).performClick()
-            title().assertDoesNotExist()
+            val before = editor().fetchSemanticsNode().boundsInRoot
+            editor().performClick()
+            title().assertIsDisplayed()
             editor().assertIsDisplayed().performTextReplacement("hook")
             composeRule.runOnIdle { assertEquals("hook", state.query) }
-            val during = action(true).assertHasClickAction().fetchSemanticsNode().boundsInRoot
+            val during = editor().fetchSemanticsNode().boundsInRoot
             assertEquals("$configuration action left edge", before.left, during.left, tolerance)
             assertEquals("$configuration action right edge", before.right, during.right, tolerance)
+            assertEquals(before.top, during.top, tolerance)
+            assertEquals(before.height, during.height, tolerance)
 
             action(true).performClick()
-            editor().assertDoesNotExist()
+            editor().assertIsDisplayed()
             title().assertIsDisplayed()
             composeRule.runOnIdle {
                 assertFalse(state.searchActive)
                 assertEquals("", state.query)
             }
-            val after = action(false).fetchSemanticsNode().boundsInRoot
+            val after = editor().fetchSemanticsNode().boundsInRoot
             assertEquals(before.left, after.left, tolerance)
             assertEquals(before.right, after.right, tolerance)
         }
@@ -140,7 +142,7 @@ class HomeHeaderUiTest {
             composeRule.runOnIdle { state.configuration = configuration }
             editor().assertIsDisplayed().assertTextEquals("keep this filter")
             action(true).assertIsDisplayed().assertHasClickAction()
-            title().assertDoesNotExist()
+            title().assertIsDisplayed()
             composeRule.runOnIdle { assertTrue(state.searchActive) }
         }
         action(true).performClick()
@@ -178,10 +180,7 @@ class HomeHeaderUiTest {
             CompositionLocalProvider(LocalLayoutDirection provides configuration.direction) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     HomeHeader(
-                        searchQuery = state.query,
-                        isSearchActive = state.searchActive,
-                        onQueryChange = { state.query = it },
-                        onSearchActiveChange = { state.searchActive = it },
+                        searchState = state.search,
                         modifier = Modifier.width(configuration.width).testTag(HEADER_TAG)
                     )
                 }
@@ -196,8 +195,13 @@ class HomeHeaderUiTest {
 
 private class HeaderState {
     var configuration by mutableStateOf(HeaderConfiguration(UiStyle.MATERIAL3, ThemeMode.LIGHT, LayoutDirection.Ltr, 360.dp))
-    var query by mutableStateOf("")
-    var searchActive by mutableStateOf(false)
+    val search = NexBoxSearchState()
+    var query: String
+        get() = search.query
+        set(value) { search.query = value }
+    var searchActive: Boolean
+        get() = search.active
+        set(value) { search.active = value }
 }
 
 private data class HeaderConfiguration(val style: UiStyle, val mode: ThemeMode, val direction: LayoutDirection, val width: Dp)

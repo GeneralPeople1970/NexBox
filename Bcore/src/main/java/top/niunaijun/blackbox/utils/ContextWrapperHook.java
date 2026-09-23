@@ -45,7 +45,7 @@ public class ContextWrapperHook {
             Slog.d(TAG, "ContextWrapper.getResources() method hooked successfully");
             
         } catch (Exception e) {
-            Slog.w(TAG, "Could not hook ContextWrapper.getResources(): " + e.getMessage());
+            Slog.w(TAG, "Could not hook ContextWrapper.getResources(): " + e.getMessage(), e);
         }
     }
     
@@ -58,7 +58,7 @@ public class ContextWrapperHook {
                 return baseContext.getResources();
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting resources from base context: " + e.getMessage());
+            Slog.w(TAG, "Error getting resources from base context: " + e.getMessage(), e);
         }
         
         
@@ -68,7 +68,7 @@ public class ContextWrapperHook {
                 return hostContext.getResources();
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Error getting host context resources: " + e.getMessage());
+            Slog.w(TAG, "Error getting host context resources: " + e.getMessage(), e);
         }
         
         
@@ -95,7 +95,7 @@ public class ContextWrapperHook {
                 }
             }
         } catch (Exception e) {
-            Slog.w(TAG, "Could not ensure ContextWrapper base: " + e.getMessage());
+            Slog.w(TAG, "Could not ensure ContextWrapper base: " + e.getMessage(), e);
         }
     }
 }

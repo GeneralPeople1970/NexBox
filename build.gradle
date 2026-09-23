@@ -11,9 +11,9 @@ ext {
     targetSdkVersion = 35
 
     minSdk = 31
-    // Keep Android upgrades monotonic even though the public version restarts at 1.0.
-    versionCode = 102
-    versionName = "1.0"
+    // Keep Android version codes monotonic across releases.
+    versionCode = 103
+    versionName = "1.1"
     xVersion = '1.0.0'
     hiddenApiBypass = '4.3'
 }
@@ -26,3 +26,19 @@ if (requestedAbis.isEmpty() || requestedAbis.any { !supportedAbis.contains(it) }
     throw new GradleException('nexboxAbis must contain armeabi-v7a and/or arm64-v8a, separated by commas')
 }
 ext.nexboxAbis = requestedAbis
+
+// Keep local and CI failures actionable without enabling application logging.
+subprojects {
+    tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+        testLogging {
+            events 'failed', 'skipped'
+            exceptionFormat 'full'
+            showCauses true
+            showStackTraces true
+        }
+        reports {
+            junitXml.required = true
+            html.required = true
+        }
+    }
+}

@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.xposed;
 
+
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -7,7 +8,6 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.telephony.TelephonyManager;
 import android.telephony.euicc.EuiccManager;
-import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -60,7 +60,7 @@ public final class EuiccSpoofer {
         } catch (Throwable failure) {
             // A failed installation must not leave a device reporting only half the capabilities.
             for (XC_MethodHook.Unhook hook : hooks) hook.unhook();
-            Log.e("NexBox-eSIM", "Unable to install guest eSIM spoofing", failure);
+            RuntimeLog.e("NexBox-eSIM", "Unable to install guest eSIM spoofing", failure);
             return false;
         }
     }
