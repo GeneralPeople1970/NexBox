@@ -7,6 +7,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppsRepositoryPolicyTest {
+    @Test fun cachedHostMetadataTracksPackageAndLocaleChanges() {
+        val revision = HostPackageRevision("base.apk", listOf("split.apk"), 10, 20, 0, "zh-CN")
+        assertEquals(revision, revision.copy())
+        assertFalse(revision == revision.copy(sourcePath = "new-base.apk"))
+        assertFalse(revision == revision.copy(splitPaths = listOf("updated-split.apk")))
+        assertFalse(revision == revision.copy(lastUpdateTime = 30))
+        assertFalse(revision == revision.copy(localeTags = "en-US"))
+        assertFalse(revision == revision.copy(flags = 1))
+    }
+
+    @Test fun installedAbiFastPathOnlyAcceptsAKnownCompatibleArchitecture() {
+        assertTrue(hostAbiKnownCompatible("arm64-v8a", null, true))
+        assertTrue(hostAbiKnownCompatible("arm64-v8a", "armeabi-v7a", false))
+        assertTrue(hostAbiKnownCompatible("armeabi", null, false))
+        assertFalse(hostAbiKnownCompatible(null, null, true))
+        assertFalse(hostAbiKnownCompatible("x86_64", null, true))
+        assertFalse(hostAbiKnownCompatible("arm64-v8a", null, false))
+        // False means inspect the archive, not reject it: the APK may carry other ABIs.
+    }
+
     @Test
     fun invalidationWinsOverAnInFlightScanIncludingItsFinalPublication() {
         val version = HostPreviewVersion()

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -28,13 +29,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Launch
-import androidx.compose.material.icons.automirrored.filled.Shortcut
-import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.Button
 import com.nexbox.app.ui.components.Card
@@ -48,8 +47,6 @@ import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.ListItem
 import androidx.compose.material3.MaterialTheme
 import com.nexbox.app.ui.components.ModalBottomSheet
-import com.nexbox.app.ui.components.OutlinedButton
-import com.nexbox.app.ui.components.OutlinedTextField
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.NexBoxUserBar
 import com.nexbox.app.ui.components.UserTab
@@ -89,10 +86,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.core.system.user.BUserInfo
-import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
-import top.niunaijun.blackbox.fake.device.DeviceSpoofProfile
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.core.system.user.BUserInfo
+import com.nexbox.core.fake.device.DeviceSpoofManager
 import com.nexbox.app.R
 import com.nexbox.app.bean.AppInfo
 import com.nexbox.app.data.UsersRepository
@@ -106,17 +102,13 @@ import com.nexbox.app.ui.components.rememberNexBoxSearchState
 import com.nexbox.app.ui.components.dismissSearchFocusOnBlankTap
 import com.nexbox.app.ui.theme.NexBoxShapes
 import com.nexbox.app.ui.theme.NexBoxSpacing
-import com.nexbox.app.util.ShortcutUtil
-import com.nexbox.app.util.DeviceSpoofProfileSaver
-import com.nexbox.app.view.spoof.DeviceModelControls
-import com.nexbox.app.view.spoof.SimProfileEditor
 
 private const val TAG = "AppsScreen"
 
 /**
  * 主界面：按分身列出已克隆的应用。
  *
- * 分身列表始终取自 [BlackBoxCore.get].users 这一真实来源——此前用一个自增计数
+ * 分身列表始终取自 [NexBoxCore.get].users 这一真实来源——此前用一个自增计数
  * 假装有分身，并假设「Tab 下标 == userId」，在分身被回收后会出现标签与实际
  * 目标错位的问题。
  */
@@ -150,7 +142,6 @@ fun AppsScreen(
     var showAppMenuBottomSheet by remember { mutableStateOf(false) }
     var appToDelete by remember { mutableStateOf<Pair<AppInfo, CloneTarget>?>(null) }
     var appToClearData by remember { mutableStateOf<Pair<AppInfo, CloneTarget>?>(null) }
-    var appToSpoofDevice by remember { mutableStateOf<AppSpoofRequest?>(null) }
 
     fun closeAppOverlays() {
         showAppMenuBottomSheet = false
@@ -158,11 +149,14 @@ fun AppsScreen(
         selectedAppTarget = null
         appToDelete = null
         appToClearData = null
-        appToSpoofDevice = null
     }
 
     fun canActOn(target: CloneTarget): Boolean =
-        ownedApps?.accepts(target, currentSelectedUserId, isLoading) == true
+        errorMessage == null && ownedApps?.accepts(target, currentSelectedUserId, isLoading) == true
+
+    // A background refresh disables actions, but must not remove and recreate the sheet.
+    fun canKeepOverlay(target: CloneTarget): Boolean =
+        ownedApps?.accepts(target, currentSelectedUserId, loading = false) == true
 
     // User-bound work runs off the UI thread, with the captured identity checked
     // inside the same host mutation boundary used by installation and deletion.
@@ -218,6 +212,8 @@ fun AppsScreen(
     suspend fun load(targetUserId: Int) {
         currentCoroutineContext().ensureActive()
         isLoading = true
+        val previousOwner = ownedApps?.owner?.takeIf { it.userId == targetUserId }
+        var observedOwner: CloneTarget? = null
         try {
             // 这些调用都会跨进程访问 Bcore，必须在 IO 线程执行，否则会阻塞主线程
             val (userList, snapshot) = withContext(Dispatchers.IO) {
@@ -231,8 +227,11 @@ fun AppsScreen(
                 }
                 val owner = CloneTarget(effectiveUserId,
                     userList.firstOrNull { it.id == effectiveUserId }?.createTime ?: 0L)
+                observedOwner = owner
                 val installedApps = repo.getVmInstallListSync(effectiveUserId).toList()
-                CloneInstallCoordinator.validateTarget(owner)
+                val confirmedOwner = CloneInstallCoordinator.captureTarget(effectiveUserId)
+                observedOwner = confirmedOwner
+                check(confirmedOwner == owner) { context.getString(R.string.clone_user_changed) }
                 userList to OwnedAppList(owner, installedApps)
             }
             currentCoroutineContext().ensureActive()
@@ -248,8 +247,13 @@ fun AppsScreen(
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             NexLog.e(TAG, "load failed for user $targetUserId", e)
-            errorMessage = e.message
-            ownedApps = null
+            errorMessage = e.message ?: e.javaClass.simpleName
+            // Keep a same-owner snapshot and its sheet mounted through a transient read
+            // failure. Actions stay disabled until a successful retry confirms identity.
+            // A newly observed generation/selection is never allowed to retain old content.
+            if (previousOwner == null || (observedOwner != null && observedOwner != previousOwner)) {
+                ownedApps = null
+            }
         } finally {
             if (currentCoroutineContext().isActive) isLoading = false
         }
@@ -287,7 +291,7 @@ fun AppsScreen(
                 )
 
                 NexBoxUserBar(
-                    users = users.map { UserTab(it.id, it.name) },
+                    users = users.map { UserTab(it.id, UsersRepository.displayName(it)) },
                     selectedUserId = selectedUserId,
                     onSelectUser = { id ->
                         users.firstOrNull { it.id == id }?.let {
@@ -302,6 +306,19 @@ fun AppsScreen(
                     },
                     onManageUser = { id -> userToManage = users.firstOrNull { it.id == id } }
                 )
+                if (errorMessage != null && ownedApps != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = NexBoxSpacing.screenPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)
+                    ) {
+                        Text(stringResource(R.string.load_failed, errorMessage.orEmpty()),
+                            color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { reloadToken++ }, enabled = !isLoading) {
+                            Text(stringResource(R.string.xp_refresh))
+                        }
+                    }
+                }
             }
         },
         floatingActionButton = {
@@ -327,7 +344,7 @@ fun AppsScreen(
                     }
                 }
 
-                errorMessage != null -> {
+                errorMessage != null && ownedApps == null -> {
                     NexBoxEmptyState(
                         modifier = Modifier.padding(innerPadding),
                         message = stringResource(id = R.string.load_failed, errorMessage.orEmpty()),
@@ -378,7 +395,7 @@ fun AppsScreen(
                                 onClick = {
                                     listOwner?.let { target ->
                                         runAppAction(target, {
-                                            BlackBoxCore.get().launchApk(appInfo.packageName, target.userId)
+                                            NexBoxCore.get().launchApk(appInfo.packageName, target.userId)
                                         }) { launched ->
                                             if (!launched) Toast.makeText(context, R.string.start_fail, Toast.LENGTH_SHORT).show()
                                         }
@@ -429,7 +446,8 @@ fun AppsScreen(
             })
     }
 
-    if (showAppMenuBottomSheet && selectedAppForMenu != null && selectedAppTarget?.let(::canActOn) == true) {
+    if (showAppMenuBottomSheet && selectedAppForMenu != null && selectedAppTarget?.let(::canKeepOverlay) == true &&
+        appsList.any { it.packageName == selectedAppForMenu?.packageName }) {
         val app = selectedAppForMenu!!
         val target = selectedAppTarget!!
 
@@ -452,14 +470,14 @@ fun AppsScreen(
                 )
 
                 ListItem(
-                    headlineContent = { Text(text = stringResource(id = R.string.launch_app)) },
+                    headlineContent = { Text(text = stringResource(id = R.string.app_action_open)) },
                     leadingContent = {
                         Icon(imageVector = Icons.AutoMirrored.Filled.Launch, contentDescription = null)
                     },
-                    modifier = Modifier.combinedClickable(enabled = !userActionRunning, onClick = {
+                    modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
                         runAppAction(target, {
-                            BlackBoxCore.get().launchApk(app.packageName, target.userId)
+                            NexBoxCore.get().launchApk(app.packageName, target.userId)
                         }) { launched ->
                             if (!launched) Toast.makeText(context, R.string.start_fail, Toast.LENGTH_SHORT).show()
                         }
@@ -467,73 +485,44 @@ fun AppsScreen(
                 )
 
                 ListItem(
-                    headlineContent = { Text(text = stringResource(id = R.string.device_spoofing_app_random)) },
-                    leadingContent = { Icon(imageVector = Icons.Default.Casino, contentDescription = null) },
-                    modifier = Modifier.combinedClickable(enabled = !userActionRunning, onClick = {
+                    headlineContent = { Text(text = stringResource(id = R.string.app_action_stop)) },
+                    leadingContent = { Icon(imageVector = Icons.Default.Stop, contentDescription = null) },
+                    modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
                         runAppAction(target, {
-                            DeviceSpoofManager.randomizeAppProfile(app.packageName, target.userId)
-                        }) { randomProfile ->
-                            val msg = context.getString(R.string.device_spoofing_app_random_success, app.name) +
-                                    "\n(" + randomProfile.manufacturer + " " + randomProfile.model + ")"
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        }
-                    })
-                )
-
-                ListItem(
-                    headlineContent = { Text(text = stringResource(id = R.string.device_spoofing_app_custom)) },
-                    leadingContent = { Icon(imageVector = Icons.Default.Edit, contentDescription = null) },
-                    modifier = Modifier.combinedClickable(enabled = !userActionRunning, onClick = {
-                        showAppMenuBottomSheet = false
-                        runAppAction(target, {
-                            DeviceSpoofManager.getAppProfile(app.packageName, target.userId)
-                        }) { profile -> appToSpoofDevice = AppSpoofRequest(app, target, profile) }
-                    })
-                )
-
-                ListItem(
-                    headlineContent = { Text(text = stringResource(id = R.string.app_freeze_now)) },
-                    leadingContent = { Icon(imageVector = Icons.Default.AcUnit, contentDescription = null) },
-                    modifier = Modifier.combinedClickable(enabled = !userActionRunning, onClick = {
-                        showAppMenuBottomSheet = false
-                        runAppAction(target, {
-                            BlackBoxCore.get().stopPackage(app.packageName, target.userId)
+                            CloneInstallCoordinator.stop(app.packageName, target)
                         }) {
                             Toast.makeText(context, context.getString(R.string.is_stop, app.name), Toast.LENGTH_SHORT).show()
-                            reloadToken++
                         }
                     })
                 )
 
                 ListItem(
-                    headlineContent = { Text(text = stringResource(id = R.string.app_shortcut)) },
-                    leadingContent = {
-                        Icon(imageVector = Icons.AutoMirrored.Filled.Shortcut, contentDescription = null)
-                    },
-                    modifier = Modifier.combinedClickable(enabled = !userActionRunning, onClick = {
+                    headlineContent = { Text(text = stringResource(id = R.string.app_action_random_device)) },
+                    leadingContent = { Icon(imageVector = Icons.Default.Casino, contentDescription = null) },
+                    modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
-                        // ShortcutUtil opens an Android dialog: validate on IO, then
-                        // open it on Main only if this captured owner is still selected.
-                        runAppAction(target, { Unit }) {
-                            ShortcutUtil.createShortcut(context, app, target.userId)
+                        runAppAction(target, {
+                            DeviceSpoofManager.randomizeAppProfile(app.packageName, target.userId, target.createTime)
+                        }) {
+                            Toast.makeText(context, R.string.device_spoofing_app_random_success, Toast.LENGTH_SHORT).show()
                         }
                     })
                 )
 
                 ListItem(
-                    headlineContent = { Text(text = stringResource(id = R.string.app_clear)) },
+                    headlineContent = { Text(text = stringResource(id = R.string.app_action_clear)) },
                     leadingContent = { Icon(imageVector = Icons.Default.ClearAll, contentDescription = null) },
-                    modifier = Modifier.combinedClickable(enabled = !userActionRunning, onClick = {
+                    modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
                         appToClearData = app to target
                     })
                 )
 
                 ListItem(
-                    headlineContent = { Text(text = stringResource(id = R.string.app_remove)) },
+                    headlineContent = { Text(text = stringResource(id = R.string.app_action_uninstall)) },
                     leadingContent = { Icon(imageVector = Icons.Default.Delete, contentDescription = null) },
-                    modifier = Modifier.combinedClickable(enabled = !userActionRunning, onClick = {
+                    modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
                         appToDelete = app to target
                     })
@@ -542,104 +531,8 @@ fun AppsScreen(
         }
     }
 
-    if (appToSpoofDevice?.target?.let(::canActOn) == true) {
-        val (app, target, appProfile) = appToSpoofDevice!!
 
-        var draftProfile by rememberSaveable(app.packageName, target.userId, target.createTime,
-            stateSaver = DeviceSpoofProfileSaver) { mutableStateOf(appProfile) }
-        var mfr by rememberSaveable(app.packageName, target.userId, target.createTime) { mutableStateOf(appProfile.manufacturer) }
-        var mdl by rememberSaveable(app.packageName, target.userId, target.createTime) { mutableStateOf(appProfile.model) }
-        var aid by rememberSaveable(app.packageName, target.userId, target.createTime) { mutableStateOf(appProfile.androidId) }
-
-        AlertDialog(
-            onDismissRequest = { if (!userActionRunning) appToSpoofDevice = null },
-            title = { Text(text = app.name + " " + stringResource(id = R.string.device_spoofing)) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    DeviceModelControls(draftProfile) { selected ->
-                        draftProfile = selected
-                        mfr = selected.manufacturer
-                        mdl = selected.model
-                    }
-                    Text(stringResource(R.string.device_identity_independent), style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(
-                        value = mfr,
-                        onValueChange = { mfr = it },
-                        label = { Text(text = stringResource(id = R.string.device_spoofing_manufacturer)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(NexBoxSpacing.sm))
-                    OutlinedTextField(
-                        value = mdl,
-                        onValueChange = { mdl = it },
-                        label = { Text(text = stringResource(id = R.string.device_spoofing_model)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(NexBoxSpacing.sm))
-                    OutlinedTextField(
-                        value = aid,
-                        onValueChange = { aid = it },
-                        label = { Text(text = stringResource(id = R.string.device_spoofing_android_id)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(NexBoxSpacing.md))
-                    OutlinedButton(
-                        enabled = !userActionRunning,
-                        onClick = {
-                            val rnd = DeviceSpoofManager.randomizeIdentifiers(draftProfile)
-                            draftProfile = rnd
-                            aid = rnd.androidId
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(imageVector = Icons.Default.Casino, contentDescription = null)
-                        Spacer(modifier = Modifier.width(NexBoxSpacing.xs))
-                        Text(text = stringResource(id = R.string.device_randomize_ids))
-                    }
-                    SimProfileEditor(draftProfile.simProfile) { sim -> draftProfile = draftProfile.withSimProfile(sim) }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !userActionRunning,
-                    onClick = {
-                        if (userActionRunning || !canActOn(target)) return@TextButton
-                        if (mfr.isBlank() || mdl.isBlank()) {
-                            Toast.makeText(context, context.getString(R.string.device_spoofing_fill_required), Toast.LENGTH_SHORT).show()
-                            return@TextButton
-                        }
-                        if (!DeviceSpoofManager.isValidAndroidId(aid)) {
-                            Toast.makeText(context, context.getString(R.string.device_spoofing_invalid_android_id), Toast.LENGTH_SHORT).show()
-                            return@TextButton
-                        }
-                        if (draftProfile.simProfile.validationError() != null) {
-                            Toast.makeText(context, R.string.sim_profile_invalid, Toast.LENGTH_SHORT).show()
-                            return@TextButton
-                        }
-                        val newCustomProf = DeviceSpoofManager.editProfile(target.userId, draftProfile, mfr, mdl, aid)
-                        runAppAction(target, {
-                            DeviceSpoofManager.saveAppProfile(app.packageName, target.userId, newCustomProf)
-                        }) {
-                            Toast.makeText(context, context.getString(R.string.device_spoofing_saved), Toast.LENGTH_SHORT).show()
-                            appToSpoofDevice = null
-                        }
-                    }
-                ) {
-                    Text(text = stringResource(id = R.string.done))
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !userActionRunning, onClick = { if (!userActionRunning) appToSpoofDevice = null }) {
-                    Text(text = stringResource(id = R.string.cancel))
-                }
-            }
-        )
-    }
-
-    if (appToClearData?.second?.let(::canActOn) == true) {
+    if (appToClearData?.second?.let(::canKeepOverlay) == true) {
         val (app, target) = appToClearData!!
         AlertDialog(
             onDismissRequest = { if (!userActionRunning) appToClearData = null },
@@ -647,7 +540,7 @@ fun AppsScreen(
             text = { Text(text = stringResource(id = R.string.app_clear_hint, app.name)) },
             confirmButton = {
                 TextButton(
-                    enabled = !userActionRunning,
+                    enabled = !userActionRunning && canActOn(target),
                     onClick = {
                         if (userActionRunning || !canActOn(target)) return@TextButton
                         userActionRunning = true
@@ -674,7 +567,7 @@ fun AppsScreen(
         )
     }
 
-    if (appToDelete?.second?.let(::canActOn) == true) {
+    if (appToDelete?.second?.let(::canKeepOverlay) == true) {
         val (app, target) = appToDelete!!
         AlertDialog(
             onDismissRequest = { if (!userActionRunning) appToDelete = null },
@@ -682,7 +575,7 @@ fun AppsScreen(
             text = { Text(text = stringResource(id = R.string.uninstall_app_hint, app.name)) },
             confirmButton = {
                 TextButton(
-                    enabled = !userActionRunning,
+                    enabled = !userActionRunning && canActOn(target),
                     onClick = {
                         if (userActionRunning || !canActOn(target)) return@TextButton
                         userActionRunning = true
@@ -690,7 +583,6 @@ fun AppsScreen(
                             try {
                                 withContext(Dispatchers.IO) { CloneInstallCoordinator.uninstall(app.packageName, target) }
                                 appToDelete = null
-                                Toast.makeText(context, R.string.uninstall_success, Toast.LENGTH_SHORT).show()
                                 reloadToken++
                             } catch (e: CancellationException) { throw e }
                             catch (_: Exception) { Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show() }
@@ -714,8 +606,6 @@ fun AppsScreen(
 private fun isSearchFilteredEmpty(query: String, apps: List<AppInfo>): Boolean {
     return query.isNotBlank() && apps.isNotEmpty()
 }
-
-private data class AppSpoofRequest(val app: AppInfo, val target: CloneTarget, val profile: DeviceSpoofProfile)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

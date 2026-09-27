@@ -67,7 +67,7 @@ def validate_native_abis(apk: Path, abi: str) -> None:
         names = archive.namelist()
     native_abis = {name.split("/")[1] for name in names
                    if name.startswith("lib/") and name.endswith(".so") and len(name.split("/")) == 3}
-    if native_abis != expected or any(f"lib/{item}/libblackbox.so" not in names for item in expected):
+    if native_abis != expected or any(f"lib/{item}/libnexbox.so" not in names for item in expected):
         raise ValueError(f"Native libraries do not match the APK architecture: {apk.name}")
 
 

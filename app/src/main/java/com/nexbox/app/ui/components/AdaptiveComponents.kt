@@ -5,11 +5,9 @@ package com.nexbox.app.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -67,8 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.nexbox.app.data.UiStyle
 import com.nexbox.app.ui.theme.LocalAppearance
+import com.nexbox.app.ui.theme.LocalNexBoxDarkTheme
 import com.nexbox.app.ui.theme.LocalNexBoxExtendedColors
-import com.nexbox.app.ui.theme.NexBoxAlpha
 import com.nexbox.app.ui.theme.NexBoxShapes
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.ui.theme.MiuixActionLabelStyle
@@ -92,7 +90,6 @@ import top.yukonga.miuix.kmp.basic.SwitchDefaults as MiuixSwitchDefaults
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
 import top.yukonga.miuix.kmp.extra.WindowBottomSheet
-import top.yukonga.miuix.kmp.extra.WindowDialog
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
 
 /** Small, intentionally bounded Material-like facade; business screens do not depend on a skin. */
@@ -126,7 +123,11 @@ fun Text(
     style: TextStyle = LocalTextStyle.current
 ) {
     if (usesMiuix()) {
-        MiuixText(text, modifier, color = color, fontSize = fontSize, fontStyle = fontStyle,
+        // A hard-broken short message must align to the body's start edge, not a centered
+        // wrap-width block. Preserve explicit alignment/styles inside rich dialog content.
+        val messageModifier = if (LocalMiuixDialogMessage.current && style == MiuixDialogTypography.Message &&
+            textAlign == null && ('\n' in text || '\r' in text)) modifier.fillMaxWidth() else modifier
+        MiuixText(text, messageModifier, color = color, fontSize = fontSize, fontStyle = fontStyle,
             fontWeight = fontWeight, fontFamily = fontFamily, letterSpacing = letterSpacing,
             textDecoration = textDecoration, textAlign = textAlign, lineHeight = lineHeight,
             overflow = overflow, softWrap = softWrap, maxLines = maxLines, minLines = minLines, style = style)
@@ -163,6 +164,10 @@ fun IconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Bool
 @Composable
 fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     if (usesMiuix()) {
+        LocalMiuixDialogButtonRole.current?.let { role ->
+            MiuixDialogButton(role, onClick, modifier, enabled, content)
+            return
+        }
         val foreground = if (enabled) MaterialTheme.colorScheme.onPrimary else LocalNexBoxExtendedColors.current.disabledOnPrimary
         val nativeColors = MiuixButtonDefaults.buttonColorsPrimary()
         MiuixButton(onClick, modifier, enabled = enabled, cornerRadius = NexBoxShapes.buttonRadius,
@@ -178,6 +183,10 @@ fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean 
 @Composable
 fun FilledTonalButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     if (usesMiuix()) {
+        LocalMiuixDialogButtonRole.current?.let { role ->
+            MiuixDialogButton(role, onClick, modifier, enabled, content)
+            return
+        }
         val foreground = if (enabled) MaterialTheme.colorScheme.onSecondaryContainer else LocalNexBoxExtendedColors.current.disabledOnSecondary
         MiuixButton(onClick, modifier, enabled = enabled, cornerRadius = NexBoxShapes.buttonRadius,
             minHeight = NexBoxSpacing.touchTarget,
@@ -197,6 +206,10 @@ fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: 
 @Composable
 fun TextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     if (usesMiuix()) {
+        LocalMiuixDialogButtonRole.current?.let { role ->
+            MiuixDialogButton(role, onClick, modifier, enabled, content)
+            return
+        }
         val scheme = MaterialTheme.colorScheme
         val foreground = if (enabled) readableContent(readableContent(scheme.primary, scheme.background), scheme.surfaceContainerHigh)
             else LocalNexBoxExtendedColors.current.disabledContent
@@ -226,21 +239,21 @@ fun Checkbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: 
 @Composable
 fun Switch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true) {
     if (usesMiuix()) {
-        // 显式给色，不用 Miuix 默认值：它的关闭态轨道与卡片底色几乎相同，而且开关本身
-        // 不画描边，关闭态看上去只剩一个孤零零的圆点。轨道改用带透明度的 onSurfaceVariant，
-        // 拇指用实色 onSurfaceVariant，两者在深浅色下都能与卡片拉开距离。
+        // Keep the established enabled-state colors, size and interaction unchanged.
+        // Both disabled states follow the reference SlidingButton's actual selectors.
+        // Resource/selector provenance: docs/MIUIX_SWITCH_REFERENCE.md.
+        val dark = LocalNexBoxDarkTheme.current
         val scheme = MaterialTheme.colorScheme
-        val disabled = scheme.onSurface.copy(alpha = NexBoxAlpha.disabled)
         MiuixSwitch(checked, onCheckedChange, modifier, enabled = enabled,
             colors = MiuixSwitchDefaults.switchColors(
                 checkedThumbColor = scheme.onPrimary,
-                uncheckedThumbColor = scheme.onSurfaceVariant,
-                disabledCheckedThumbColor = disabled,
-                disabledUncheckedThumbColor = disabled,
+                uncheckedThumbColor = Color.White,
+                disabledCheckedThumbColor = if (dark) Color(0x4DFFFFFF) else Color(0xB3FFFFFF),
+                disabledUncheckedThumbColor = if (dark) Color(0x40FFFFFF) else Color(0xCCFFFFFF),
                 checkedTrackColor = scheme.primary,
-                uncheckedTrackColor = scheme.onSurfaceVariant.copy(alpha = NexBoxAlpha.switchTrackOff),
-                disabledCheckedTrackColor = disabled,
-                disabledUncheckedTrackColor = scheme.onSurface.copy(alpha = NexBoxAlpha.disabled * NexBoxAlpha.switchTrackOff)
+                uncheckedTrackColor = if (dark) Color(0x33FFFFFF) else Color(0x19000000),
+                disabledCheckedTrackColor = if (dark) Color(0x4D277AF7) else Color(0x4D3482FF),
+                disabledUncheckedTrackColor = if (dark) Color(0x21FFFFFF) else Color(0x0D000000)
             ))
     } else androidx.compose.material3.Switch(checked, onCheckedChange, modifier, enabled = enabled)
 }
@@ -463,27 +476,13 @@ fun AlertDialog(
     icon: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
-    searchState: NexBoxSearchState? = null
+    searchState: NexBoxSearchState? = null,
+    // Set false when text owns a LazyColumn/verticalScroll. MIUIx will give it a finite viewport.
+    contentScrollable: Boolean = true
 ) {
     if (usesMiuix()) {
-        val show = remember { mutableStateOf(true) }
-        // A real window also works above AndroidView content. Cross-window backdrop is unsupported.
-        WindowDialog(show = show, modifier = modifier, onDismissRequest = onDismissRequest) {
-            CompositionLocalProvider(LocalGlassAllowed provides false, LocalSearchWindow provides true) {
-                Column(verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.lg)) {
-                    icon?.invoke()
-                    if (title != null) {
-                        CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.titleLarge, content = title)
-                    }
-                    text?.invoke()
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                        verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
-                        dismissButton?.invoke()
-                        confirmButton()
-                    }
-                }
-            }
-        }
+        MiuixDialog(onDismissRequest, confirmButton, modifier, dismissButton, icon, title, text,
+            searchState, contentScrollable)
     } else {
         // 与 Miuix 分支同理：对话框渲染在独立窗口，采样不到主窗口背景。
         CompositionLocalProvider(LocalGlassAllowed provides false) {

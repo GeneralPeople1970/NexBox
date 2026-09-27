@@ -1,6 +1,6 @@
 
-#ifndef BLACKBOX2_DEXFILEHOOK_H
-#define BLACKBOX2_DEXFILEHOOK_H
+#ifndef NEXBOX2_DEXFILEHOOK_H
+#define NEXBOX2_DEXFILEHOOK_H
 
 #include "BaseHook.h"
 

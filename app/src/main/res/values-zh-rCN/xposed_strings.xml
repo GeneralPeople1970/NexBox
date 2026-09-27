@@ -1,13 +1,13 @@
 <resources>
     <string name="xp_runtime_heading">Xposed · Java Hook</string>
-    <string name="xp_runtime_summary">支持传统 Xposed 与现代 libxposed API 101–102 模块，仅作用于选定分身和应用。支持方法、构造器、类静态初始化 Hook、优先级调用链和原子替换。不提供资源／系统 Hook、热重载及特权远程配置／文件服务。保存开关不代表 Hook 已成功。</string>
+    <string name="xp_runtime_summary">Xposed 93 · libxposed 101–102 · 仅限应用 Hook</string>
     <string name="xp_saved_restart">配置已保存。请停止并重新打开受影响应用后生效。</string>
-    <string name="xp_imported_disabled">新导入模块默认关闭。请在当前分身选择作用域并启用，再重新打开目标应用。</string>
+    <string name="xp_imported_disabled">新导入模块默认关闭。请在当前分组选择作用域并启用，再重新打开目标应用。</string>
     <string name="xp_import_host">从手机导入</string>
     <string name="xp_import_apk">APK / APKS</string>
-    <string name="xp_import_existing">从其他分身添加</string>
+    <string name="xp_import_existing">从其他分组添加</string>
     <string name="xp_legacy_pending">旧版选择仍需导入并设置作用域：%s</string>
-    <string name="xp_profile_empty">此分身尚未导入模块</string>
+    <string name="xp_profile_empty">暂无模块</string>
     <string name="xp_scope_count">已选择应用：%d</string>
     <string name="xp_scope_edit">作用域</string>
     <string name="xp_configure">配置模块</string>
@@ -18,11 +18,11 @@
     <string name="xp_report_loaded">入口已加载（不代表每个 Hook 均有效）</string>
     <string name="xp_report_failed">加载失败</string>
     <string name="xp_import_confirm">导入模块？</string>
-    <string name="xp_shared_version_warning">同包模块代码由所有分身共享，导入更新会影响所有分身的版本；配置和作用域独立。模块会在目标进程执行代码，请只导入可信模块。</string>
-    <string name="xp_stop_warning">将停止此分身内所有作用域应用及其后台任务，未保存的数据可能丢失。重新打开应用后模块配置生效。</string>
+    <string name="xp_shared_version_warning">同包模块代码由所有分组共享，导入更新会影响所有分组的版本；配置和作用域独立。模块会在目标进程执行代码，请只导入可信模块。</string>
+    <string name="xp_stop_warning">将停止当前分组内所有作用域应用及其后台任务，未保存的数据可能丢失。重新打开应用后模块配置生效。</string>
     <string name="xp_enable_module">启用模块</string>
     <string name="xp_api_summary">传统 93 · libxposed 101–102</string>
-    <string name="xp_profile_hint">模块开关与目标应用仅对当前分身生效</string>
+    <string name="xp_profile_hint">模块开关与目标应用仅对当前分组生效</string>
     <string name="xp_change_profile">切换</string>
     <string name="xp_add_module">添加模块</string>
     <string name="xp_modules_count">模块（%d）</string>
@@ -40,19 +40,19 @@
     <string name="xp_enable_named">启用 %s</string>
     <string name="xp_reports_heading">加载报告</string>
     <string name="xp_report_explanation">入口加载成功不代表所有 Hook 均有效；已结束进程的报告仅供排查，不代表当前状态。</string>
-    <string name="xp_scope_hint">选择当前分身内的目标应用，不会自动勾选全部应用。保存后需重新打开受影响应用。</string>
+    <string name="xp_scope_hint">模块作用域</string>
     <string name="xp_static_scope">此模块仅允许选择开发者声明的目标应用。</string>
     <string name="xp_select_recommended">选择推荐应用</string>
     <string name="xp_clear_selection">清空选择</string>
     <string name="xp_recommended">模块推荐</string>
     <string name="xp_save_enable">保存并启用</string>
     <string name="xp_save_scope">保存作用域</string>
-    <string name="xp_no_targets">没有可选应用，请先在此分身添加目标应用。</string>
+    <string name="xp_no_targets">暂无可选应用</string>
     <string name="xp_discard_title">放弃作用域修改？</string>
     <string name="xp_discard_message">当前选择尚未保存。</string>
     <string name="xp_discard">放弃修改</string>
-    <string name="xp_no_settings">此模块在当前分身没有可打开的配置页面。</string>
+    <string name="xp_no_settings">此模块在当前分组没有可打开的配置页面。</string>
     <string name="xp_stopped">目标应用已停止。重新打开后将使用新的模块配置。</string>
     <string name="xp_import_success">模块已导入。新模块需选择作用域并启用；更新会保留原有配置。请重新打开受影响应用。</string>
-    <string name="xp_update_existing">此分身已安装 · 可导入更新</string>
+    <string name="xp_update_existing">当前分组已安装 · 可导入更新</string>
 </resources>

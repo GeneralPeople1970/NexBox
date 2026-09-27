@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_add_media">新增照片或影片</string>
+    <string name="gallery_empty_hint">尚無照片或影片</string>
+    <string name="gallery_load_failed">相簿載入失敗</string>
+    <string name="gallery_selected_count">已選 %1$d 項</string>
+    <string name="gallery_select_all">全選</string>
+    <string name="gallery_clear_selection">取消全選</string>
+    <string name="gallery_select">選取</string>
+    <string name="gallery_selected">已選取</string>
+    <string name="gallery_share">分享</string>
+    <string name="gallery_other_apps">其他應用程式</string>
+    <string name="gallery_import_partial">部分檔案匯入失敗</string>
+    <string name="gallery_delete_partial">部分檔案刪除失敗</string>
+    <string name="gallery_delete_count">刪除 %1$d 項？</string>
+    <string name="gallery_delete_message">所有群組將不再顯示這些檔案，真機相簿原始檔案不受影響。</string>
+</resources>

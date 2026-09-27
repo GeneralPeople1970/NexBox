@@ -67,6 +67,7 @@ class HostAppListPermissionUiTest {
             }
         }
         rule.runOnIdle { registry.reply(false) }
+        rule.waitUntil(5_000) { !ui.requesting }
         resume()
         rule.runOnIdle {
             assertEquals(1, registry.requests.size)
@@ -78,6 +79,7 @@ class HostAppListPermissionUiTest {
             backend.requestable = false
             registry.reply(false)
         }
+        rule.waitUntil(5_000) { !ui.requesting }
         rule.runOnIdle { assertTrue(ui.permanentlyDenied); assertTrue(visible.isEmpty()) }
         resume()
         rule.runOnIdle {
@@ -111,6 +113,29 @@ class HostAppListPermissionUiTest {
             ui.refresh()
         }
         rule.runOnIdle { assertEquals(1, scans); assertEquals(1, blocks); assertTrue(registry.requests.isEmpty()) }
+    }
+
+    @Test fun grantArrivingAfterActivityResultAutomaticallyLoadsExactlyOnce() {
+        val backend = FakeBackend()
+        val registry = PermissionRegistry()
+        val scans = mutableListOf<Boolean>()
+        lateinit var ui: HostAppListPermissionUi
+        rule.setContent {
+            Fixture(backend, registry) {
+                ui = rememberHostAppListPermission(onReady = { scans += it }, onUnavailable = {})
+                Text("Permission propagation fixture")
+            }
+        }
+        rule.runOnIdle { registry.reply(true) }
+        rule.runOnIdle {
+            assertTrue(ui.requesting)
+            assertTrue(scans.isEmpty())
+            backend.miui = MiuiAppListPermission.GRANTED
+        }
+        rule.waitUntil(5_000) { !ui.requesting && scans.size == 1 }
+        rule.runOnIdle { assertEquals(listOf(true), scans); assertEquals(1, registry.requests.size) }
+        resume()
+        rule.runOnIdle { assertEquals(1, scans.size); assertTrue(ui.access.canEnumerate) }
     }
 
     private fun resume() {

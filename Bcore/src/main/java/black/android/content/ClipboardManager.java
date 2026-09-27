@@ -2,12 +2,16 @@ package black.android.content;
 
 import android.os.IInterface;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticField;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BField;
+import com.nexbox.reflection.annotation.BStaticField;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("android.content.ClipboardManager")
 public interface ClipboardManager {
+    @BField
+    IInterface mService();
+
     @BStaticField
     IInterface sService();
 

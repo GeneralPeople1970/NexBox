@@ -11,7 +11,7 @@ import androidx.core.content.FileProvider
 import com.nexbox.app.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import top.niunaijun.blackbox.xposed.RuntimeLog
+import com.nexbox.core.xposed.RuntimeLog
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintWriter

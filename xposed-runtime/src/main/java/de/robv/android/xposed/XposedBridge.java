@@ -3,7 +3,7 @@
  */
 package de.robv.android.xposed;
 
-import top.niunaijun.blackbox.xposed.RuntimeLog;
+import com.nexbox.core.xposed.RuntimeLog;
 
 import de.robv.android.xposed.callbacks.XC_InitPackageResources;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -21,7 +21,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
-import top.niunaijun.blackbox.xposed.NativeBridge;
+import com.nexbox.core.xposed.NativeBridge;
 
 public final class XposedBridge {
     public static final ClassLoader BOOTCLASSLOADER = ClassLoader.getSystemClassLoader();

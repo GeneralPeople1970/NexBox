@@ -3,8 +3,8 @@ package black.android.content;
 import android.content.pm.ProviderInfo;
 import android.os.IInterface;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BField;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BField;
 
 @BClassName("android.app.ContentProviderHolder")
 public interface ContentProviderHolderOreo {

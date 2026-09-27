@@ -1,342 +1,277 @@
 package com.nexbox.app.view.list
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nexbox.app.R
-import com.nexbox.app.bean.XpModuleBean
-import com.nexbox.app.data.XpModuleRepository
 import com.nexbox.app.data.XpModuleDataSource
+import com.nexbox.app.data.XpModuleRepository
 import com.nexbox.app.ui.components.*
 import com.nexbox.app.ui.theme.NexBoxSpacing
-import com.nexbox.app.util.rememberHostAppListPermission
-import com.nexbox.app.util.HostAppListAccessException
-import com.nexbox.app.util.MiuiAppListPermission
-import com.nexbox.app.util.AppListPermissionState
-import com.nexbox.app.view.gallery.NexBoxGalleryUserPicker
+import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.niunaijun.blackbox.BlackBoxCore
+import com.nexbox.core.NexBoxCore
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Profile -> module -> scope. Only server reports are evidence of a loaded entry. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Installed modules -> per-user app switches. userId only prefers a module-management copy. */
 @Composable
 fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModuleDataSource? = null) {
     val repo = remember(repository) { repository ?: XpModuleRepository() }
     val scope = rememberCoroutineScope()
-    var selectedUser by rememberSaveable(userId) { mutableIntStateOf(userId) }
-    var refresh by remember { mutableIntStateOf(0) }
-    var snapshot by remember { mutableStateOf<XpModuleRepository.Snapshot?>(null) }
-    var userIds by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val active = remember { AtomicBoolean(true) }
+    var profiles by remember(repo) { mutableStateOf<Map<Int, XpModuleRepository.Snapshot>>(emptyMap()) }
+    var selectedPackage by rememberSaveable { mutableStateOf<String?>(null) }
+    var refreshVersion by remember { mutableIntStateOf(0) }
+    var loadGeneration by remember { mutableLongStateOf(0) }
     var loading by remember { mutableStateOf(true) }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
-    var notice by rememberSaveable { mutableStateOf<String?>(null) }
-    var chooseUser by rememberSaveable { mutableStateOf(false) }
-    var showRuntime by rememberSaveable { mutableStateOf(false) }
-    var showSources by rememberSaveable { mutableStateOf(false) }
-    var picker by remember { mutableStateOf<List<XpModuleBean>?>(null) }
-    var pickerSource by rememberSaveable { mutableStateOf("host") }
-    var pickerUser by rememberSaveable { mutableIntStateOf(userId) }
-    var hostRequested by rememberSaveable { mutableStateOf(false) }
-    var hostRequestUser by rememberSaveable { mutableIntStateOf(userId) }
-    var hostAuthorized by remember { mutableStateOf(false) }
-    var pendingPackage by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingUri by rememberSaveable { mutableStateOf<String?>(null) }
-    var importUser by rememberSaveable { mutableIntStateOf(userId) }
-    var selectedPackage by rememberSaveable(selectedUser) { mutableStateOf<String?>(null) }
-    var editingScope by rememberSaveable(selectedUser) { mutableStateOf(false) }
-    var enableAfterEdit by rememberSaveable(selectedUser) { mutableStateOf(false) }
-    var pendingStop by remember { mutableStateOf<Set<String>?>(null) }
-    val search = rememberNexBoxSearchState(selectedUser)
-    val query = search.query
-    var enabledOnly by rememberSaveable(selectedUser) { mutableStateOf(false) }
-    val ready = !busy && !loading && selectedUser in userIds && snapshot != null
-    val selectedModule = snapshot?.modules?.firstOrNull { it.packageName == selectedPackage }
-    val savedMessage = stringResource(R.string.xp_saved_restart)
-    val importedMessage = stringResource(R.string.xp_import_success)
-    val stoppedMessage = stringResource(R.string.xp_stopped)
-    val noSettings = stringResource(R.string.xp_no_settings)
+    var busy by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var showFailure by remember { mutableStateOf(false) }
+    var failureMessage by remember { mutableIntStateOf(R.string.xp_change_failed) }
+    var configurationUser by remember(selectedPackage) { mutableStateOf<Int?>(null) }
+    val modules = remember(profiles) { groupInstalledModules(profiles) }
+    val modulePackages = remember(modules) { modules.mapTo(hashSetOf()) { it.module.packageName } }
+    val selected = modules.firstOrNull { it.module.packageName == selectedPackage }
+    val moduleListState = rememberLazyListState()
+    val scopeListState = key(selectedPackage) { rememberLazyListState() }
 
-    // Capture the profile before dispatching IO: a picker result must not follow a later selection.
-    fun operation(message: String? = null, profile: Int = selectedUser,
-                  onSuccess: () -> Unit = {}, block: (Int) -> Unit) {
-        if (busy) return
-        busy = true
-        error = null
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { block(profile) }
-                if (profile == selectedUser) { notice = message; onSuccess() }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message ?: e.javaClass.simpleName }
-            finally { busy = false; refresh++ }
-        }
+    suspend fun load(): Map<Int, XpModuleRepository.Snapshot> = withContext(Dispatchers.IO) {
+        repo.users().distinct().sorted().associateWith { repo.load(it) }
     }
 
-    fun pickModules(source: String) {
-        if (!ready) return
-        pickerSource = source
-        pickerUser = selectedUser
-        val profile = selectedUser
-        val otherUsers = userIds.filter { it != profile }
-        val installed = snapshot?.modules.orEmpty().map { it.packageName }.toSet()
+    fun canHandleInput() = active.get() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    fun mutate(block: suspend () -> Unit) {
+        if (busy || loading || !canHandleInput()) return
         busy = true
         scope.launch {
             try {
-                picker = withContext(Dispatchers.IO) {
-                    if (source == "host") repo.hostCandidates().map { it.copy(installed = it.packageName in installed) }
-                    else otherUsers.flatMap { repo.load(it).modules }.distinctBy { it.packageName }
-                        .filter { it.packageName !in installed }
+                withContext(Dispatchers.IO) { block() }
+                profiles = load()
+                loadFailed = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                NexLog.w("XpModulesScreen", "Could not update module configuration", failure)
+                failureMessage = R.string.xp_change_failed
+                showFailure = true
+                // A multi-user change can partially succeed. Always reconcile with server state.
+                try { profiles = load() } catch (cancelled: CancellationException) { throw cancelled }
+                catch (reloadFailure: Exception) {
+                    loadFailed = true
+                    NexLog.w("XpModulesScreen", "Could not reload module configuration", reloadFailure)
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (e: HostAppListAccessException) {
-                picker = null; hostRequestUser = profile; hostAuthorized = false; hostRequested = true
-            }
-            catch (e: Exception) { error = e.message ?: e.javaClass.simpleName }
-            finally { busy = false }
+            } finally { busy = false }
         }
     }
 
-    val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        pendingUri = uri?.toString()
+    val busyNow by rememberUpdatedState(busy)
+    DisposableEffect(lifecycle) {
+        active.set(true)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !busyNow) { loading = true; refreshVersion++ }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { active.set(false); lifecycle.removeObserver(observer) }
     }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh++ }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(selectedUser, refresh) {
+    LaunchedEffect(repo, refreshVersion) {
+        loadGeneration++
+        val generation = loadGeneration
         loading = true
         try {
-            val users = withContext(Dispatchers.IO) { repo.users() }
-            userIds = users
-            if (users.isEmpty()) snapshot = null
-            else if (selectedUser !in users) { snapshot = null; selectedUser = users.first() }
-            else snapshot = withContext(Dispatchers.IO) { repo.load(selectedUser) }
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { snapshot = null; error = e.message ?: e.javaClass.simpleName }
-        finally { loading = false }
+            profiles = load()
+            loadFailed = false
+            if (selectedPackage != null && groupInstalledModules(profiles).none { it.module.packageName == selectedPackage }) {
+                selectedPackage = null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            loadFailed = true
+            NexLog.w("XpModulesScreen", "Could not load installed modules", failure)
+        } finally { if (generation == loadGeneration) loading = false }
     }
 
-    val hostPermission = rememberHostAppListPermission(loadKey = hostRequestUser,
-        enabled = hostRequested || (picker != null && pickerSource == "host"),
-        onReady = { hostAuthorized = true },
-        onUnavailable = {
-            hostAuthorized = false
-            if (picker != null && pickerSource == "host") {
-                hostRequestUser = pickerUser
-                hostRequested = true
-                picker = null
+    // A settings entry is optional. Resolve only installed copies, preferring the current group;
+    // never expose a launch button for modules without a management activity.
+    LaunchedEffect(repo, selectedPackage, profiles) {
+        configurationUser = null
+        val module = selected
+        configurationUser = if (module == null) null else try {
+            withContext(Dispatchers.IO) {
+                module.profiles.keys.sortedWith(compareBy<Int> { it != userId }.thenBy { it })
+                    .firstOrNull { id ->
+                        currentCoroutineContext().ensureActive()
+                        repo.configurationIntent(module.module.packageName, id) != null
+                    }
             }
-        })
-    LaunchedEffect(hostRequested, hostAuthorized, ready, selectedUser) {
-        if (hostRequested && hostAuthorized && ready) {
-            hostRequested = false
-            hostAuthorized = false
-            if (selectedUser == hostRequestUser) pickModules("host")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            NexLog.w("XpModulesScreen", "Could not resolve module settings", failure)
+            null
         }
     }
 
     fun back() {
-        if (selectedPackage != null) { selectedPackage = null; editingScope = false } else onBack()
+        if (!canHandleInput()) return
+        if (selectedPackage != null) selectedPackage = null else onBack()
     }
-    BackHandler(selectedPackage != null && !editingScope) { if (!busy) back() }
+    BackHandler(selectedPackage != null) { back() }
+    val ready = !busy && !loading && !loadFailed
 
-    if (editingScope && selectedModule != null) {
-        XpScopeScreen(selectedModule, snapshot?.targets.orEmpty(), enableAfterEdit, busy,
-            error = error, onBack = { if (!busy) { editingScope = false; error = null } },
-            onSave = { targets ->
-                operation(savedMessage, onSuccess = { editingScope = false }) {
-                    repo.save(it, selectedModule.packageName, enableAfterEdit, targets)
-                }
-            })
-    } else Scaffold(modifier = Modifier.dismissSearchFocusOnBlankTap(search), topBar = {
-      Column {
-        NexBoxTopAppBar(title = selectedModule?.name ?: stringResource(R.string.module_setting),
-            onBack = { if (!busy) back() }, actions = {
-                IconButton(onClick = { showRuntime = true }) {
-                    Icon(Icons.Default.Info, contentDescription = stringResource(R.string.xp_runtime_heading))
-                }
-                IconButton(onClick = { refresh++ }, enabled = !busy && !loading) {
-                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.xp_refresh))
-                }
-            })
-        if (selectedModule == null) NexBoxSearchField(search, stringResource(R.string.xp_search_modules),
-            Modifier.padding(horizontal = NexBoxSpacing.screenPadding, vertical = NexBoxSpacing.sm))
-      }
-    }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item(key = "profile") {
-                NexBoxCard {
-                    ListItem(headlineContent = { Text(NexBoxGalleryUserPicker.subtitleForUser(selectedUser)) },
-                        supportingContent = { Text(stringResource(R.string.xp_profile_hint)) },
-                        trailingContent = { TextButton(onClick = { chooseUser = true }, enabled = ready) {
-                            Text(stringResource(R.string.xp_change_profile))
-                        } })
-                }
-            }
-            if (busy || loading) item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator() } }
-            error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
-            notice?.let { message -> item {
-                NexBoxCard(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
-                    Text(message, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-                }
-            } }
-            if (!loading && userIds.isEmpty()) item { NexBoxEmptyState(message = stringResource(R.string.no_user_profile_message)) }
-            if (selectedModule == null) {
-                item(key = "overview") {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.xp_modules_count, snapshot?.modules?.size ?: 0), style = MaterialTheme.typography.titleMedium)
-                            Text(stringResource(R.string.xp_api_summary), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Button(onClick = { showSources = true }, enabled = ready) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Text(stringResource(R.string.xp_add_module))
-                        }
+    fun openConfiguration() {
+        val modulePackage = selected?.module?.packageName ?: return
+        val targetUser = configurationUser ?: return
+        if (!ready || !canHandleInput()) return
+        busy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val intent = checkNotNull(repo.configurationIntent(modulePackage, targetUser)) {
+                        "The module no longer has a management activity"
                     }
+                    currentCoroutineContext().ensureActive()
+                    NexBoxCore.get().startActivity(intent, targetUser)
                 }
-                if (snapshot?.status?.available == false) item {
-                    Text(snapshot?.status?.message.orEmpty(), color = MaterialTheme.colorScheme.error)
-                }
-                if (snapshot?.legacySelections?.isNotEmpty() == true) item {
-                    Text(stringResource(R.string.xp_legacy_pending, snapshot!!.legacySelections.joinToString()),
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                if (snapshot?.modules?.isNotEmpty() == true) item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(enabledOnly, { enabledOnly = it })
-                        Text(stringResource(R.string.xp_enabled_only), Modifier.padding(start = 8.dp))
-                    }
-                }
-                val modules = snapshot?.modules.orEmpty().filter {
-                    (!enabledOnly || it.isEnabled) && (it.name.contains(query, true) || it.packageName.contains(query, true))
-                }
-                if (ready && modules.isEmpty()) item {
-                    NexBoxEmptyState(message = stringResource(if (snapshot?.modules?.isEmpty() == true)
-                        R.string.xp_profile_empty else R.string.xp_no_matches), supporting = stringResource(R.string.xp_imported_disabled))
-                }
-                items(modules, key = { it.packageName }) { module ->
-                    XpModuleRow(module, snapshot?.reports.orEmpty().filter { it.modulePackage == module.packageName }, ready,
-                        onOpen = { selectedPackage = module.packageName }, onToggle = { enabled ->
-                            if (enabled && module.targets.isEmpty()) {
-                                selectedPackage = module.packageName; enableAfterEdit = true; editingScope = true
-                            } else operation(savedMessage) { repo.save(it, module.packageName, enabled, module.targets) }
-                        })
-                }
-            } else item(key = "detail:${selectedModule.packageName}") {
-                XpModuleDetails(selectedModule, snapshot?.reports.orEmpty().filter { it.modulePackage == selectedModule.packageName },
-                    ready, onToggle = { enabled ->
-                        if (enabled && selectedModule.targets.isEmpty()) { enableAfterEdit = true; editingScope = true }
-                        else operation(savedMessage) { repo.save(it, selectedModule.packageName, enabled, selectedModule.targets) }
-                    }, onScope = { enableAfterEdit = selectedModule.isEnabled; editingScope = true; error = null },
-                    onConfigure = {
-                        operation {
-                            val intent = repo.configurationIntent(selectedModule.packageName, it) ?: error(noSettings)
-                            BlackBoxCore.get().startActivity(intent, it)
-                        }
-                    }, onStop = {
-                        pendingStop = selectedModule.targets + snapshot?.reports.orEmpty()
-                            .filter { it.modulePackage == selectedModule.packageName && it.processAlive }
-                            .map { it.targetPackage }
-                    })
-            }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                NexLog.w("XpModulesScreen", "Could not open module settings", failure)
+                failureMessage = R.string.xp_module_launch_failed
+                showFailure = true
+                refreshVersion++
+            } finally { busy = false }
         }
     }
 
-    if (chooseUser) AlertDialog(onDismissRequest = { chooseUser = false },
-        title = { Text(stringResource(R.string.nexbox_gallery_choose_user)) }, text = {
-            LazyColumn(Modifier.heightIn(max = 400.dp)) { items(userIds) { id ->
-                ListItem(headlineContent = { Text(NexBoxGalleryUserPicker.subtitleForUser(id)) },
-                    modifier = Modifier.clickable {
-                        selectedUser = id; snapshot = null; selectedPackage = null; editingScope = false
-                        pendingStop = null; chooseUser = false; notice = null; error = null
-                    })
-            } }
-        }, confirmButton = { TextButton(onClick = { chooseUser = false }) { Text(stringResource(R.string.cancel)) } })
-
-    if (showRuntime) AlertDialog(onDismissRequest = { showRuntime = false },
-        title = { Text(stringResource(R.string.xp_runtime_heading)) },
-        text = { Text(stringResource(R.string.xp_runtime_summary)) },
-        confirmButton = { TextButton(onClick = { showRuntime = false }) { Text(stringResource(R.string.done)) } })
-
-    if (showSources) AlertDialog(onDismissRequest = { showSources = false },
-        title = { Text(stringResource(R.string.xp_add_module)) }, text = { Column {
-            TextButton(onClick = {
-                showSources = false; hostRequestUser = selectedUser; hostAuthorized = false; hostRequested = true
-            }) { Text(stringResource(R.string.xp_import_host)) }
-            TextButton(onClick = {
-                showSources = false; importUser = selectedUser; documentPicker.launch(arrayOf("*/*"))
-            }) { Text(stringResource(R.string.xp_import_apk)) }
-            TextButton(onClick = { showSources = false; pickModules("existing") }) { Text(stringResource(R.string.xp_import_existing)) }
-        } }, confirmButton = { TextButton(onClick = { showSources = false }) { Text(stringResource(R.string.cancel)) } })
-
-    if (hostRequested && !hostPermission.requesting && !hostPermission.access.canEnumerate) {
-        val denied = hostPermission.access.state == AppListPermissionState.DENIED
-        val canRequest = hostPermission.access.miui == MiuiAppListPermission.DENIED && !hostPermission.permanentlyDenied
-        AlertDialog(onDismissRequest = { hostRequested = false },
-            title = { Text(stringResource(if (denied) R.string.app_list_permission_required_title else R.string.app_list_permission_check_title)) },
-            text = { Column {
-                Text(stringResource(if (denied) R.string.app_list_permission_required_summary else R.string.app_list_permission_check_summary))
-                TextButton(onClick = {
-                    hostRequested = false; importUser = hostRequestUser; documentPicker.launch(arrayOf("*/*"))
-                }) { Text(stringResource(R.string.xp_import_apk)) }
-            } },
-            confirmButton = { Button(onClick = if (canRequest) hostPermission.retry else hostPermission.openSettings) {
-                Text(stringResource(if (canRequest) R.string.app_list_permission_request else R.string.app_list_permission_settings))
-            } },
-            dismissButton = { TextButton(onClick = { hostRequested = false }) { Text(stringResource(R.string.cancel)) } })
-    }
-
-    picker?.let { modules -> XpModulePicker(modules, pickerSource == "host", onDismiss = { picker = null }) { module ->
-        picker = null; importUser = pickerUser; pendingPackage = module.packageName
-    } }
-    if (pendingPackage != null || pendingUri != null) AlertDialog(
-        onDismissRequest = { pendingPackage = null; pendingUri = null },
-        title = { Text(stringResource(R.string.xp_import_confirm)) },
-        text = { Text(NexBoxGalleryUserPicker.subtitleForUser(importUser) + "\n\n" + stringResource(R.string.xp_shared_version_warning)) },
-        confirmButton = { TextButton(enabled = !busy, onClick = {
-            val pkg = pendingPackage; val uri = pendingUri; val source = pickerSource
-            pendingPackage = null; pendingUri = null
-            operation(importedMessage, profile = importUser) {
-                if (uri != null) repo.importApk(Uri.parse(uri), it)
-                else if (pkg != null && source == "host") repo.importHost(pkg, it)
-                else if (pkg != null) repo.installExisting(pkg, it)
+    CompositionLocalProvider(LocalSettingsLayout provides true) {
+        Scaffold(topBar = {
+            NexBoxTopAppBar(title = selected?.module?.name ?: stringResource(R.string.module_setting), onBack = ::back)
+        }, floatingActionButton = {
+            if (selected != null && configurationUser != null) {
+                FloatingActionButton(onClick = ::openConfiguration,
+                    modifier = Modifier.testTag("xp-open-module-settings")
+                        .alpha(if (ready) 1f else 0.38f).semantics { if (!ready) disabled() }) {
+                    Icon(Icons.Default.PlayArrow, stringResource(R.string.xp_open_module_settings))
+                }
             }
-        }) { Text(stringResource(R.string.done)) } },
-        dismissButton = { TextButton(onClick = { pendingPackage = null; pendingUri = null }) { Text(stringResource(R.string.cancel)) } })
-
-    pendingStop?.let { targets -> AlertDialog(onDismissRequest = { pendingStop = null },
-        title = { Text(stringResource(R.string.xp_stop_targets)) }, text = { Text(stringResource(R.string.xp_stop_warning)) },
-        confirmButton = { TextButton(onClick = {
-            pendingStop = null
-            operation(stoppedMessage) { repo.restartTargets(it, targets) }
-        }) { Text(stringResource(R.string.done)) } },
-        dismissButton = { TextButton(onClick = { pendingStop = null }) { Text(stringResource(R.string.cancel)) } }) }
+        }) { padding ->
+            NexBoxPullToRefresh(refreshing = loading, onRefresh = {
+                if (!busy && canHandleInput()) { loading = true; refreshVersion++ }
+            },
+                enabled = !busy, modifier = Modifier.fillMaxSize().padding(padding)) {
+                LazyColumn(Modifier.fillMaxSize().testTag(if (selected == null) "xp-module-list" else "xp-scope-list"),
+                    state = if (selected == null) moduleListState else scopeListState,
+                    contentPadding = PaddingValues(
+                        start = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding,
+                        end = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding,
+                        top = NexBoxSpacing.lg,
+                        bottom = if (selected != null && configurationUser != null) 96.dp else NexBoxSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (loadFailed) item(key = "error") {
+                        NexBoxEmptyState(message = stringResource(R.string.xp_load_failed_retry))
+                    }
+                    if (selected == null) {
+                        if (!loading && !loadFailed && modules.isEmpty()) item(key = "empty") {
+                            NexBoxEmptyState(message = stringResource(R.string.xp_installed_empty))
+                        }
+                        items(modules, key = { it.module.packageName }) { group ->
+                            XpModuleRow(group.module, ready,
+                                onOpen = { if (canHandleInput()) selectedPackage = group.module.packageName },
+                                onToggle = { enabled ->
+                                    val selections = group.profiles.mapValues { (id, module) ->
+                                        val snapshot = profiles[id]
+                                        val available = if (snapshot == null) emptySet() else {
+                                            moduleScopeTargets(snapshot, module, modulePackages)
+                                                .mapTo(hashSetOf()) { it.packageName }
+                                        }
+                                        module.targets.intersect(available)
+                                    }
+                                    if (enabled && selections.values.all { it.isEmpty() } && canHandleInput()) {
+                                        selectedPackage = group.module.packageName
+                                    } else mutate {
+                                        group.profiles.forEach { (id, module) ->
+                                            currentCoroutineContext().ensureActive()
+                                            val targets = selections[id].orEmpty()
+                                            repo.save(id, module.packageName, enabled && targets.isNotEmpty(), targets)
+                                        }
+                                    }
+                                })
+                        }
+                    } else {
+                        if (selected.module.staticScope) item(key = "static-scope-policy") {
+                            Text(stringResource(R.string.xp_static_scope), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = NexBoxSpacing.lg))
+                        }
+                        val scopeProfiles = profiles.filterValues { snapshot ->
+                            snapshot.targets.any { it.packageName !in modulePackages }
+                        }
+                        if (scopeProfiles.isEmpty() && !loading && !loadFailed) item(key = "empty-scope") {
+                            NexBoxEmptyState(message = stringResource(R.string.xp_group_no_apps))
+                        }
+                        scopeProfiles.forEach { (id, snapshot) ->
+                            val profileModule = selected.profiles[id]
+                            val module = profileModule ?: selected.module
+                            val apps = moduleScopeTargets(snapshot, module, modulePackages)
+                            item(key = "user:$id") { XpUserGroupHeader(id) }
+                            if (apps.isEmpty()) item(key = "empty:$id") {
+                                NexBoxEmptyState(message = stringResource(
+                                    if (module.staticScope) R.string.xp_static_scope_no_clones else R.string.xp_group_no_apps
+                                ))
+                            }
+                            items(apps, key = { "app:$id:${it.packageName}" }) { app ->
+                                XpTargetRow(app,
+                                    checked = profileModule?.isEnabled == true && app.packageName in profileModule.targets,
+                                    enabled = ready && (profileModule?.isEnabled == true && app.packageName in profileModule.targets
+                                        || module.supported && (!module.staticScope || app.packageName in module.recommendedScope)),
+                                    onToggle = { checked ->
+                                        val available = apps.mapTo(hashSetOf()) { it.packageName }
+                                        // Disabled modules retain selections for the overview switch. An app
+                                        // switch enables only the visible active selection in this profile.
+                                        val activeTargets = if (profileModule?.isEnabled == true) profileModule.targets.intersect(available) else emptySet()
+                                        val targets = if (checked) activeTargets + app.packageName else activeTargets - app.packageName
+                                        mutate {
+                                            if (profileModule == null) repo.installExisting(selected.module.packageName, id)
+                                            currentCoroutineContext().ensureActive()
+                                            repo.save(id, selected.module.packageName, targets.isNotEmpty(), targets)
+                                        }
+                                    })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (showFailure) AlertDialog(onDismissRequest = { showFailure = false },
+        title = { Text(stringResource(failureMessage)) },
+        confirmButton = { TextButton(onClick = { showFailure = false }) { Text(stringResource(R.string.done)) } })
 }

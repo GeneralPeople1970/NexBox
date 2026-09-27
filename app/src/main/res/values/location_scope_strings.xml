@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="location_enable_simulation">Enable simulation</string>
+    <string name="location_disable_simulation">Disable simulation</string>
+    <string name="location_update_position">Update location</string>
+    <string name="location_more">More location options</string>
+    <string name="location_scope_title">Location scope</string>
+    <string name="location_scope_summary">Apps using this location</string>
+    <string name="location_scope_policy">Applies to selected apps only</string>
+    <string name="location_scope_required_title">No apps selected</string>
+    <string name="location_scope_required_message">Location scope is empty</string>
+    <string name="location_scope_action">Choose apps</string>
+    <string name="location_clone_required_title">No cloned apps</string>
+    <string name="location_clone_required_message">No eligible cloned apps</string>
+    <string name="location_clone_action">Create clone</string>
+    <string name="location_scope_load_failed">Could not load location scope</string>
+    <string name="location_scope_save_failed">Could not save location scope</string>
+</resources>

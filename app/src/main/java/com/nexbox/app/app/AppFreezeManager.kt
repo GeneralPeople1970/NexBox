@@ -6,8 +6,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.ConcurrentHashMap
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.core.env.ExternalActivityGuard
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.core.env.ExternalActivityGuard
 
 object AppFreezeManager {
     private const val TAG = "AppFreezeManager"
@@ -134,7 +134,7 @@ object AppFreezeManager {
             pendingStops.remove(key)
             try {
                 NexLog.i(TAG, "Auto-freezing package after exit: $packageName userId=$userId")
-                BlackBoxCore.get().stopPackage(packageName, userId)
+                NexBoxCore.get().stopPackage(packageName, userId)
             } catch (e: Exception) {
                 NexLog.e(TAG, "Auto-freeze failed for $packageName userId=$userId: ${e.message}", e)
             }

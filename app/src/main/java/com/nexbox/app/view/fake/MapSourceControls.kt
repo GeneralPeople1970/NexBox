@@ -57,6 +57,7 @@ internal fun MapSourceDialog(
     var invalid by rememberSaveable { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
+        contentScrollable = false,
         title = { Text(stringResource(R.string.map_tile_source)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -117,6 +118,7 @@ internal fun CoordinateDialog(
     var invalid by rememberSaveable { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        contentScrollable = false,
         title = { Text(stringResource(R.string.map_manual_coordinates)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

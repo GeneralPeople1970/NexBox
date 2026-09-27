@@ -32,7 +32,7 @@ class PreviewActivity : AppCompatActivity() {
 
         bindMedia()
         binding.shareButton.setOnClickListener {
-            shareInsideBlackBox()
+            shareInsideNexBox()
         }
         binding.deleteButton.setOnClickListener {
             val deleted = contentResolver.delete(mediaUri, null, null) > 0
@@ -62,7 +62,7 @@ class PreviewActivity : AppCompatActivity() {
         }
     }
 
-    private fun shareInsideBlackBox() {
+    private fun shareInsideNexBox() {
         val mimeType = intent.getStringExtra(EXTRA_MIME_TYPE)
             ?: if (isVideo) "video/*" else "image/*"
         val baseIntent = Intent(Intent.ACTION_SEND).apply {

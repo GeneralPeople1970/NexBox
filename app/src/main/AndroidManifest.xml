@@ -58,10 +58,6 @@
         </activity>
 
         <activity
-            android:name=".view.licenses.OpenSourceLicensesActivity"
-            android:exported="false" />
-
-        <activity
             android:name=".view.gallery.NexBoxGalleryPreviewActivity"
             android:exported="false" />
         <activity

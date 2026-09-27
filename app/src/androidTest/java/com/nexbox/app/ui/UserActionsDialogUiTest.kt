@@ -41,7 +41,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import top.niunaijun.blackbox.core.system.user.BUserInfo
+import com.nexbox.core.core.system.user.BUserInfo
 
 /** In-memory users and callback counters only; no repositories, Binder calls, or real user writes. */
 @RunWith(AndroidJUnit4::class)

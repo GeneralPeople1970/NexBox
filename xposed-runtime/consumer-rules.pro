@@ -3,4 +3,4 @@
 -keep class io.github.libxposed.api.** { *; }
 -keep class android.app.AndroidAppHelper { *; }
 -keep class android.content.res.XResources { *; }
--keep class top.niunaijun.blackbox.xposed.** { *; }
+-keep class com.nexbox.core.xposed.** { *; }

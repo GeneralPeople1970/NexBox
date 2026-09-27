@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="user_manage">管理使用者</string>
-    <string name="user_name">使用者名稱</string>
+    <string name="user_manage">管理群組</string>
+    <string name="user_name">群組名稱</string>
     <string name="user_rename">重新命名</string>
-    <string name="user_delete">刪除使用者</string>
-    <string name="user_delete_warning">刪除「%1$s」？此使用者的全部應用程式、帳號、照片和設定將永久清除。</string>
-    <string name="user_action_failed">操作失敗，請重試</string>
-    <string name="clone_new_user_title">建立新使用者？</string>
-    <string name="clone_new_user_message">目前使用者已安裝此應用程式，是否建立新使用者安裝另一個副本？</string>
-    <string name="clone_create">建立並安裝</string>
-    <string name="clone_user_changed">此使用者已發生變更，請重新開啟應用程式選擇頁。</string>
+    <string name="user_delete">刪除群組</string>
+    <string name="user_delete_warning">刪除「%1$s」？此群組的應用程式、帳號和設定將永久清除，共用相簿不受影響。</string>
+    <string name="user_action_failed">操作失敗</string>
+    <string name="clone_new_user_title">建立新群組？</string>
+    <string name="clone_new_user_message">目前群組已有此應用程式，是否在新群組中建立克隆？</string>
+    <string name="clone_create">建立克隆</string>
+    <string name="clone_user_changed">群組已變更</string>
     <string name="apk_clone_import_complete">APK 匯入完成</string>
     <string name="apk_clone_import_summary">成功 %1$d 項 · 略過 %2$d 項 · 失敗 %3$d 項</string>
     <string name="apk_clone_import_failure">第 %1$d 項：%2$s</string>
     <string name="apk_clone_import_waiting">等待安裝確認</string>
-    <string name="apk_clone_import_busy">請先完成目前匯入或確認，再開啟其他 APK。</string>
-    <string name="apk_clone_import_duplicate_message">%2$s 已安裝 %1$s，是否建立新使用者安裝副本？取消只會略過目前 APK。</string>
+    <string name="apk_clone_import_busy">正在匯入</string>
+    <string name="apk_clone_import_duplicate_message">%2$s 已有 %1$s，是否在新群組中建立克隆？</string>
 </resources>

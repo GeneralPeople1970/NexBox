@@ -3,7 +3,6 @@ package com.nexbox.app.view.setting
 import com.nexbox.app.util.NexLog
 
 import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -37,7 +36,6 @@ import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.theme.NexBoxSpacing
-import com.nexbox.app.view.licenses.OpenSourceLicensesActivity
 
 private const val SOURCE_URL = "https://github.com/GeneralPeople1970/NexBox"
 
@@ -93,7 +91,7 @@ fun AboutSettingScreen(onBack: () -> Unit = {}, onNavigateToLogs: () -> Unit = {
                 NexBoxNavRow(
                     icon = Icons.Default.Description,
                     title = stringResource(R.string.appearance_open_source_licenses),
-                    onClick = { context.startActivity(Intent(context, OpenSourceLicensesActivity::class.java)) }
+                    trailing = {}
                 )
                 NexBoxNavRow(
                     icon = Icons.Default.BugReport,

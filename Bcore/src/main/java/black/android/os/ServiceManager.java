@@ -5,9 +5,9 @@ import android.os.IInterface;
 
 import java.util.Map;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticField;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BStaticField;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("android.os.ServiceManager")
 public interface ServiceManager {

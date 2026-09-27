@@ -69,7 +69,7 @@ import org.junit.runner.RunWith
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
 
-/** Host-only regression fixtures. No sandbox users, repositories, or BlackBox services are needed. */
+/** Host-only regression fixtures. No sandbox users, repositories, or NexBox services are needed. */
 @RunWith(AndroidJUnit4::class)
 class AppearanceUiTest {
     @get:Rule

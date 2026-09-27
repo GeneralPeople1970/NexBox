@@ -88,7 +88,7 @@ android {
     }
     packaging {
         jniLibs {
-            // The universal APK must not advertise an ABI unsupported by libblackbox.
+            // The universal APK must not advertise an ABI unsupported by libnexbox.
             excludes += ['**/x86/**', '**/x86_64/**']
         }
     }
@@ -143,11 +143,11 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
     }
 }
 
-tasks.register("copyNexBoxGuestGalleryApk", Copy) {
+tasks.register("copyNexBoxGuestGalleryApk", Sync) {
     dependsOn(":nexbox-gallery-stub:assembleDebug")
     from("$rootDir/nexbox-gallery-stub/build/outputs/apk/debug") {
         include("*.apk")
-        rename { "blackbox-gallery-stub.apk" }
+        rename { "nexbox-gallery-stub.apk" }
     }
     into(nexboxGalleryAssetsDir)
 }
@@ -184,6 +184,8 @@ dependencies {
     implementation libs.compose.material3
     implementation libs.compose.material.icons.extended
     implementation libs.miuix
+    // Dialogs use the same continuous-corner primitive directly; Miuix exposes it only at runtime.
+    implementation libs.shapes
     implementation libs.backdrop
     debugImplementation libs.compose.ui.tooling
     debugImplementation libs.compose.ui.test.manifest

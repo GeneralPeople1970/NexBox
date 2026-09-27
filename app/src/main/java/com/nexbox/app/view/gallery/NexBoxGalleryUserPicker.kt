@@ -22,7 +22,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nexbox.app.R
 import com.nexbox.app.util.NexLog
-import com.nexbox.app.app.AppManager
+import com.nexbox.app.data.UsersRepository
+import com.nexbox.app.ui.components.rememberUserDisplayName
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.CircularProgressIndicator
 import com.nexbox.app.ui.components.ListItem
@@ -32,8 +34,8 @@ import com.nexbox.app.ui.theme.NexBoxAppearanceHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.core.system.user.BUserInfo
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.core.system.user.BUserInfo
 
 object NexBoxGalleryUserPicker {
     /** Compose callers keep this node in their existing appearance/lifecycle tree. */
@@ -42,9 +44,10 @@ object NexBoxGalleryUserPicker {
         var users by remember { mutableStateOf<List<BUserInfo>?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
         val listState = rememberLazyListState()
-        LaunchedEffect(Unit) {
+        val userChanges by UsersRepository.changes.collectAsStateWithLifecycle()
+        LaunchedEffect(userChanges) {
             try {
-                users = withContext(Dispatchers.IO) { BlackBoxCore.get().users.orEmpty() }
+                users = withContext(Dispatchers.IO) { NexBoxCore.get().users.orEmpty() }
                 NexLog.d("Users", "action=chooseTarget availableUsers=${users?.size}")
             } catch (e: CancellationException) {
                 throw e
@@ -56,6 +59,7 @@ object NexBoxGalleryUserPicker {
         val empty = users?.isEmpty() == true
         AlertDialog(
             onDismissRequest = onCancelled,
+            contentScrollable = users.isNullOrEmpty() || error != null,
             title = { Text(stringResource(if (empty) R.string.no_user_profile_title else R.string.nexbox_gallery_choose_user)) },
             text = {
                 when {
@@ -113,17 +117,12 @@ object NexBoxGalleryUserPicker {
      */
     @Composable
     fun subtitleForUser(userId: Int): String {
-        return AppManager.mRemarkSharedPreferences.getString("Remark$userId", null)
-            ?.takeIf { it.isNotBlank() }
-            ?: stringResource(R.string.user_prefix, userId)
+        return rememberUserDisplayName(userId)
     }
 
     @Composable
     private fun labelForUser(user: BUserInfo): String {
-        val remark = AppManager.mRemarkSharedPreferences.getString("Remark${user.id}", null)
-            ?.takeIf { it.isNotBlank() }
-        val fallbackName = user.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.user_prefix, user.id)
-        return if (remark != null && remark != fallbackName) "$remark ($fallbackName)" else remark ?: fallbackName
+        return UsersRepository.displayName(user)
     }
 
     private tailrec fun Context.componentActivity(): ComponentActivity? = when (this) {

@@ -1,13 +1,13 @@
 <resources>
     <string name="xp_runtime_heading">Xposed · Java hooks</string>
-    <string name="xp_runtime_summary">Java hooks for legacy Xposed and modern libxposed API 101–102 modules, only in selected guest apps. Supports methods, constructors, class initializers, priority chains and atomic hook replacement. No resource/system hooks, hot reload or privileged remote preferences/files service. Saving a switch is not evidence of a successful hook.</string>
+    <string name="xp_runtime_summary">Xposed 93 · libxposed 101–102 · App hooks only</string>
     <string name="xp_saved_restart">Configuration saved. Stop and reopen the affected apps to apply it.</string>
     <string name="xp_imported_disabled">New imports are disabled. Choose a scope in this profile, enable the module, then reopen the target app.</string>
     <string name="xp_import_host">From device</string>
     <string name="xp_import_apk">APK / APKS</string>
     <string name="xp_import_existing">Add from another profile</string>
     <string name="xp_legacy_pending">Previous selections require import and scope selection: %s</string>
-    <string name="xp_profile_empty">No modules in this profile</string>
+    <string name="xp_profile_empty">No modules</string>
     <string name="xp_scope_count">Selected apps: %d</string>
     <string name="xp_scope_edit">Scope</string>
     <string name="xp_configure">Configure</string>
@@ -40,14 +40,14 @@
     <string name="xp_enable_named">Enable %s</string>
     <string name="xp_reports_heading">Load reports</string>
     <string name="xp_report_explanation">A loaded entry does not prove every hook works. Ended-process reports are history, not current status.</string>
-    <string name="xp_scope_hint">Select apps in this profile. No apps are selected automatically. Restart affected apps after saving.</string>
+    <string name="xp_scope_hint">Module scope</string>
     <string name="xp_static_scope">This module limits its scope to the apps declared by its developer.</string>
     <string name="xp_select_recommended">Select recommended</string>
     <string name="xp_clear_selection">Clear</string>
     <string name="xp_recommended">Recommended by module</string>
     <string name="xp_save_enable">Save and enable</string>
     <string name="xp_save_scope">Save scope</string>
-    <string name="xp_no_targets">No eligible apps. Add a target app to this profile first.</string>
+    <string name="xp_no_targets">No eligible apps</string>
     <string name="xp_discard_title">Discard scope changes?</string>
     <string name="xp_discard_message">Your selection has not been saved.</string>
     <string name="xp_discard">Discard</string>

@@ -5,7 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import top.niunaijun.blackbox.entity.pm.InstallResult
+import com.nexbox.core.entity.pm.InstallResult
 
 /** Android Parcelable contract; does not install an APK or create a virtual user. */
 @RunWith(AndroidJUnit4::class)

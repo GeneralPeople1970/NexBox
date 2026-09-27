@@ -1,14 +1,8 @@
 package com.nexbox.app.view.setting
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -17,25 +11,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.IconButton
-import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.usesMiuix
-import com.nexbox.app.ui.components.NexBoxChoiceRow
-import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.ui.components.NexBoxMenuEntry
+import com.nexbox.app.ui.components.NexBoxMenuPopup
 import com.nexbox.app.util.NexLog
-import top.yukonga.miuix.kmp.basic.ListPopupColumn
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
-import top.yukonga.miuix.kmp.extra.LocalWindowListPopupState
-import top.yukonga.miuix.kmp.extra.WindowListPopup
 
 /** Native menus in both skins, anchored to the top-right filter action. */
 @Composable
@@ -45,15 +30,7 @@ internal fun LogLevelMenu(selected: NexLog.Level?, onSelect: (NexLog.Level?) -> 
     val labels = levels.map { logLevelLabel(it) }
     val selection = levels.indexOf(selected)
     val description = stringResource(R.string.logs_filter_action)
-    val select: (Int) -> Unit = { index ->
-        if (expanded.value) {
-            expanded.value = false
-            onSelect(levels[index])
-        }
-    }
     Box {
-        // The complete selected level is repeated below the session heading. Keeping the
-        // app-bar action compact leaves room for translated titles and larger font scales.
         IconButton(onClick = { expanded.value = !expanded.value },
             modifier = Modifier.testTag("logs-filter").semantics {
                 contentDescription = description
@@ -63,38 +40,14 @@ internal fun LogLevelMenu(selected: NexLog.Level?, onSelect: (NexLog.Level?) -> 
                 tint = if (selected == null) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.primary)
         }
-        if (usesMiuix()) {
-            WindowListPopup(show = expanded, alignment = PopupPositionProvider.Align.End,
-                onDismissRequest = { expanded.value = false }) {
-                val dismiss = LocalWindowListPopupState.current
-                Box(Modifier.selectableGroup(), propagateMinConstraints = true) {
-                    ListPopupColumn {
-                        labels.forEachIndexed { index, label ->
-                            val choose = { select(index); dismiss() }
-                            NexBoxChoiceRow(label, selection == index, choose,
-                                Modifier.testTag("logs-level-$index").widthIn(min = 240.dp, max = 360.dp)
-                                    .padding(vertical = NexBoxSpacing.xs).semantics { contentDescription = label })
-                        }
-                    }
-                }
-            }
-        } else {
-            DropdownMenu(expanded = expanded.value, onDismissRequest = { expanded.value = false },
-                modifier = Modifier.selectableGroup()) {
-                labels.forEachIndexed { index, label ->
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = { select(index) },
-                        modifier = Modifier.testTag("logs-level-$index").semantics {
-                            role = Role.RadioButton
-                            contentDescription = label
-                            this.selected = selection == index
-                        },
-                        trailingIcon = {
-                            if (selection == index) Icon(Icons.Default.Check, contentDescription = null)
-                        }
-                    )
-                }
+        NexBoxMenuPopup(show = expanded, selectable = true) { dismiss ->
+            labels.forEachIndexed { index, label ->
+                NexBoxMenuEntry(label, index, labels.size,
+                    modifier = Modifier.testTag("logs-level-$index"), checked = selection == index,
+                    onClick = {
+                        // The native exit animation may retain rows; commit the choice once.
+                        if (expanded.value) { dismiss(); onSelect(levels[index]) }
+                    })
             }
         }
     }

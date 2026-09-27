@@ -6,7 +6,7 @@ import android.content.Context
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.HostLifecycleLogging
 import org.osmdroid.config.Configuration
-import top.niunaijun.blackbox.BlackBoxCore
+import com.nexbox.core.NexBoxCore
 import java.io.File
 
 class App : Application() {
@@ -30,13 +30,13 @@ class App : Application() {
             if (base != null) NexLog.install(base)
 
             try {
-                BlackBoxCore.get().closeCodeInit()
+                NexBoxCore.get().closeCodeInit()
             } catch (e: Exception) {
                 NexLog.e("App", "Error in closeCodeInit: ${e.message}", e)
             }
 
             try {
-                BlackBoxCore.get().onBeforeMainApplicationAttach(this, base)
+                NexBoxCore.get().onBeforeMainApplicationAttach(this, base)
             } catch (e: Exception) {
                 NexLog.e("App", "Error in onBeforeMainApplicationAttach: ${e.message}", e)
             }
@@ -50,7 +50,7 @@ class App : Application() {
             }
 
             try {
-                BlackBoxCore.get().onAfterMainApplicationAttach(this, base)
+                NexBoxCore.get().onAfterMainApplicationAttach(this, base)
             } catch (e: Exception) {
                 NexLog.e("App", "Error in onAfterMainApplicationAttach: ${e.message}", e)
             }

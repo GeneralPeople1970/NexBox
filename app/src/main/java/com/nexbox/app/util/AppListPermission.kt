@@ -22,6 +22,7 @@ internal data class HostAppListAccess(val native: AppListPermissionState, val mi
     val state: AppListPermissionState get() = when (miui) {
         MiuiAppListPermission.DENIED -> AppListPermissionState.DENIED
         MiuiAppListPermission.UNKNOWN -> AppListPermissionState.UNKNOWN
+        MiuiAppListPermission.GRANTED -> AppListPermissionState.GRANTED
         else -> native
     }
 }

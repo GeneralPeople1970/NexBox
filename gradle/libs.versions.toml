@@ -40,6 +40,7 @@ compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 miuix = { module = "top.yukonga.miuix.kmp:miuix", version = "0.8.6" }
+shapes = { module = "io.github.kyant0:shapes", version = "1.2.0" }
 backdrop = { module = "io.github.kyant0:backdrop", version = "1.0.6" }
 compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 

@@ -2,6 +2,7 @@ package com.nexbox.app.view.list
 
 import com.nexbox.app.util.NexLog
 
+import android.graphics.drawable.Drawable
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import com.nexbox.app.bean.InstalledAppBean
@@ -12,17 +13,19 @@ import com.nexbox.app.data.prepareCloneSource
 import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.CloneInstallReceipt
 import com.nexbox.app.data.CloneInstallCoordinator
+import com.nexbox.app.data.CloneGroupChoice
 import com.nexbox.app.data.CurrentUserSelection
-import top.niunaijun.blackbox.BlackBoxCore
 import com.nexbox.app.R
 import com.nexbox.app.util.getString
 import com.nexbox.app.util.HostAppListAccessException
+import com.nexbox.app.util.AppListPermission
 import com.nexbox.app.view.base.BaseViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -67,9 +70,8 @@ class ListViewModel(
      * 宿主应用列表的扫描标志放在 [AppsRepository] 里（进程级共享），
      * 这里的锁只用来保证「检查—扫描—置位」这一步是原子的。
      *
-     * 注意 `previewInstallList()` 内部本身就整体包在 `synchronized(mInstalledList)`
-     * 里，因此并发的 `AbiUtils.isSupport()` 调用（其静态缓存是非同步的 HashMap）
-     * 已经被串行化了；这个锁解决的是重复扫描，不是数据竞争。
+     * 仓储内部同步保护包版本缓存和图标发布；这个锁避免同一个选择器的重复扫描。
+     * ABI 回退按包版本读取，不再依赖上游仅以文件路径为键的全局缓存。
      */
     private val hostScanMutex = Mutex()
     private val loadRequests = HostLoadRequests()
@@ -120,8 +122,19 @@ class ListViewModel(
         }
     }
 
-    /** 安装完成后刷新徽标状态，不需要重扫宿主。 */
+    /** Refresh target identity after an install without rescanning host metadata. */
     fun reloadForUser(userId: Int) = loadForUser(userId, forceRefreshHost = false)
+
+    suspend fun loadHostIcon(app: InstalledAppBean): Drawable? = withContext(Dispatchers.IO) {
+        try {
+            repo.loadHostAppIcon(app.packageName, app.sourceDir)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            NexLog.w("ListViewModel", "action=loadHostIcon package=${app.packageName}", error)
+            null
+        }
+    }
 
     fun blockHostAccess() {
         loadRequests.begin(false)
@@ -161,6 +174,7 @@ class ListViewModel(
             true
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
+            NexLog.e("ListViewModel", "action=beginDocumentSelection userId=$userId", e)
             installResultLiveData.value = getString(R.string.clone_user_changed)
             false
         } finally { preparingDocument = false }
@@ -183,41 +197,66 @@ class ListViewModel(
         viewModelScope.launch {
             var prepared: CloneInstallSource? = null
             try {
-                val duplicate = withContext(Dispatchers.IO) {
+                val choices = withContext(Dispatchers.IO) {
                     val request = prepareCloneSource(source).also { prepared = it }
                     synchronized(UsersRepository.mutationLock) {
-                        if (CloneInstallCoordinator.requiresNewUser(request, target)) true
-                        else {
-                            publishInstalled(CloneInstallCoordinator.install(request, target))
-                            false
+                        CloneInstallCoordinator.validateTarget(target)
+                        val groups = CloneInstallCoordinator.availableGroups(request)
+                        when {
+                            // No group can accept this package: create exactly one new group.
+                            groups.available.isEmpty() -> {
+                                publishInstalled(CloneInstallCoordinator.installInNewUser(request))
+                                emptyList()
+                            }
+                            groups.groupCount < 2 -> {
+                                publishInstalled(CloneInstallCoordinator.install(request, groups.available.single().target))
+                                emptyList()
+                            }
+                            else -> groups.available
                         }
                     }
                 }
-                if (duplicate) {
-                    pendingClone.value = PendingCloneRequest(checkNotNull(prepared), target)
+                if (choices.isNotEmpty()) {
+                    pendingClone.value = PendingCloneRequest(checkNotNull(prepared), target, choices)
                     prepared = null
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { installResultLiveData.value = getString(R.string.install_fail, e.message.orEmpty()) }
+            catch (e: Exception) {
+                NexLog.e("ListViewModel", "action=clone userId=${target.userId}", e)
+                installResultLiveData.value = getString(R.string.clone_failed)
+            }
             finally { prepared?.close(); installing.value = false }
         }
     }
 
-    fun confirmNewUser() {
+    fun confirmNewUser() = chooseCloneGroup(null)
+
+    fun chooseCloneGroup(target: CloneTarget?) {
         val request = pendingClone.value ?: return
         if (installing.value == true) return
+        if (target != null && request.groups.none { it.target == target }) return
         pendingClone.value = null
         installing.value = true
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     synchronized(UsersRepository.mutationLock) {
-                        CloneInstallCoordinator.validateTarget(request.target)
-                        publishInstalled(CloneInstallCoordinator.installInNewUser(request.source))
+                        if (target == null) {
+                            publishInstalled(CloneInstallCoordinator.installInNewUser(request.source))
+                        } else {
+                            // Never turn a stale selection into an update of an existing clone.
+                            check(!CloneInstallCoordinator.requiresNewUser(request.source, target)) {
+                                getString(R.string.clone_user_changed)
+                            }
+                            publishInstalled(CloneInstallCoordinator.install(request.source, target))
+                        }
                     }
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { installResultLiveData.value = getString(R.string.install_fail, e.message.orEmpty()) }
+            catch (e: Exception) {
+                NexLog.e("ListViewModel", "action=cloneNewUser sourceUserId=${request.target.userId}", e)
+                installResultLiveData.value = getString(R.string.clone_failed)
+            }
             finally { request.source.close(); installing.value = false }
         }
     }
@@ -236,20 +275,22 @@ class ListViewModel(
     fun uninstall(packageName: String, target: CloneTarget) {
         if (installing.value == true) return
         installing.value = true
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch {
             try {
-                CloneInstallCoordinator.uninstall(packageName, target)
-                installResultLiveData.postValue(getString(R.string.uninstall_success))
+                withContext(Dispatchers.IO) { CloneInstallCoordinator.uninstall(packageName, target) }
+                if (loadedTarget == target) reloadForUser(target.userId)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { installResultLiveData.postValue(getString(R.string.user_action_failed)) }
-            finally { installing.postValue(false) }
+            catch (e: Exception) {
+                NexLog.e("ListViewModel", "action=uninstall package=$packageName userId=${target.userId}", e)
+                installResultLiveData.value = getString(R.string.user_action_failed)
+            }
+            finally { installing.value = false }
         }
     }
 
     private fun publishInstalled(receipt: CloneInstallReceipt) {
         CurrentUserSelection.select(receipt.target())
         installedUserLiveData.postValue(receipt.userId)
-        installResultLiveData.postValue(getString(R.string.install_success))
     }
 
     fun consumeInstallResult() {
@@ -265,12 +306,26 @@ class ListViewModel(
         hostScanMutex.withLock {
             if (force || !repo.isHostPreviewLoaded()) {
                 check(repo.previewInstallList()) { "Could not scan installed host applications" }
+                // MIUI can expose the grant before its package-list filtering catches up.
+                // Retry only an empty first snapshot, not a populated list or every resume.
+                if (AppListPermission.isMiuiDevice()) {
+                    for (waitMillis in longArrayOf(120, 300, 600)) {
+                        if (!repo.isHostPreviewEmpty()) break
+                        delay(waitMillis)
+                        currentCoroutineContext().ensureActive()
+                        check(repo.previewInstallList()) { "Could not scan installed host applications" }
+                    }
+                }
             }
         }
     }
 }
 
-data class PendingCloneRequest(val source: CloneInstallSource, val target: CloneTarget)
+data class PendingCloneRequest(
+    val source: CloneInstallSource,
+    val target: CloneTarget,
+    val groups: List<CloneGroupChoice> = emptyList()
+)
 
 internal data class HostLoadRequest(val generation: Long, val forceHostRefresh: Boolean)
 

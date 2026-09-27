@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="user_manage">Manage user</string>
-    <string name="user_name">User name</string>
+    <string name="user_manage">Manage group</string>
+    <string name="user_name">Group name</string>
     <string name="user_rename">Rename</string>
-    <string name="user_delete">Delete user</string>
-    <string name="user_delete_warning">Delete %1$s? All apps, accounts, photos and settings in this user will be permanently deleted.</string>
-    <string name="user_action_failed">Could not update this user. Please try again.</string>
-    <string name="clone_new_user_title">Create a user?</string>
-    <string name="clone_new_user_message">This app is already installed in the selected user. Create a new user for another copy?</string>
-    <string name="clone_create">Create and install</string>
-    <string name="clone_user_changed">This user has changed. Reopen the app picker and try again.</string>
+    <string name="user_delete">Delete group</string>
+    <string name="user_delete_warning">Delete %1$s? Apps, accounts and settings in this group will be permanently deleted. The shared gallery is kept.</string>
+    <string name="user_action_failed">Operation failed</string>
+    <string name="clone_new_user_title">Create a new group?</string>
+    <string name="clone_new_user_message">This app is already cloned in the current group. Create another clone in a new group?</string>
+    <string name="clone_create">Create clone</string>
+    <string name="clone_user_changed">Group changed</string>
     <string name="apk_clone_import_complete">APK import complete</string>
     <string name="apk_clone_import_summary">Installed %1$d · Skipped %2$d · Failed %3$d</string>
     <string name="apk_clone_import_failure">Item %1$d: %2$s</string>
     <string name="apk_clone_import_waiting">Waiting for confirmation</string>
-    <string name="apk_clone_import_busy">Finish the current import or confirmation before opening another APK.</string>
-    <string name="apk_clone_import_duplicate_message">%1$s is already installed in %2$s. Create a new user for this copy? Cancel skips only this APK.</string>
+    <string name="apk_clone_import_busy">Import in progress</string>
+    <string name="apk_clone_import_duplicate_message">%1$s is already cloned in %2$s. Create a new group for another clone?</string>
 </resources>

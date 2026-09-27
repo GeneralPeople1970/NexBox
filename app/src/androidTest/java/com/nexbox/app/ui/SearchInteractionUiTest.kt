@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -75,6 +76,32 @@ class SearchInteractionUiTest {
             rule.runOnIdle { assertEquals("", search.query); assertEquals(index, navigated) }
             Espresso.pressBack()
             rule.runOnIdle { assertEquals(index + 1, navigated) }
+        }
+    }
+
+    @Test fun miuixFocusKeepsTheContainerColourAndEmptyQueriesHaveNoClearAction() {
+        val search = NexBoxSearchState()
+        var dark by mutableStateOf(false)
+        rule.setContent {
+            NexBoxTheme(darkTheme = dark, appearance = AppearanceSettings(uiStyle = UiStyle.MIUIX)) {
+                NexBoxSearchField(search, "Search", Modifier.padding(16.dp))
+            }
+        }
+        val close = rule.activity.getString(R.string.app_search_close)
+        listOf(false, true).forEach { useDark ->
+            rule.runOnIdle { search.close(); dark = useDark }
+            val image = field().captureToImage().toPixelMap()
+            val before = image[image.width - 20, image.height / 2]
+            field().performClick().assertIsFocused()
+            rule.onNodeWithContentDescription(close).assertDoesNotExist()
+            rule.mainClock.advanceTimeBy(300)
+            val focused = field().captureToImage().toPixelMap()
+            assertEquals(before, focused[focused.width - 20, focused.height / 2])
+            field().performTextInput("query")
+            rule.onNodeWithContentDescription(close).assertExists()
+            field().performTextClearance()
+            rule.onNodeWithContentDescription(close).assertDoesNotExist()
+            field().assertIsFocused()
         }
     }
 

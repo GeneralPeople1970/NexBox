@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -29,7 +28,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -60,7 +58,9 @@ fun NexBoxNavigationScaffold(
         val glass = isNexBoxGlassActive()
         val miuix = usesMiuix()
         val showRail = showNavigation && wide
-        val showBottomNavigation = showNavigation && !wide && WindowInsets.ime.getBottom(LocalDensity.current) == 0
+        // Navigation belongs to the route, not the keyboard. Search focus must not remove
+        // the bar or change the page's reserved bottom space during the IME animation.
+        val showBottomNavigation = showNavigation && !wide
         val navigationHeight = if (miuix) NexBoxSpacing.navBarHeightMiuix else NexBoxSpacing.navBarHeightMaterial
         val navigationColor = if (miuix || wide) MaterialTheme.colorScheme.surface
             else NavigationBarDefaults.containerColor

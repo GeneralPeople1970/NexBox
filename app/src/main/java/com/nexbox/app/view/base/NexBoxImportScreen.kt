@@ -23,16 +23,12 @@ import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.theme.NexBoxSpacing
-import com.nexbox.app.view.gallery.NexBoxGalleryUserPicker
-import com.nexbox.app.view.gallery.NexBoxGuestGalleryInstaller
+import com.nexbox.app.view.gallery.GalleryMediaImporter
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.media.BlackBoxMediaStore
+import com.nexbox.core.media.NexBoxMediaContract
 
 enum class NexBoxImportKind { MEDIA, APK }
 
@@ -62,38 +58,17 @@ class NexBoxImportViewModel(application: Application) : AndroidViewModel(applica
         return true
     }
 
-    fun importForUser(userId: Int) {
+    fun importSharedMedia() {
         val request = mutableState.value
         if (request.importing || request.completed || request.uris.isEmpty()) return
+        val userId = NexBoxMediaContract.SHARED_USER_ID
         mutableState.value = request.copy(userId = userId, importing = true)
         viewModelScope.launch {
             val operation = NexLog.operation("MediaImport", "importBatch", "userId=$userId count=${request.uris.size} kind=${request.kind}")
             var successful = 0
             try {
-                withContext(Dispatchers.IO) {
-                    val app = getApplication<Application>()
-                    request.uris.forEachIndexed { index, uri ->
-                        try {
-                            val imported = when (request.kind) {
-                                NexBoxImportKind.MEDIA -> {
-                                    BlackBoxMediaStore.importMedia(app, userId, uri, app.contentResolver.getType(uri))
-                                    true
-                                }
-                                NexBoxImportKind.APK -> BlackBoxCore.get().installPackageAsUser(uri, userId).success
-                            }
-                            if (imported) successful++
-                            operation.step("item", "index=${index + 1} success=$imported")
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            NexLog.w("MediaImport", "op=${operation.id} userId=$userId item=${index + 1} failed", e)
-                        }
-                        mutableState.value = mutableState.value.copy(processed = index + 1)
-                    }
-                    if (request.kind == NexBoxImportKind.MEDIA && successful > 0) {
-                        BlackBoxMediaStore.rescanUser(userId)
-                        NexBoxGuestGalleryInstaller.ensureInstalled(app, userId)
-                    }
+                successful = GalleryMediaImporter.importBatch(getApplication(), request.uris) { processed ->
+                    mutableState.value = mutableState.value.copy(processed = processed)
                 }
             } catch (e: CancellationException) {
                 operation.fail(e)
@@ -118,7 +93,7 @@ class NexBoxImportViewModel(application: Application) : AndroidViewModel(applica
 }
 
 @Composable
-fun NexBoxImportScreen(state: NexBoxImportState, onSelected: (Int) -> Unit, onCancelled: () -> Unit) {
+fun NexBoxImportScreen(state: NexBoxImportState, onCancelled: () -> Unit) {
     BackHandler(enabled = state.importing) { /* Importing must not be restarted by dismissing the window. */ }
     val title = stringResource(if (state.kind == NexBoxImportKind.MEDIA)
         R.string.nexbox_gallery_share_label else R.string.apk_install_share_label)
@@ -126,10 +101,8 @@ fun NexBoxImportScreen(state: NexBoxImportState, onSelected: (Int) -> Unit, onCa
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(NexBoxSpacing.xxl),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.lg, Alignment.CenterVertically)) {
-            Text(stringResource(if (!state.importing) R.string.nexbox_gallery_choose_user
-                else if (state.kind == NexBoxImportKind.MEDIA) R.string.nexbox_gallery_importing
+            Text(stringResource(if (state.kind == NexBoxImportKind.MEDIA) R.string.nexbox_gallery_importing
                 else R.string.apk_install_importing), style = MaterialTheme.typography.titleMedium)
-            state.userId?.let { Text(NexBoxGalleryUserPicker.subtitleForUser(it)) }
             if (state.importing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth(),
                     progress = { state.processed.toFloat() / state.uris.size.coerceAtLeast(1) })
@@ -137,8 +110,5 @@ fun NexBoxImportScreen(state: NexBoxImportState, onSelected: (Int) -> Unit, onCa
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-    if (state.userId == null && !state.completed) {
-        NexBoxGalleryUserPicker.Content(onSelected = onSelected, onCancelled = onCancelled)
     }
 }

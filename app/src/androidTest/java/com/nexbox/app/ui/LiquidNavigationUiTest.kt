@@ -85,7 +85,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Tests only the host chrome; no NavController, sandbox users, or BlackBox services are needed. */
+/** Tests only the host chrome; no NavController, sandbox users, or NexBox services are needed. */
 @RunWith(AndroidJUnit4::class)
 class LiquidNavigationUiTest {
     @get:Rule

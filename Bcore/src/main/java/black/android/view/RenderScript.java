@@ -2,8 +2,8 @@ package black.android.view;
 
 import java.io.File;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("android.renderscript.RenderScript")
 public interface RenderScript {

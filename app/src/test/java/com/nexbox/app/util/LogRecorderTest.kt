@@ -78,7 +78,7 @@ class LogRecorderTest {
     @Test fun remoteOriginIsPreservedAndMirroredWithItsIdentity() {
         val logger = recorder()
         logger.setRecordingEnabled(true); logger.setAdbEnabled(true)
-        val origin = LogOrigin(42, "host:black", 10, "Binder", "session", "userId=2")
+        val origin = LogOrigin(42, "host:nexbox_core", 10, "Binder", "session", "userId=2")
         logger.log(NexLog.Level.ERROR, "Core", origin) { "failed" }
         assertEquals(origin, logger.entries.value.single().origin)
         assertEquals(42L, logger.entries.value.single().timeMillis)

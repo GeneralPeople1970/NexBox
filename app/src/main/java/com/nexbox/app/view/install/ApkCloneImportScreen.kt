@@ -20,6 +20,7 @@ import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
+import com.nexbox.app.ui.components.rememberUserDisplayName
 import com.nexbox.app.ui.theme.NexBoxSpacing
 
 @Composable
@@ -54,7 +55,7 @@ fun ApkCloneImportScreen(
                 )
             }
             state.target?.let { target ->
-                item { Text(stringResource(R.string.user_prefix, target.userId)) }
+                item { Text(rememberUserDisplayName(target.userId)) }
             }
             item {
                 Text(stringResource(R.string.apk_clone_import_summary,
@@ -86,7 +87,7 @@ fun ApkCloneImportScreen(
             title = { Text(stringResource(R.string.clone_new_user_title)) },
             text = {
                 Text(stringResource(R.string.apk_clone_import_duplicate_message, packageName,
-                    stringResource(R.string.user_prefix, state.target?.userId ?: 0)))
+                    rememberUserDisplayName(state.target?.userId ?: 0)))
             },
             confirmButton = {
                 TextButton(onClick = onConfirmNewUser) { Text(stringResource(R.string.clone_create)) }

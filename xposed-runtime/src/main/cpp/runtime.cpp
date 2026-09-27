@@ -139,7 +139,7 @@ const JNINativeMethod methods[] = {
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     JNIEnv* env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
-    auto bridge = env->FindClass("top/niunaijun/blackbox/xposed/NativeBridge");
+    auto bridge = env->FindClass("com/nexbox/core/xposed/NativeBridge");
     if (!bridge || env->RegisterNatives(bridge, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK)
         return JNI_ERR;
     art_handle = xdl_open("libart.so", XDL_DEFAULT);

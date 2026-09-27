@@ -1,9 +1,9 @@
 package black.android.content.pm;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BConstructor;
-import top.niunaijun.blackreflection.annotation.BStaticField;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BConstructor;
+import com.nexbox.reflection.annotation.BStaticField;
 
 @BClassName("android.content.pm.UserInfo")
 public interface UserInfo {

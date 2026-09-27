@@ -20,6 +20,11 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <cerrno>
+#include <fcntl.h>
+#include <string>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 static std::atomic<bool> logging_enabled{false};
 static JavaVM *logging_vm = nullptr;
@@ -73,6 +78,63 @@ static void diagnosticLogProbe(JNIEnv *env, jclass, jstring marker) {
     if (text == nullptr) return;
     nexbox_log_print(ANDROID_LOG_INFO, "NativeProbe", "marker=%s native diagnostic probe", text);
     env->ReleaseStringUTFChars(marker, text);
+}
+
+static void publishMediaFile(JNIEnv *env, jclass, jstring temporaryPath, jstring targetPath) {
+    if (temporaryPath == nullptr || targetPath == nullptr) {
+        env->ThrowNew(env->FindClass("java/io/IOException"), "Missing media publication path");
+        return;
+    }
+    const char *temporaryChars = env->GetStringUTFChars(temporaryPath, nullptr);
+    if (temporaryChars == nullptr) return;
+    const char *targetChars = env->GetStringUTFChars(targetPath, nullptr);
+    if (targetChars == nullptr) {
+        env->ReleaseStringUTFChars(temporaryPath, temporaryChars);
+        return;
+    }
+    const std::string temporary(temporaryChars);
+    const std::string target(targetChars);
+    env->ReleaseStringUTFChars(temporaryPath, temporaryChars);
+    env->ReleaseStringUTFChars(targetPath, targetChars);
+    const auto temporarySlash = temporary.find_last_of('/');
+    const auto targetSlash = target.find_last_of('/');
+    if (temporarySlash == std::string::npos || targetSlash == std::string::npos
+            || temporary.substr(0, temporarySlash) != target.substr(0, targetSlash)
+            || temporary == target || temporarySlash + 1 == temporary.size()
+            || targetSlash + 1 == target.size()) {
+        env->ThrowNew(env->FindClass("java/io/IOException"), "Media publication must stay in one directory");
+        return;
+    }
+    // Pin the directory for both names; do not follow a substituted final-directory symlink.
+    const std::string parent = temporary.substr(0, temporarySlash);
+    int directory = open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int error = directory < 0 ? errno : 0;
+    if (directory >= 0) {
+#ifdef __NR_renameat2
+        constexpr unsigned int noReplace = 1; // RENAME_NOREPLACE, supported by Android internal ext4/f2fs.
+        if (syscall(__NR_renameat2, directory, temporary.c_str() + temporarySlash + 1,
+                    directory, target.c_str() + targetSlash + 1, noReplace) != 0) {
+            error = errno;
+        }
+#else
+        error = ENOSYS;
+#endif
+        close(directory);
+    }
+    if (error != 0) {
+        std::string message;
+        if (error == ENOSYS || error == EINVAL || error == EOPNOTSUPP) {
+            message = "This storage does not support safe atomic media publication";
+        } else if (error == EEXIST) {
+            message = "Refusing to overwrite an existing media file";
+        } else {
+            message = "Could not atomically publish media";
+        }
+        message += ": ";
+        message += strerror(error);
+        // No link/ordinary-rename fallback: neither preserves both sandbox and no-overwrite semantics.
+        env->ThrowNew(env->FindClass("java/io/IOException"), message.c_str());
+    }
 }
 
 struct {
@@ -243,6 +305,7 @@ void setSimSpoof(JNIEnv *env, jclass clazz, jobjectArray names, jobjectArray val
 static JNINativeMethod gMethods[] = {
         {"setLoggingEnabled", "(Z)V", (void *) setLoggingEnabled},
         {"diagnosticLogProbe", "(Ljava/lang/String;)V", (void *) diagnosticLogProbe},
+        {"publishMediaFile", "(Ljava/lang/String;Ljava/lang/String;)V", (void *) publishMediaFile},
         {"disableHiddenApi", "()Z",                               (void *) disableHiddenApi},
         {"disableResourceLoading", "()Z",                         (void *) disableResourceLoading},
         {"hideXposed", "()V",                                     (void *) hideXposed},

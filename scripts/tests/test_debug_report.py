@@ -270,13 +270,13 @@ class ExecutionTests(unittest.TestCase):
 
     def symbol_fixture(self):
         runner = self.runner()
-        libraries = ("libblackbox.so", "libnexbox_xposed.so", "liblsplant.so")
+        libraries = ("libnexbox.so", "libnexbox_xposed.so", "liblsplant.so")
         apk = runner.directory / "host.apk"
         with zipfile.ZipFile(apk, "w") as archive:
             for library in libraries:
                 archive.writestr("lib/arm64-v8a/" + library, b"packaged")
         runner.report["apks"] = [{"kind": "host", "file": "host.apk", "sha256": report.sha256(apk)}]
-        for relative in ("Bcore/build/intermediates/cxx/Debug/hash/obj/local/arm64-v8a/libblackbox.so",
+        for relative in ("Bcore/build/intermediates/cxx/Debug/hash/obj/local/arm64-v8a/libnexbox.so",
                          "xposed-runtime/build/intermediates/cxx/Debug/hash/obj/arm64-v8a/libnexbox_xposed.so",
                          "xposed-runtime/.cxx/Debug/hash/arm64-v8a/symbols/arm64-v8a/lsplant"):
             path = self.root / relative
@@ -291,7 +291,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(3, len(runner.report["native_symbols"]))
         with zipfile.ZipFile(runner.directory / "native-symbols.zip") as archive:
             self.assertIn("manifest.json", archive.namelist())
-            self.assertEqual(b"line-symbols", archive.read("arm64-v8a/libblackbox.so"))
+            self.assertEqual(b"line-symbols", archive.read("arm64-v8a/libnexbox.so"))
 
     def test_native_archive_rejects_wrong_build_id(self):
         runner = self.symbol_fixture()

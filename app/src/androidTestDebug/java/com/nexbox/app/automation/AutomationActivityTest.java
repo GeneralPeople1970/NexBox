@@ -32,7 +32,7 @@ public class AutomationActivityTest {
         Context context = ApplicationProvider.getApplicationContext();
         Intent intent = new Intent(context, AutomationActivity.class);
         intent.putExtra(AutomationActivity.EXTRA_APK_PATH,
-                "/sdcard/Android/data/top.niunaijun.blackbox/files/automation/does_not_exist.apk");
+                new java.io.File(context.getExternalFilesDir(null), "automation/does_not_exist.apk").getPath());
         intent.putExtra(AutomationActivity.EXTRA_USER_ID, 0);
         intent.putExtra(AutomationActivity.EXTRA_LAUNCH, false);
 

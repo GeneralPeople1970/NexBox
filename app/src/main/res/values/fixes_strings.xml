@@ -2,9 +2,9 @@
 <resources>
     <string name="navigate_back">Back</string>
     <string name="app_list_permission_required_title">App list access is required</string>
-    <string name="app_list_permission_required_summary">The system has blocked NexBox from reading installed apps. Enable app list access in app permissions, then return to rescan automatically. You can also install an APK file directly.</string>
+    <string name="app_list_permission_required_summary">App list access is disabled.</string>
     <string name="app_list_permission_check_title">No cloneable apps were returned</string>
-    <string name="app_list_permission_check_summary">Some systems silently restrict access to installed apps. Check NexBox app permissions, then return to rescan automatically. You can also install an APK file directly.</string>
+    <string name="app_list_permission_check_summary">App list access may be restricted.</string>
     <string name="app_list_permission_settings">Check app permissions</string>
     <string name="app_list_permission_settings_unavailable">Could not open app permissions. Find NexBox in system settings and check app list access.</string>
     <string name="app_search_open">Search apps</string>
@@ -15,7 +15,7 @@
     <string name="map_source_carto">CARTO (WGS-84)</string>
     <string name="map_source_osm">OpenStreetMap (WGS-84)</string>
     <string name="map_source_custom">Custom HTTPS XYZ source</string>
-    <string name="map_source_help">Built-in sources use WGS-84 coordinates. Availability depends on your network. Custom sources must use WGS-84 / Web Mercator XYZ tiles; GCJ-02 and BD-09 maps are not supported.</string>
+    <string name="map_source_help">WGS-84 / Web Mercator XYZ tiles only.</string>
     <string name="map_source_url">HTTPS tile URL containing {z}, {x}, and {y}</string>
     <string name="map_source_attribution">Provider attribution (required)</string>
     <string name="map_source_custom_notice">Only use sources you have permission to access, and keep their required attribution. No bulk or offline tile download is performed.</string>
@@ -27,5 +27,5 @@
     <string name="map_latitude">Latitude (−90 to 90)</string>
     <string name="map_longitude">Longitude (−180 to 180)</string>
     <string name="map_coordinates_invalid">Enter valid latitude and longitude values.</string>
-    <string name="map_coordinate_help">Coordinates are WGS-84. Selecting a point does not apply it until you tap Done.</string>
+    <string name="map_coordinate_help">WGS-84 coordinates</string>
 </resources>

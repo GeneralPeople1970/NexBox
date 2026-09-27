@@ -5,9 +5,9 @@ import android.content.pm.PackageParser.Package;
 
 import java.io.File;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BConstructor;
-import top.niunaijun.blackreflection.annotation.BMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BConstructor;
+import com.nexbox.reflection.annotation.BMethod;
 
 @BClassName("android.content.pm.PackageParser")
 public interface PackageParserMarshmallow {

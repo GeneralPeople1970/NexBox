@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gallery_add_media">Add photos and videos</string>
+    <string name="gallery_empty_hint">No photos or videos</string>
+    <string name="gallery_load_failed">Could not load gallery</string>
+    <string name="gallery_selected_count">%1$d selected</string>
+    <string name="gallery_select_all">Select all</string>
+    <string name="gallery_clear_selection">Deselect all</string>
+    <string name="gallery_select">Select</string>
+    <string name="gallery_selected">Selected</string>
+    <string name="gallery_share">Share</string>
+    <string name="gallery_other_apps">Other apps</string>
+    <string name="gallery_import_partial">Some items could not be imported</string>
+    <string name="gallery_delete_partial">Some items could not be deleted</string>
+    <string name="gallery_delete_count">Delete %1$d items?</string>
+    <string name="gallery_delete_message">Remove these items from all NexBox groups. Originals in your device gallery are kept.</string>
+</resources>

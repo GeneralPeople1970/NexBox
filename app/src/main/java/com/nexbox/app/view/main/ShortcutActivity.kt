@@ -5,7 +5,7 @@ import com.nexbox.app.util.NexLog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
-import top.niunaijun.blackbox.BlackBoxCore
+import com.nexbox.core.NexBoxCore
 
 class ShortcutActivity : AppCompatActivity() {
 
@@ -17,7 +17,7 @@ class ShortcutActivity : AppCompatActivity() {
         NexLog.i("Shortcut", "action=launch package=$pkg userId=$userID")
 
         lifecycleScope.launch {
-            BlackBoxCore.get().launchApk(pkg, userID)
+            NexBoxCore.get().launchApk(pkg, userID)
             finish()
         }
     }

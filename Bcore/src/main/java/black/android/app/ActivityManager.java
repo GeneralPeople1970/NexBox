@@ -1,8 +1,8 @@
 package black.android.app;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticField;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BStaticField;
 
 @BClassName("android.app.ActivityManager")
 public interface ActivityManager {

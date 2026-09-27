@@ -30,21 +30,20 @@ class NexBoxGalleryImportActivity : ComponentActivity() {
             return
         }
         importModel.prepare(NexBoxImportKind.MEDIA, uris)
+        importModel.importSharedMedia()
         enableEdgeToEdge()
         setContent {
             val state by importModel.state.collectAsStateWithLifecycle()
             LaunchedEffect(state.result) {
                 val result = importModel.consumeResult() ?: return@LaunchedEffect
-                if (result.successful <= 0) {
-                    toast(R.string.nexbox_gallery_import_failed)
-                } else {
-                    toast(getString(R.string.nexbox_gallery_imported_count, result.successful))
-                    NexBoxGalleryActivity.start(this@NexBoxGalleryImportActivity, result.userId)
+                if (result.successful < state.uris.size) {
+                    toast(if (result.successful > 0) R.string.gallery_import_partial else R.string.nexbox_gallery_import_failed)
                 }
+                if (result.successful > 0) NexBoxGalleryActivity.start(this@NexBoxGalleryImportActivity)
                 finish()
             }
             NexBoxAppearanceHost {
-                NexBoxImportScreen(state, onSelected = importModel::importForUser, onCancelled = { finish() })
+                NexBoxImportScreen(state, onCancelled = { finish() })
             }
         }
     }

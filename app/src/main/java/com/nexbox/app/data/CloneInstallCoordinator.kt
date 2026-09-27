@@ -9,8 +9,8 @@ import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.entity.pm.InstallOption
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.entity.pm.InstallOption
 
 /** A numeric ID is not an identity: zero generation explicitly means an absent user. */
 data class CloneTarget(val userId: Int, val createTime: Long) {
@@ -20,6 +20,10 @@ data class CloneTarget(val userId: Int, val createTime: Long) {
 data class CloneInstallReceipt(val userId: Int, val createTime: Long, val packageName: String) {
     fun target() = CloneTarget(userId, createTime)
 }
+
+data class CloneGroupChoice(val target: CloneTarget, val name: String)
+
+data class CloneGroupOptions(val groupCount: Int, val available: List<CloneGroupChoice>)
 
 /** Shared by host navigation and external APK intents; never silently selects another user. */
 object CurrentUserSelection {
@@ -43,6 +47,16 @@ object CurrentUserSelection {
 
 /** One checked installation path for the in-app picker and external APK imports. Call on IO. */
 object CloneInstallCoordinator {
+    /** Capture names, identities and duplicate eligibility under one mutation boundary. */
+    fun availableGroups(source: CloneInstallSource): CloneGroupOptions =
+        synchronized(UsersRepository.mutationLock) {
+            val users = UsersRepository.cloneGroups()
+            val packages = checkNotNull(NexBoxCore.getBPackageManager().service)
+            CloneGroupOptions(users.size, users.filterNot {
+                packages.isInstalled(source.packageName, it.id)
+            }.map { CloneGroupChoice(CloneTarget(it.id, it.createTime), UsersRepository.displayName(it)) })
+        }
+
     fun captureTarget(userId: Int): CloneTarget {
         require(userId >= 0)
         val user = UsersRepository.users().firstOrNull { it.id == userId }
@@ -59,7 +73,7 @@ object CloneInstallCoordinator {
         NexLog.trace("Install", "checkDuplicate", "package=${source.packageName} userId=${target.userId} generation=${target.createTime}") { operation ->
           synchronized(UsersRepository.mutationLock) {
             validateTarget(target)
-            checkNotNull(BlackBoxCore.getBPackageManager().service).isInstalled(source.packageName, target.userId)
+            checkNotNull(NexBoxCore.getBPackageManager().service).isInstalled(source.packageName, target.userId)
                 .also { operation.step("checked", "duplicate=$it") }
           }
         }
@@ -70,7 +84,7 @@ object CloneInstallCoordinator {
             validateTarget(target)
             operation.step("targetValidated")
             if (target.createTime == 0L) UsersRepository.prepareInstall(target.userId)
-            val packages = checkNotNull(BlackBoxCore.getBPackageManager().service)
+            val packages = checkNotNull(NexBoxCore.getBPackageManager().service)
             val option = if (source.fromInstalledPackage) InstallOption.installBySystem()
                 else InstallOption.installByStorage()
             val result = packages.installPackageAsUserIfMatches(
@@ -91,6 +105,7 @@ object CloneInstallCoordinator {
                 .split(',').filter { it.isNotBlank() }.toMutableSet().apply { add(source.packageName) }
             AppManager.mRemarkSharedPreferences.edit().putString(key, order.joinToString(",")).apply()
             operation.step("readBackConfirmed", "generation=${receipt.createTime}")
+            UsersRepository.notifyChanged()
             receipt
           }
         }
@@ -105,7 +120,7 @@ object CloneInstallCoordinator {
     fun uninstall(packageName: String, target: CloneTarget) = synchronized(UsersRepository.mutationLock) {
       NexLog.trace("Install", "uninstall", "package=$packageName userId=${target.userId} generation=${target.createTime}") {
         require(target.createTime > 0L)
-        check(checkNotNull(BlackBoxCore.getBPackageManager().service)
+        check(checkNotNull(NexBoxCore.getBPackageManager().service)
             .uninstallPackageAsUserIfMatches(packageName, target.userId, target.createTime)) {
             getString(R.string.user_action_failed)
         }
@@ -113,10 +128,22 @@ object CloneInstallCoordinator {
       }
     }
 
+    fun stop(packageName: String, target: CloneTarget) = synchronized(UsersRepository.mutationLock) {
+      NexLog.trace("Install", "stopApp", "package=$packageName userId=${target.userId} generation=${target.createTime}") {
+        require(target.createTime > 0L)
+        // Read the service receipt directly: the legacy convenience API logs Binder
+        // failures and returns void, which made the UI report a stop that never happened.
+        check(checkNotNull(NexBoxCore.getBPackageManager().service)
+            .stopPackageIfMatches(packageName, target.userId, target.createTime)) {
+            getString(R.string.user_action_failed)
+        }
+      }
+    }
+
     fun clearData(packageName: String, target: CloneTarget) = synchronized(UsersRepository.mutationLock) {
       NexLog.trace("Install", "clearAppData", "package=$packageName userId=${target.userId} generation=${target.createTime}") {
         require(target.createTime > 0L)
-        check(checkNotNull(BlackBoxCore.getBPackageManager().service)
+        check(checkNotNull(NexBoxCore.getBPackageManager().service)
             .clearPackageIfMatches(packageName, target.userId, target.createTime)) {
             getString(R.string.user_action_failed)
         }

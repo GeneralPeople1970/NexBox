@@ -4,14 +4,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import com.nexbox.app.app.App
 import com.nexbox.app.bean.XpModuleBean
 import com.nexbox.app.util.NexLog
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.entity.pm.ModuleLoadState
-import top.niunaijun.blackbox.entity.pm.XposedRuntimeStatus
-import top.niunaijun.blackbox.xposed.ModuleMetadata
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.core.system.xposed.XposedModulePolicy
+import com.nexbox.core.entity.pm.ModuleLoadState
+import com.nexbox.core.entity.pm.XposedRuntimeStatus
+import com.nexbox.core.xposed.ModuleMetadata
 import java.io.File
 import java.io.IOException
 import java.util.zip.ZipEntry
@@ -33,7 +35,12 @@ interface XpModuleDataSource {
 
 /** Activation is owned by Bcore. Call blocking methods on Dispatchers.IO. */
 class XpModuleRepository(private val context: Context = App.getContext()) : XpModuleDataSource {
-    data class TargetApp(val packageName: String, val label: String)
+    data class TargetApp(
+        val packageName: String,
+        val label: String,
+        val icon: Drawable? = null,
+        val versionName: String? = null
+    )
     data class Snapshot(
         val modules: List<XpModuleBean>,
         val targets: List<TargetApp>,
@@ -42,14 +49,18 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         val legacySelections: Set<String>
     )
 
-    private val manager get() = BlackBoxCore.getBXposedManager()
+    private val manager get() = NexBoxCore.getBXposedManager()
     private val pm get() = context.packageManager
 
-    override fun users(): List<Int> = BlackBoxCore.get().users.map { it.id }
+    override fun users(): List<Int> = NexBoxCore.get().users.map { it.id }
 
     override fun load(userId: Int): Snapshot {
         return NexLog.trace(TAG, "loadModules", "userId=$userId") { operation ->
             require(userId >= 0)
+            val status = manager.runtimeStatus
+            check(status.state != "service_unavailable" && status.state != "configuration_error") {
+                status.message ?: "The module list is unavailable."
+            }
             val modules = manager.getInstalledModules(userId).map { module ->
                 val info = module.applicationInfo
                 XpModuleBean(
@@ -72,13 +83,11 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                     staticScope = module.staticScope
                 )
             }.sortedBy { it.name.lowercase() }
-            val targets = BlackBoxCore.getBPackageManager()
-                .getInstalledApplications(PackageManager.GET_META_DATA, userId).orEmpty()
-                .filter { it.packageName != context.packageName }
-                .map { TargetApp(it.packageName, label(it, it.packageName)) }
-                .sortedBy { it.label.lowercase() }
+            val modulePackages = modules.mapTo(hashSetOf()) { it.packageName }
+            val targets = ScopeAppRepository(context).load(userId, excludedPackages = modulePackages)
+                .map { app -> TargetApp(app.packageName, app.label, app.icon, app.versionName) }
             return@trace Snapshot(modules, targets, manager.getModuleStates(userId),
-                manager.runtimeStatus, manager.pendingLegacySelections.toSet())
+                status, manager.pendingLegacySelections.toSet())
         }
     }
 
@@ -213,14 +222,14 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
 
     override fun installExisting(packageName: String, userId: Int) {
         NexLog.trace(TAG, "installExistingModule", "userId=$userId package=$packageName") { operation ->
-            val result = BlackBoxCore.get().installExistingPackageAsUser(packageName, userId)
+            val result = NexBoxCore.get().installExistingPackageAsUser(packageName, userId)
             check(result.success) { result.msg ?: "Could not install this module in the profile." }
         }
     }
 
     private fun install(file: File, userId: Int): String {
         return NexLog.trace(TAG, "installModule", "userId=$userId") { operation ->
-            val result = BlackBoxCore.get().installPackageAsUser(file, userId)
+            val result = NexBoxCore.get().installPackageAsUser(file, userId)
             NexLog.i(TAG, "install u$userId ${result.packageName} success=${result.success} msg=${result.msg}")
             check(result.success) { result.msg ?: "Module installation failed." }
             val installed = manager.getInstalledModules(userId).firstOrNull { it.packageName == result.packageName }
@@ -263,11 +272,23 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
      */
     override fun configurationIntent(packageName: String, userId: Int): Intent? {
         return NexLog.trace(TAG, "resolveModuleSettings", "userId=$userId package=$packageName") { operation ->
+            val packages = checkNotNull(NexBoxCore.getBPackageManager().service) { "Package service unavailable" }
+            // Never resolve a similarly named host app or a stale uninstalled module copy.
+            if (!packages.isInstalled(packageName, userId)) return@trace null
+            val application = packages.getApplicationInfo(packageName, PackageManager.GET_META_DATA, userId)
+                ?: return@trace null
+            if (!application.enabled || !XposedModulePolicy.isCandidate(application)) return@trace null
             val categories = listOf(XPOSED_MODULE_SETTINGS_CATEGORY, Intent.CATEGORY_INFO, Intent.CATEGORY_LAUNCHER)
             for (category in categories) {
                 val query = Intent(Intent.ACTION_MAIN).addCategory(category).setPackage(packageName)
-                val resolved = BlackBoxCore.getBPackageManager()
-                    .queryIntentActivities(query, 0, null, userId).orEmpty().firstOrNull()?.activityInfo
+                val resolved = checkNotNull(packages.queryIntentActivities(query, 0, null, userId)) {
+                    "Module activity list unavailable"
+                }.asSequence().mapNotNull { it?.activityInfo }.firstOrNull { activity ->
+                    activity.packageName == packageName && !activity.name.isNullOrBlank() &&
+                        activity.enabled && activity.exported && activity.applicationInfo?.enabled != false &&
+                        (activity.permission.isNullOrBlank() ||
+                            context.checkSelfPermission(activity.permission) == PackageManager.PERMISSION_GRANTED)
+                }
                     ?: continue
                 NexLog.i(TAG, "configurationIntent $packageName resolved via '$category' -> ${resolved.name}")
                 return@trace Intent(query).setClassName(resolved.packageName, resolved.name)
@@ -282,7 +303,7 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
     override fun restartTargets(userId: Int, targets: Set<String>) {
         NexLog.trace(TAG, "stopModuleTargets", "userId=$userId targetCount=${targets.size}") { operation ->
             targets.forEach {
-                BlackBoxCore.get().stopPackage(it, userId)
+                NexBoxCore.get().stopPackage(it, userId)
                 operation.step("stopped", "package=$it")
             }
         }
@@ -293,7 +314,7 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
 
     @Suppress("DEPRECATION")
     private fun declaresModule(info: ApplicationInfo): Boolean =
-        ModuleMetadata.hasModernEntry(info.sourceDir) || ModuleMetadata.declaresLegacy(info.metaData?.get("xposedmodule"))
+        XposedModulePolicy.isCandidate(info)
 
     private companion object {
         const val TAG = "XpModule"

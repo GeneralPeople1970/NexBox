@@ -1,8 +1,8 @@
 package com.nexbox.app.util
 
 import androidx.compose.runtime.saveable.listSaver
-import top.niunaijun.blackbox.fake.device.DeviceSpoofProfile
-import top.niunaijun.blackbox.fake.device.SimProfile
+import com.nexbox.core.fake.device.DeviceSpoofProfile
+import com.nexbox.core.fake.device.SimProfile
 
 /** Keep the whole identity when a draft is restored, not just the three editable fields. */
 val DeviceSpoofProfileSaver = listSaver<DeviceSpoofProfile, String>(

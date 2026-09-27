@@ -43,7 +43,7 @@ class ReleaseBundleTest(unittest.TestCase):
                 filename = f"NexBox-1.0-{abi}-{kind}.apk"
                 with zipfile.ZipFile(directory / filename, "w") as archive:
                     for native_abi in bundle.ARM_ABIS if abi == "universal" else {abi}:
-                        archive.writestr(f"lib/{native_abi}/libblackbox.so", b"native fixture")
+                        archive.writestr(f"lib/{native_abi}/libnexbox.so", b"native fixture")
                 elements.append({"versionName": "1.0", "versionCode": 102, "outputFile": filename,
                                  "filters": [] if abi == "universal" else [{"filterType": "ABI", "value": abi}]})
             metadata = {"applicationId": "com.nexbox.app", "variantName": kind, "elements": elements}
@@ -146,7 +146,7 @@ class ReleaseBundleTest(unittest.TestCase):
     def test_universal_apk_must_contain_both_arm_abis(self):
         apk = self.apk_root / "debug" / "NexBox-1.0-universal-debug.apk"
         with zipfile.ZipFile(apk, "w") as archive:
-            archive.writestr("lib/arm64-v8a/libblackbox.so", b"fixture")
+            archive.writestr("lib/arm64-v8a/libnexbox.so", b"fixture")
         with self.assertRaisesRegex(ValueError, "Native libraries"):
             self.collect()
 

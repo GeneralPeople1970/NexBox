@@ -1,8 +1,8 @@
 package black.com.android.internal.telephony;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticField;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BStaticField;
 
 @BClassName("com.android.internal.telephony.PhoneConstants")
 public interface PhoneConstantsMtk {

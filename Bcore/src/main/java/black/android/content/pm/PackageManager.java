@@ -1,9 +1,9 @@
 package black.android.content.pm;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BField;
-import top.niunaijun.blackreflection.annotation.BMethod;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BField;
+import com.nexbox.reflection.annotation.BMethod;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("android.content.pm.PackageManager")
 public interface PackageManager {

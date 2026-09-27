@@ -2,8 +2,8 @@
 
 
 
-#ifndef BLACKBOX_BINDERHOOK_H
-#define BLACKBOX_BINDERHOOK_H
+#ifndef NEXBOX_BINDERHOOK_H
+#define NEXBOX_BINDERHOOK_H
 
 
 #include "BaseHook.h"

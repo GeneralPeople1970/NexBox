@@ -8,9 +8,9 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.Process
-import top.niunaijun.blackbox.core.NativeCore
-import top.niunaijun.blackbox.utils.Slog
-import top.niunaijun.blackbox.xposed.RuntimeLog
+import com.nexbox.core.core.NativeCore
+import com.nexbox.core.utils.Slog
+import com.nexbox.core.xposed.RuntimeLog
 
 /** Debug-only, same-UID bound service. Emits synthetic diagnostics, never mutates virtual users. */
 class DiagnosticProbeService : Service() {

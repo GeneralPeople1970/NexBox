@@ -20,11 +20,11 @@ object AppManager {
     }
 
     @JvmStatic
-    val mBlackBoxCore by lazy {
+    val mNexBoxCore by lazy {
         try {
-            mNexBoxLoader.getBlackBoxCore()
+            mNexBoxLoader.getNexBoxCore()
         } catch (e: Exception) {
-            NexLog.e(TAG, "Error getting BlackBoxCore: ${e.message}", e)
+            NexLog.e(TAG, "Error getting NexBoxCore: ${e.message}", e)
             throw e
         }
     }

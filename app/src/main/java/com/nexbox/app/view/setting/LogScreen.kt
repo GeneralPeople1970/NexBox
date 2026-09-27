@@ -44,6 +44,7 @@ import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.IconButton
 import com.nexbox.app.ui.components.LocalSettingsLayout
 import com.nexbox.app.ui.components.NexBoxCard
+import com.nexbox.app.ui.components.NexBoxCompactActionButton
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.NexBoxSearchField
@@ -137,7 +138,9 @@ internal fun LogScreenContent(
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     val search = rememberNexBoxSearchState()
     val query = search.query
-    val visible = remember(entries, minLevel, query) { entries.newestLogsFirst(minLevel).searchLogs(query) }
+    // Retained popup/lazy subcompositions read this render's immutable filter snapshot.
+    val selectedLevel = minLevel
+    val visible = remember(entries, selectedLevel, query) { entries.newestLogsFirst(selectedLevel).searchLogs(query) }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
     val actionsEnabled = entries.isNotEmpty() && !exporting
     val clearEnabled = !exporting && (entries.isNotEmpty() || onExportDiagnostics != null)
@@ -147,7 +150,7 @@ internal fun LogScreenContent(
             NexBoxTopAppBar(
                 title = stringResource(R.string.logs_title),
                 onBack = onBack,
-                actions = { LogLevelMenu(minLevel) { minLevel = it } }
+                actions = { LogLevelMenu(selectedLevel) { minLevel = it } }
             )
             NexBoxSearchField(search, stringResource(R.string.logs_search),
                 Modifier.padding(horizontal = NexBoxSpacing.screenPadding, vertical = NexBoxSpacing.sm),
@@ -165,7 +168,6 @@ internal fun LogScreenContent(
                     NexBoxCard {
                         LogSwitchRow(
                             title = stringResource(R.string.logs_recording_title),
-                            summary = stringResource(R.string.logs_recording_summary),
                             checked = settings.recordingEnabled,
                             tag = "logs-recording-switch",
                             onCheckedChange = onRecordingChange
@@ -173,54 +175,32 @@ internal fun LogScreenContent(
                         HorizontalDivider(Modifier.padding(horizontal = NexBoxSpacing.cardPadding))
                         LogSwitchRow(
                             title = stringResource(R.string.logs_adb_title),
-                            summary = stringResource(R.string.logs_adb_summary),
                             checked = settings.adbEnabled,
                             tag = "logs-adb-switch",
                             onCheckedChange = onAdbChange
                         )
-                        if (settings.adbEnabled) {
-                            SelectionContainer {
-                                Text(
-                                    text = "adb logcat -s ${NexLog.LOGCAT_TAG}",
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(start = NexBoxSpacing.cardPadding,
-                                        end = NexBoxSpacing.cardPadding, bottom = NexBoxSpacing.cardPadding)
-                                )
-                            }
-                        }
                     }
                 }
-                Text(
-                    text = stringResource(R.string.logs_scope_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = NexBoxSpacing.sm, bottom = NexBoxSpacing.sectionGap)
-                )
                 storageError?.let { detail ->
                     Text(stringResource(R.string.logs_storage_error, detail),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(bottom = NexBoxSpacing.md).testTag("logs-storage-error"))
+                        modifier = Modifier.padding(top = NexBoxSpacing.sm).testTag("logs-storage-error"))
                 }
                 onExportDiagnostics?.let { exportDiagnostics ->
-                    TextButton(onClick = exportDiagnostics, enabled = !exporting,
-                        modifier = Modifier.testTag("logs-export-diagnostics")) {
+                    NexBoxCompactActionButton(onClick = exportDiagnostics, enabled = !exporting,
+                        modifier = Modifier.padding(top = NexBoxSpacing.sm).testTag("logs-export-diagnostics")) {
                         Text(stringResource(R.string.logs_export_diagnostics))
                     }
-                    Text(stringResource(R.string.logs_diagnostics_hint), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = NexBoxSpacing.md))
                 }
             }
             item(key = "toolbar", contentType = "toolbar") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(top = NexBoxSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = stringResource(R.string.logs_session_title),
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onExport, enabled = actionsEnabled,
+                    NexBoxCompactActionButton(onClick = onExport, enabled = actionsEnabled,
                         modifier = Modifier.testTag("logs-export")) {
                         Text(stringResource(if (exporting) R.string.logs_exporting else R.string.logs_export))
                     }
@@ -245,8 +225,8 @@ internal fun LogScreenContent(
                     modifier = Modifier.testTag("logs-status")
                 )
                 Text(
-                    text = if (minLevel == null) stringResource(R.string.logs_filter_hint)
-                        else stringResource(R.string.logs_filter_threshold, logLevelLabel(minLevel!!)),
+                    text = if (selectedLevel == null) logLevelLabel(null)
+                        else stringResource(R.string.logs_filter_threshold, logLevelLabel(selectedLevel)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = NexBoxSpacing.xs, bottom = NexBoxSpacing.md)
@@ -262,17 +242,11 @@ internal fun LogScreenContent(
                             !settings.recordingEnabled -> R.string.logs_recording_off
                             else -> R.string.logs_empty
                         }),
-                        supporting = stringResource(when {
-                            filteredOut && query.isNotBlank() -> R.string.logs_search_hint
-                            filteredOut -> R.string.logs_filtered_empty_hint
-                            !settings.recordingEnabled -> R.string.logs_recording_off_hint
-                            else -> R.string.logs_empty_hint
-                        }),
                         action = when {
-                            filteredOut -> {{ TextButton(onClick = { minLevel = null; search.close() }) {
+                            filteredOut -> {{ NexBoxCompactActionButton(onClick = { minLevel = null; search.close() }) {
                                 Text(stringResource(R.string.logs_reset_filter))
                             } }}
-                            !settings.recordingEnabled -> {{ TextButton(onClick = { onRecordingChange(true) }) {
+                            !settings.recordingEnabled -> {{ NexBoxCompactActionButton(onClick = { onRecordingChange(true) }) {
                                 Text(stringResource(R.string.logs_enable_recording))
                             } }}
                             else -> null
@@ -299,7 +273,7 @@ internal fun LogScreenContent(
 }
 
 @Composable
-private fun LogSwitchRow(title: String, summary: String, checked: Boolean, tag: String, onCheckedChange: (Boolean) -> Unit) {
+private fun LogSwitchRow(title: String, checked: Boolean, tag: String, onCheckedChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().testTag(tag)
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
@@ -307,10 +281,7 @@ private fun LogSwitchRow(title: String, summary: String, checked: Boolean, tag: 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.xs)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = null)
     }
 }

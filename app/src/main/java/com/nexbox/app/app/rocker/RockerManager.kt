@@ -12,8 +12,8 @@ import com.imuxuan.floatingview.FloatingMagnetView
 import com.imuxuan.floatingview.FloatingView
 import kotlin.math.cos
 import kotlin.math.sin
-import top.niunaijun.blackbox.entity.location.BLocation
-import top.niunaijun.blackbox.fake.frameworks.BLocationManager
+import com.nexbox.core.entity.location.BLocation
+import com.nexbox.core.fake.frameworks.BLocationManager
 import com.nexbox.app.app.App
 import androidx.core.content.ContextCompat
 import com.nexbox.app.widget.EnFloatView

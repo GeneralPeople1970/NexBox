@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="clone_action">Clone</string>
+    <string name="clone_success">Clone successful</string>
+    <string name="clone_choose_group">Choose a group</string>
+    <string name="clone_create_group">Create a new group</string>
+    <string name="app_action_open">Open app</string>
+    <string name="app_action_stop">Stop app</string>
+    <string name="app_action_random_device">Randomize device</string>
+    <string name="app_action_clear">Clear data</string>
+    <string name="app_action_uninstall">Uninstall app</string>
+</resources>

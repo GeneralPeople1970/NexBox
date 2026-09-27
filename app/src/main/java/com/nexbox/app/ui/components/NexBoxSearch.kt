@@ -3,8 +3,6 @@ package com.nexbox.app.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -157,7 +155,8 @@ fun NexBoxSearchField(
     val colors = MaterialTheme.colorScheme
     val openLabel = stringResource(R.string.app_search_open)
     val container by animateColorAsState(
-        if (state.active) lerp(colors.surfaceContainerHigh, colors.primary, 0.04f) else colors.surfaceContainerHigh,
+        if (!usesMiuix() && state.active) lerp(colors.surfaceContainerHigh, colors.primary, 0.04f)
+        else colors.surfaceContainerHigh,
         tween(200), label = "search-container"
     )
     val minHeight = NexBoxSpacing.searchHeight * LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -185,10 +184,11 @@ fun NexBoxSearchField(
                         style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     editor()
                 }
-                // This slot never changes size; only its contents fade.
+                // Reserve a stable slot, but an empty field has nothing to clear. Remove
+                // the action immediately when emptied, including during focus changes.
                 Box(Modifier.size(NexBoxSpacing.touchTarget), contentAlignment = Alignment.Center) {
-                    androidx.compose.animation.AnimatedVisibility(state.active, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
-                        IconButton(onClick = state::close, enabled = state.active,
+                    if (state.query.isNotEmpty()) {
+                        IconButton(onClick = state::close,
                             modifier = Modifier.size(NexBoxSpacing.touchTarget)) {
                             Icon(Icons.Default.Close, stringResource(R.string.app_search_close), tint = colors.onSurfaceVariant)
                         }

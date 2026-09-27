@@ -12,7 +12,7 @@
     <string name="nav_settings">Settings</string>
     <!-- App List -->
     <string name="search_apps_hint">Search name</string>
-    <string name="user_prefix">User %d</string>
+    <string name="user_prefix">User group %d</string>
     <string name="launch_app">Launch App</string>
     <string name="fake_location">Fake Location</string>
     <string name="fake_location_pick">Pick fake location</string>
@@ -22,7 +22,7 @@
     <string name="nexbox_gallery_refresh">Refresh</string>
     <string name="nexbox_gallery_open_guest">Open Guest App</string>
     <string name="nexbox_gallery_delete">Delete</string>
-    <string name="nexbox_gallery_empty">No imported media yet.</string>
+    <string name="nexbox_gallery_empty">No photos or videos</string>
     <string name="nexbox_gallery_importing">Importing media…</string>
     <string name="nexbox_gallery_import_empty">No media was shared to NexBox</string>
     <string name="nexbox_gallery_import_failed">Import failed</string>
@@ -35,24 +35,24 @@
     <string name="nexbox_gallery_share_failed">Could not share this media</string>
     <string name="nexbox_gallery_share_label">Send to NexBox Gallery</string>
     <string name="nexbox_gallery_video_badge">VIDEO</string>
-    <string name="device_spoofing_summary">Applies only to apps in this NexBox profile. Randomize fills the form without saving. Save changes and restart the apps to apply.</string>
+    <string name="device_spoofing_summary">Device information for cloned apps</string>
     <string name="device_spoofing_manufacturer">Manufacturer</string>
     <string name="device_spoofing_model">Model</string>
     <string name="device_spoofing_android_id">Android ID</string>
     <string name="device_spoofing_accept_change">Save Changes</string>
-    <string name="device_spoofing_reset_to_default">Reset to Default</string>
-    <string name="device_spoofing_saved">Device spoofing was updated for this profile</string>
-    <string name="device_spoofing_reset">Restored this device’s model and disabled eSIM spoofing</string>
-    <string name="device_spoofing_esim">Spoof eSIM support</string>
-    <string name="device_spoofing_esim_summary">Makes apps in this profile detect eSIM support; does not add real eSIM functionality. Save and restart the apps to apply.</string>
+    <string name="device_spoofing_reset_to_default">Restore defaults</string>
+    <string name="device_spoofing_saved">Saved</string>
+    <string name="device_spoofing_reset">Defaults restored</string>
+    <string name="device_spoofing_esim">eSIM support</string>
+    <string name="device_spoofing_esim_summary">Pretend to be a device that supports eSIM</string>
     <string name="device_spoofing_invalid_android_id">Android ID must be 16 hexadecimal characters</string>
     <string name="device_spoofing_fill_required">Device Manufacturer and Device Model are required</string>
     <string name="device_spoofing_app_custom">Custom Device Profile</string>
-    <string name="device_spoofing_app_random">Randomize App Device</string>
-    <string name="device_spoofing_app_random_success">Randomized device profile for %s successfully!</string>
+    <string name="device_spoofing_app_random">Randomize device parameters</string>
+    <string name="device_spoofing_app_random_success">Device parameters updated</string>
     <string name="set_location">Set Fake Location Successfully: %1$s - %2$s</string>
     <string name="close_fake_location">Disable FakeLocation</string>
-    <string name="module_setting">Modules</string>
+    <string name="module_setting">Xposed Modules</string>
     <string name="hide_root">Hide Root</string>
     <string name="hide_root_summary">Hide root and debug traces</string>
     <string name="done">Done</string>
@@ -69,13 +69,13 @@
     <string name="try_add_shortcut">Try Added To Desktop</string>
     <string name="add_shortcut_fail_msg">If addition fails, please grant "create desktop shortcut" permission to NexBox in system settings.</string>
     <string name="install_success">Installed Successfully</string>
-    <string name="install_fail">Installed Failed: %s</string>
-    <string name="apk_install_share_label">Install into NexBox</string>
+    <string name="install_fail">Installation failed</string>
+    <string name="apk_install_share_label">Clone to NexBox</string>
     <string name="apk_install_import_empty">No APK was shared to NexBox</string>
     <string name="uninstall_success">Uninstalled Successfully</string>
     <string name="uninstall_fail">Uninstalled Failed</string>
     <string name="uninstall_app_hint">Uninstall %s, and relevant data will be cleared after uninstallation?</string>
-    <string name="clear_success">Cleared Successfully</string>
+    <string name="clear_success">App data cleared</string>
     <string name="start_fail">Launched Failed</string>
     <string name="cannot_create_shortcut">This desktop does not support creating shortcuts</string>
     <string name="freeze_app_instantly_title">Freeze App instantly</string>
@@ -93,20 +93,22 @@
     <string name="disable_gms">Disable Service</string>
     <string name="disable_gms_hint">Clear the current Google services environment? Its data will be erased.</string>
     <string name="wipe_gms">Reset</string>
-    <string name="wipe_gms_hint">Erases all data for Google Play and its components.</string>
+    <string name="wipe_gms_hint">Stops Google Play services and clears their component data in this group. Installed apps, other app data, and the group itself are kept.</string>
+    <string name="gms_reset_success">Google service data reset</string>
+    <string name="gms_reset_failed">Could not reset Google service data</string>
     <string name="about_title">About</string>
 
     <!-- App picker / cloning -->
-    <string name="app_picker_title">Select app</string>
-    <string name="install_from_file">Install from file</string>
+    <string name="app_picker_title">Create clone</string>
+    <string name="install_from_file">Local import</string>
     <string name="app_picker_empty">No app available to clone</string>
     <string name="search_no_result">No app matches your search</string>
-    <string name="installed_badge">Installed</string>
+    <string name="installed_badge">Cloned</string>
 
     <!-- Profiles -->
-    <string name="empty_no_profile">No profile yet. Pick an app to create your first clone.</string>
-    <string name="no_user_profile_title">No profile available</string>
-    <string name="no_user_profile_message">Create a profile first by cloning an app on the Apps screen.</string>
+    <string name="empty_no_profile">No cloned apps</string>
+    <string name="no_user_profile_title">No user groups</string>
+    <string name="no_user_profile_message">No cloned apps</string>
     <string name="load_failed">Could not load: %s</string>
 
     <!-- Fake location -->

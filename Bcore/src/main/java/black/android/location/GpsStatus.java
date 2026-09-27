@@ -1,8 +1,8 @@
 package black.android.location;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BMethod;
 
 @BClassName("android.location.GpsStatus")
 public interface GpsStatus {

@@ -1,9 +1,9 @@
 package black.android.util;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BField;
-import top.niunaijun.blackreflection.annotation.BMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BField;
+import com.nexbox.reflection.annotation.BMethod;
 
 @BClassName("android.util.Singleton")
 public interface Singleton {

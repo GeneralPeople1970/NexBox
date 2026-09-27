@@ -1,8 +1,8 @@
 package black.android.content;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BConstructor;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BConstructor;
 
 @BClassName("android.content.SyncAdapterType")
 public interface SyncAdapterType {

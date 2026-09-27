@@ -3,7 +3,7 @@ package android.app;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import de.robv.android.xposed.XSharedPreferences;
-import top.niunaijun.blackbox.xposed.XposedRuntime;
+import com.nexbox.core.xposed.XposedRuntime;
 
 /** Legacy binary-compatible helpers reporting guest identity, not the host application. */
 public final class AndroidAppHelper {

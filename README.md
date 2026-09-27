@@ -6,7 +6,7 @@
 
 <p align="center">Android 应用虚拟化沙盒 · <a href="README_EN.md">English</a></p>
 
-支持应用多开、分身数据隔离、APK 导入、设备/SIM 参数配置、虚拟定位、虚拟相册、
+支持应用克隆、克隆数据隔离、APK 导入、设备/SIM 参数配置、虚拟定位、虚拟相册、
 GMS 管理及 Xposed Java Hook。界面使用 Jetpack Compose，支持 Material 3 / Miuix 与底栏玻璃。
 
 [下载 1.0](https://github.com/GeneralPeople1970/NexBox/releases/tag/v1.0) ·
@@ -19,12 +19,24 @@ Android 12+ · ARM 64/32 位 · 源码版本 1.1，版本码 103。
 | `app` | 宿主界面与业务 |
 | `Bcore` | 虚拟化内核与系统服务代理 |
 | `xposed-runtime` | 正式 Xposed 运行时 |
-| `nexbox-gallery-stub` | 分身内置相册，提供媒体浏览、预览、分享和删除；不是测试程序 |
-| `black-reflection` / `compiler` | 隐藏 API 反射及其编译期代理生成 |
+| `nexbox-gallery-stub` | 可选的克隆相册应用，由本仓库原生源码构建；宿主相册不依赖它安装 |
+| `nexbox-reflection` / `compiler` | 隐藏 API 反射及其编译期代理生成 |
 
 NexProbe 是独立验收项目，不是构建依赖，也不会被嵌入正式 APK。
-Xposed 支持传统 API 93 / 现代 API 101–102，仅作用于分身应用，不支持资源/系统 Hook 或热重载；
+Xposed 支持传统 API 93 / 现代 API 101–102，仅作用于克隆应用，不支持资源/系统 Hook 或热重载；
 设备/SIM 模拟不等于完整硬件虚拟化，不保证所有第三方应用兼容。
+
+创建克隆页的本地导入和刷新位于右上角更多菜单，也支持下拉刷新。
+Xposed 模块页只管理已克隆的模块，作用范围按用户分组设置，模块应用本身不会被模块 Hook。
+现代模块通过 libxposed 服务读取启用状态；传统模块自定义的激活检测不保证兼容。
+
+相册由所有用户分组共享，内容保存在 NexBox 私有空间，与真机图库隔离。
+右下角加号调用系统照片选择器，选中的媒体复制到共享相册；支持下拉刷新、长按多选、批量分享和删除。
+旧版各用户相册首次使用时复制迁移，保留原始文件；删除用户分组不会删除共享相册。
+
+设备伪装的一键随机包含整组机型信息、设备标识和 SIM 参数，eSIM 支持独立设置。
+更多随机参数页可查看全部字段；随机和恢复默认只修改草稿，保存后重启克隆应用生效。
+返回时会检查未保存的更改。关于页的开源许可入口暂不开放，许可证资源仍随应用保留。
 
 ## 构建
 
@@ -41,7 +53,7 @@ Linux/macOS 使用 `bash ./gradlew`。APK 输出到 `build/debug` 与 `build/rel
 文件名统一为 `NexBox-<版本>-<架构>-<debug或release>.apk`，例如 `NexBox-1.1-arm64-v8a-debug.apk`；
 架构使用 `arm64-v8a`、`armeabi-v7a` 或 `universal`。
 正式签名优先读取环境变量，其次读取 `local.properties`；未配置有效密钥库时会警告并回退 Debug 签名，该包只供测试。
-不同签名不能直接覆盖安装；不要为换包而直接卸载含重要分身数据的旧版本。
+不同签名不能直接覆盖安装；不要为换包而直接卸载含重要克隆数据的旧版本。
 
 ### Debug 自检与定位
 
@@ -87,7 +99,7 @@ python scripts/verify_debug.py --reuse-build build/debug-verification/<runId>/re
 当前所有包只供测试：工作流显式传入 `-PnexboxTestSigning=true`，六个 APK 共用该运行器的临时 Debug 密钥，
 不读取本地或环境变量中的正式签名，不需要 Actions signing Secrets。不同运行的测试签名可能变化，
 不能保证覆盖安装旧测试包，也不能覆盖旧正式签名包。正式发版时再单独生成并保管正式密钥、调整签名与发布策略；
-不要把密钥、密码或 `local.properties` 提交到仓库，换签名前务必妥善保管重要分身数据。
+不要把密钥、密码或 `local.properties` 提交到仓库，换签名前务必妥善保管重要克隆数据。
 
 工作流默认不运行测试。手动运行时勾选 `run_tests` 才执行发布脚本自测和三个模块的 JVM 测试，不连接设备；
 取消 `publish_test_release` 则只构建和上传 Actions Artifact，不发布。手动运行也仅允许选择 `main`。
@@ -106,8 +118,8 @@ Android 12+ 不等于只支持 64 位；32 位包需要支持 32 位的系统，
 ## 日志排障
 
 入口是「设置 → 关于 → 日志调试」。本地记录与 ADB 输出独立、默认关闭，复现问题前按需开启。
-宿主操作、Bcore、原生层与 Xposed 运行时使用同一条受控日志通道；不抓取分身应用自身或系统 Logcat。
-日志包含进程、线程、会话，关键操作另带操作 ID、分身编号/代次、结果与耗时，支持等级和关键词筛选。
+宿主操作、Bcore、原生层与 Xposed 运行时使用同一条受控日志通道；不抓取克隆应用自身或系统 Logcat。
+日志包含进程、线程、会话，关键操作另带操作 ID、用户分组编号/代次、结果与耗时，支持等级和关键词筛选。
 
 - 「导出全部」只分享本次内存记录；「导出诊断包」另含轮转历史、已记录的崩溃、版本/设备环境和系统维护的退出原因。
 - 本地历史为 4 × 1 MiB，崩溃文件最多 10 份；清空包含旧版本地日志，不清理系统记录或已分享到其他应用的副本。
@@ -116,7 +128,7 @@ Android 12+ 不等于只支持 64 位；32 位包需要支持 32 位的系统，
 
 设备回归可用 `-PnexboxLogTest=true` 构建独立的 `com.nexbox.app.logtest` 宿主，避免覆盖正式签名包。
 `DiagnosticRelayTest` 在该独立包中验证跨进程、原生、崩溃与导出链路；`LogScreenUiTest` 使用隔离状态。
-这些测试不安装测试分身，分身内部行为继续由独立测试应用负责。
+这些测试不安装测试克隆，克隆内部行为继续由独立测试应用负责。
 
 ## 仓库范围
 
@@ -133,13 +145,13 @@ Android 12+ 不等于只支持 64 位；32 位包需要支持 32 位的系统，
 
 ## 致谢
 
-- [Black00Z](https://github.com/Black00Z) - BlackBox 原始基础
-- [ALEX5402](https://github.com/ALEX5402) - NewBlackbox 分支演进
+- [Black00Z](https://github.com/Black00Z) - 原始容器基础贡献
+- [ALEX5402](https://github.com/ALEX5402) - 容器分支演进贡献
 - [asLody](https://github.com/asLody) - VirtualApp 虚拟化架构
 - [didi](https://github.com/didi) - VirtualAPK
 - [jmpews](https://github.com/jmpews) - Dobby 原生 Hook
 - [hexhacking](https://github.com/hexhacking) - xDL
-- [CodingGay](https://github.com/CodingGay) - BlackReflection
+- [CodingGay](https://github.com/CodingGay) - NexReflection
 - [tiann](https://github.com/tiann) - FreeReflection
 - [compose-miuix-ui / Miuix](https://github.com/compose-miuix-ui/miuix/tree/v0.8.6) - Miuix 0.8.6 界面组件（Apache-2.0）
 - [Kyant / AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass/tree/1.0.6) - Backdrop 1.0.6 玻璃背景效果（Apache-2.0）

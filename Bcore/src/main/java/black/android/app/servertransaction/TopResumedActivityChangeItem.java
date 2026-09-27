@@ -1,8 +1,8 @@
 package black.android.app.servertransaction;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BField;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BField;
 
 @BClassName("android.app.servertransaction.TopResumedActivityChangeItem")
 public interface TopResumedActivityChangeItem {

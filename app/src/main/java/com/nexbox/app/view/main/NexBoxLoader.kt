@@ -5,12 +5,12 @@ import com.nexbox.app.util.NexLog
 import android.app.Application
 import android.content.Context
 import java.io.File
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.app.BActivityThread
-import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
-import top.niunaijun.blackbox.app.configuration.ClientConfiguration
-import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
-import top.niunaijun.blackbox.fake.frameworks.BUserManager
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.app.BActivityThread
+import com.nexbox.core.app.configuration.AppLifecycleCallback
+import com.nexbox.core.app.configuration.ClientConfiguration
+import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.core.fake.frameworks.BUserManager
 import com.nexbox.app.app.App
 import com.nexbox.app.app.AppFreezeButtonManager
 import com.nexbox.app.app.AppFreezeManager
@@ -114,18 +114,18 @@ class NexBoxLoader {
         }
     }
 
-    fun getBlackBoxCore(): BlackBoxCore {
+    fun getNexBoxCore(): NexBoxCore {
         return try {
-            BlackBoxCore.get()
+            NexBoxCore.get()
         } catch (e: Exception) {
-            NexLog.e(TAG, "Error getting BlackBoxCore: ${e.message}", e)
+            NexLog.e(TAG, "Error getting NexBoxCore: ${e.message}", e)
             throw e
         }
     }
 
     fun addLifecycleCallback() {
         try {
-            BlackBoxCore.get()
+            NexBoxCore.get()
                     .addAppLifecycleCallback(
                             object : AppLifecycleCallback() {
                                 override fun beforeCreateApplication(
@@ -261,7 +261,7 @@ class NexBoxLoader {
 
     fun attachBaseContext(context: Context) {
         try {
-            BlackBoxCore.get()
+            NexBoxCore.get()
                     .doAttachBaseContext(
                             context,
                             object : ClientConfiguration() {
@@ -321,12 +321,12 @@ class NexBoxLoader {
                                         // 沙盒内应用发起安装时，把 APK 装进它所在的沙盒分身。
                                         // 返回 true 表示由 Bcore 接管（不弹系统安装器）；
                                         // 失败时返回 false，交由宿主系统安装器兜底，保持原有行为。
-                                        val result = BlackBoxCore.get()
+                                        val result = NexBoxCore.get()
                                                 .installPackageAsUser(file, userId)
                                         val packageName = result.packageName
                                         val confirmed = result.success && !packageName.isNullOrBlank() &&
                                             BUserManager.get().service?.getUserInfo(userId) != null &&
-                                            BlackBoxCore.getBPackageManager().service
+                                            NexBoxCore.getBPackageManager().service
                                                 ?.isInstalled(packageName, userId) == true
                                         if (!confirmed) {
                                             NexLog.w(TAG, "requestInstallPackage not confirmed: ${result.msg}")
@@ -346,9 +346,9 @@ class NexBoxLoader {
 
     fun doOnCreate() {
         try {
-            BlackBoxCore.get().doCreate()
+            NexBoxCore.get().doCreate()
             try {
-                BlackBoxCore.get().addServiceAvailableCallback {
+                NexBoxCore.get().addServiceAvailableCallback {
                     NexLog.d(TAG, "Services became available")
                 }
             } catch (e: Exception) {

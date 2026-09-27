@@ -1,19 +1,36 @@
 package com.nexbox.app.data
 
 import android.os.DeadObjectException
+import com.nexbox.app.R
+import com.nexbox.app.app.App
 import com.nexbox.app.app.AppManager
 import com.nexbox.app.app.AppFreezeManager
 import com.nexbox.app.util.NexLog
-import top.niunaijun.blackbox.fake.frameworks.BUserManager
-import top.niunaijun.blackbox.core.system.user.BUserInfo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import com.nexbox.core.fake.frameworks.BUserManager
+import com.nexbox.core.core.system.user.BUserInfo
 
 /** Host mutations share one boundary; the core validates generation and emptiness atomically. */
 object UsersRepository {
-    // BlackManager throttles service creation for 50 ms. After Binder death, allow
+    // CoreServiceManager throttles service creation for 50 ms. After Binder death, allow
     // that window and asynchronous death notifications to settle before one retry.
     private const val RECONNECT_DELAY_MS = 100L
     val mutationLock = Any()
+    private val mutableChanges = MutableStateFlow(0L)
+    val changes = mutableChanges.asStateFlow()
     private fun service() = checkNotNull(BUserManager.get().service) { "User service unavailable" }
+
+    /** Every screen uses the persisted group name, not a separate remark or a tab index. */
+    fun displayName(user: BUserInfo): String =
+        user.name?.takeIf { it.isNotBlank() } ?: App.getContext().getString(R.string.user_prefix, user.id)
+
+    /** Binder read: call on IO when the caller does not already have the user snapshot. */
+    fun displayName(userId: Int): String = service().getUserInfo(userId)?.let(::displayName)
+        ?: App.getContext().getString(R.string.user_prefix, userId)
+
+    fun notifyChanged() { mutableChanges.update { it + 1L } }
 
     fun users(): List<BUserInfo> = readUserServiceWithSingleReconnect(
         read = { checkNotNull(service().users) { "User list unavailable" } },
@@ -24,11 +41,31 @@ object UsersRepository {
         }
     ).filterNotNull().sortedBy { it.id }.also { NexLog.d("Users", "action=listUsers count=${it.size}") }
 
+    /**
+     * Only populated, real users are shown as clone groups. An empty core user or the
+     * automatic gallery alone must not invent a group in settings or scope pickers.
+     * This is a read filter, never a reason to prune data; raw users() remains the
+     * identity/allocation source so first installs and protected empty users stay safe.
+     */
+    fun cloneGroups(): List<BUserInfo> = synchronized(mutationLock) {
+        val original = users()
+        val applications = ScopeAppRepository()
+        val groups = original.filter { user ->
+            check(user.id >= 0 && user.createTime > 0L) { "Invalid clone user identity" }
+            applications.hasClonedApps(user.id)
+        }
+        check(original.associate { it.id to it.createTime } == users().associate { it.id to it.createTime }) {
+            "Clone user groups changed while loading"
+        }
+        groups
+    }
+
     fun nextId(): Int = firstAvailableUserId(users().map { it.id })
 
     fun rename(user: BUserInfo, name: String) = synchronized(mutationLock) {
       NexLog.trace("Users", "rename", "userId=${user.id} generation=${user.createTime} nameLength=${name.length}") {
         check(service().renameUser(user.id, user.createTime, name)) { "User changed or rename failed" }
+        notifyChanged()
       }
     }
 
@@ -37,6 +74,7 @@ object UsersRepository {
         check(service().deleteUserIfMatches(user.id, user.createTime, false)) { "User changed or deletion failed" }
         operation.step("coreDeleted")
         clearHostState(user.id, user.createTime)
+        notifyChanged()
       }
     }
 
@@ -45,7 +83,10 @@ object UsersRepository {
         for (user in candidates ?: users()) {
             val removed = service().deleteUserIfMatches(user.id, user.createTime, true)
             operation.step("candidate", "userId=${user.id} generation=${user.createTime} removed=$removed")
-            if (removed) clearHostState(user.id, user.createTime)
+            if (removed) {
+                clearHostState(user.id, user.createTime)
+                notifyChanged()
+            }
         }
       }
     }
@@ -55,6 +96,7 @@ object UsersRepository {
         if (target.createTime > 0 && service().deleteUserIfMatches(target.userId, target.createTime, true)) {
             operation.step("removed")
             clearHostState(target.userId, target.createTime)
+            notifyChanged()
         } else operation.step("retained", "reason=nonempty_or_generation_changed")
       }
     }

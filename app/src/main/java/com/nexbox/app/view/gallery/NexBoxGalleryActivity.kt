@@ -13,15 +13,14 @@ class NexBoxGalleryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val userId = intent.getIntExtra("userID", 0)
         setContent {
-            NexBoxAppearanceHost { GalleryScreen(userId = userId, onBack = { finish() }) }
+            NexBoxAppearanceHost { GalleryScreen(onBack = { finish() }) }
         }
     }
 
     companion object {
-        fun start(context: Context, userId: Int) {
-            context.startActivity(Intent(context, NexBoxGalleryActivity::class.java).putExtra("userID", userId))
+        fun start(context: Context) {
+            context.startActivity(Intent(context, NexBoxGalleryActivity::class.java))
         }
     }
 }

@@ -7,17 +7,17 @@ import android.util.Log;
 
 import java.io.File;
 
-import top.niunaijun.blackbox.BlackBoxCore;
-import top.niunaijun.blackbox.entity.pm.InstallResult;
-import top.niunaijun.blackbox.entity.location.BLocation;
-import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
+import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.entity.pm.InstallResult;
+import com.nexbox.core.entity.location.BLocation;
+import com.nexbox.core.fake.frameworks.BLocationManager;
 
 /**
  * Debug-only automation entrypoint.
  *
  * Invokable via adb:
- *   adb shell am start -n top.niunaijun.blackbox/com.nexbox.app.automation.AutomationActivity \
- *     --es apk_path "/sdcard/Android/data/top.niunaijun.blackbox/files/automation/target.apk" \
+ *   adb shell am start -n com.nexbox.app/com.nexbox.app.automation.AutomationActivity \
+ *     --es apk_path "/sdcard/Android/data/com.nexbox.app/files/automation/target.apk" \
  *     --es package_name "com.instagram.android" \
  *     --ei user_id 0 \
  *     --ez launch true
@@ -103,14 +103,14 @@ public class AutomationActivity extends Activity {
                 if (hasPackageName) {
                     boolean alreadyInstalled = false;
                     try {
-                        alreadyInstalled = BlackBoxCore.get().isInstalled(packageName, userId);
+                        alreadyInstalled = NexBoxCore.get().isInstalled(packageName, userId);
                     } catch (Throwable ignored) {
                     }
 
                     if (alreadyInstalled && !shouldInstall) {
                         if (shouldClear) {
                             try {
-                                BlackBoxCore.get().clearPackage(packageName, userId);
+                                NexBoxCore.get().clearPackage(packageName, userId);
                                 Log.i(TAG, entry + ": Cleared package data: packageName=" + packageName + " userId=" + userId);
                             } catch (Throwable clearError) {
                                 Log.w(TAG, entry + ": clearPackage failed (continuing): packageName=" + packageName + " userId=" + userId + " err=" + clearError.getMessage());
@@ -119,7 +119,7 @@ public class AutomationActivity extends Activity {
 
                         if (shouldLaunch) {
                             try {
-                                boolean launchOk = BlackBoxCore.get().launchApk(packageName, userId);
+                                boolean launchOk = NexBoxCore.get().launchApk(packageName, userId);
                                 Log.i(TAG, entry + ": Launch result: " + launchOk + " packageName=" + packageName + " userId=" + userId);
                             } catch (Throwable e) {
                                 Log.e(TAG, entry + ": Launch threw: " + e.getMessage(), e);
@@ -139,7 +139,7 @@ public class AutomationActivity extends Activity {
 
                 if (shouldClear && hasPackageName) {
                     try {
-                        BlackBoxCore.get().clearPackage(packageName, userId);
+                        NexBoxCore.get().clearPackage(packageName, userId);
                         Log.i(TAG, entry + ": Cleared package data: packageName=" + packageName + " userId=" + userId);
                     } catch (Throwable clearError) {
                         Log.w(TAG, entry + ": clearPackage failed (continuing): packageName=" + packageName + " userId=" + userId + " err=" + clearError.getMessage());
@@ -148,9 +148,9 @@ public class AutomationActivity extends Activity {
 
                 final InstallResult installResult;
                 if (hasPackageName) {
-                    installResult = BlackBoxCore.get().installPackageAsUser(packageName, userId);
+                    installResult = NexBoxCore.get().installPackageAsUser(packageName, userId);
                 } else {
-                    installResult = BlackBoxCore.get().installPackageAsUser(apkFile, userId);
+                    installResult = NexBoxCore.get().installPackageAsUser(apkFile, userId);
                 }
                 long elapsedMs = System.currentTimeMillis() - startMs;
 
@@ -176,7 +176,7 @@ public class AutomationActivity extends Activity {
 
                 if (shouldLaunch && pkg != null && !pkg.trim().isEmpty()) {
                     try {
-                        boolean launchOk = BlackBoxCore.get().launchApk(pkg, userId);
+                        boolean launchOk = NexBoxCore.get().launchApk(pkg, userId);
                         Log.i(TAG, entry + ": Launch result: " + launchOk + " packageName=" + pkg + " userId=" + userId);
                     } catch (Throwable e) {
                         Log.e(TAG, entry + ": Launch threw: " + e.getMessage(), e);

@@ -35,7 +35,7 @@ class GuestGalleryBrandingTest {
         }
         try {
             val cacheFile = File(temporaryCache, "nexbox-gallery-stub.apk")
-            val expected = context.assets.open("blackbox-gallery-stub.apk").use { it.readBytes() }
+            val expected = context.assets.open("nexbox-gallery-stub.apk").use { it.readBytes() }
             listOf("old non-empty cached APK".toByteArray(), expected.copyOf(64)).forEach { stale ->
                 cacheFile.writeBytes(stale)
                 val refreshed = NexBoxGuestGalleryInstaller.refreshBundledGallery(fixture)

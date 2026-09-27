@@ -13,7 +13,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import org.xmlpull.v1.XmlPullParser;
-import top.niunaijun.blackbox.xposed.XposedRuntime;
+import com.nexbox.core.xposed.XposedRuntime;
 
 /** Read-only, user-scoped XML preferences. Never changes modes or reads the host's /data/data. */
 public final class XSharedPreferences implements SharedPreferences {

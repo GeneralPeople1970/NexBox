@@ -31,10 +31,10 @@ class LoggingCoverageTest {
         val rawNative = Regex("__android_log_(?:print|write|vprint)\\s*\\(|ExceptionDescribe\\s*\\(")
         assertTrue(nativeFiles.filter { rawNative.containsMatchIn(withoutComments(it.readText())) }.map { it.path }.toString(),
             nativeFiles.none { rawNative.containsMatchIn(withoutComments(it.readText())) })
-        val core = source("Bcore/src/main/java/top/niunaijun/blackbox/BlackBoxCore.java")
+        val core = source("Bcore/src/main/java/com/nexbox/core/NexBoxCore.java")
         assertFalse(core.contains("logcat -c")); assertFalse(core.contains("logcat -d"))
         assertFalse(core.contains("LogSender.send")); assertFalse(core.contains("StackTraceFilter.install()"))
-        assertTrue(source("Bcore/src/main/java/top/niunaijun/blackbox/utils/CrashMonitor.java").contains("RuntimeLog.crash(thread, throwable)"))
+        assertTrue(source("Bcore/src/main/java/com/nexbox/core/utils/CrashMonitor.java").contains("RuntimeLog.crash(thread, throwable)"))
     }
 
     @Test fun everyHostFeatureFamilyHasItsOperationAndFailureEvents() {
@@ -53,14 +53,16 @@ class LoggingCoverageTest {
             "data/AppearanceRepository.kt" to listOf("NexLog.i", "NexLog.e", "action=save"),
             "view/install/ApkCloneImportViewModel.kt" to listOf("action=confirmNewUser", "action=skipDuplicate", "action=finishApkBatch", "action=itemFailed"),
             "view/base/NexBoxImportScreen.kt" to listOf("importBatch", "operation.finish", "operation.fail"),
-            "view/gallery/NexBoxGalleryPreviewActivity.kt" to listOf("loadEntry", "deleteEntry", "resolveShareTargets", "action=shareToGuest", "operation.fail"),
+            "view/gallery/NexBoxGalleryPreviewActivity.kt" to listOf("loadEntry", "deleteEntry", "operation.fail"),
+            "view/gallery/GallerySharing.kt" to listOf("resolveShareTargets", "shareToGuest", "action=shareToSystem", "operation.fail"),
+            "view/gallery/GalleryViewModel.kt" to listOf("\"load\"", "deleteBatch", "importBatch", "operation.step(\"item\"", "operation.fail"),
             "view/gallery/NexBoxGuestGalleryInstaller.kt" to listOf("ensureGallery", "operation.finish", "operation.fail"),
             "view/main/NexBoxLoader.kt" to listOf("GuestLifecycle", "stage=beforeOnCreate", "stage=afterOnCreate", "action=requestStorage"),
-            "view/spoof/DeviceSpoofingScreen.kt" to listOf("rejected=invalid_identifier", "rejected=invalid_sim_profile", "action=randomizeIdentifiers"),
+            "view/spoof/DeviceSpoofingScreen.kt" to listOf("rejected=invalid_profile", "rejected=stale_generation", "action=randomizeAll", "action=saveEditor", "action=resetEditor"),
             "app/AppFreezeManager.kt" to listOf("action=saveRule", "stage=scheduled", "action=clearFreezeRules"),
             "util/ShortcutUtil.kt" to listOf("requestPin", "launcherRequestAccepted", "unsupported=true", "NexLog.w"),
             "util/AppListPermission.kt" to listOf("action=enumerateApps", "action=requestHostAppList", "action=openSettings"),
-            "view/licenses/OpenSourceLicensesActivity.kt" to listOf("action=readAsset", "action=openSourceLink"),
+            "view/setting/AboutSettingScreen.kt" to listOf("action=openSourceLink", "reason=no_handler"),
             "ui/NexBoxApp.kt" to listOf("NexLog.i(\"Navigation\""),
             "util/HostLifecycleLogging.kt" to listOf("created", "resumed", "destroyed")
         )
@@ -86,9 +88,9 @@ class LoggingCoverageTest {
         val gms = source("app/src/main/java/com/nexbox/app/data/GmsRepository.kt")
         assertFalse(Regex("operation\\.finish\\([^\\n]*(?:isInstallGms|hasGmsTraces)").containsMatchIn(gms))
         assertTrue(gms.contains("action=readState"))
-        val profile = source("Bcore/src/main/java/top/niunaijun/blackbox/fake/device/DeviceSpoofManager.java")
-        listOf("action=writeProfile", "generation=", "esimEnabled=", "simEnabled=", "simCards=").forEach { assertTrue(it, profile.contains(it)) }
-        val modules = source("Bcore/src/main/java/top/niunaijun/blackbox/core/system/xposed/BXposedManagerService.java")
+        val profile = source("Bcore/src/main/java/com/nexbox/core/fake/device/DeviceSpoofManager.java")
+        listOf("action=writeProfile", "generation=", "action=saveGlobalEsim", "simEnabled=", "simCards=").forEach { assertTrue(it, profile.contains(it)) }
+        val modules = source("Bcore/src/main/java/com/nexbox/core/core/system/xposed/BXposedManagerService.java")
         assertTrue(modules.contains("action=moduleLoad"))
         assertTrue(modules.contains("else Slog.e(TAG, diagnostic)"))
     }

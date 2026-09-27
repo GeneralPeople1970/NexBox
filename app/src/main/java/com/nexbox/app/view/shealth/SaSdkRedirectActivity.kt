@@ -6,8 +6,8 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.core.env.SamsungHealthCompat
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.core.env.SamsungHealthCompat
 
 class SaSdkRedirectActivity : Activity() {
 
@@ -28,7 +28,7 @@ class SaSdkRedirectActivity : Activity() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
             NexLog.d("SaSdkRedirect", "Forwarding sasdk redirect to NexBox userId=$userId uri=$uri")
-            BlackBoxCore.get().startActivity(forward, userId)
+            NexBoxCore.get().startActivity(forward, userId)
         } catch (t: Throwable) {
             NexLog.w("SaSdkRedirect", "Failed to forward sasdk redirect", t)
         } finally {

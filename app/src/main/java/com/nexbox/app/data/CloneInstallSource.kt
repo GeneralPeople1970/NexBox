@@ -6,7 +6,7 @@ import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.LogPrivacy
 import java.io.File
 import java.util.zip.ZipFile
-import top.niunaijun.blackbox.BlackBoxCore
+import com.nexbox.core.NexBoxCore
 
 /** Owns an immutable staged document until the request is accepted, cancelled, or cleared. */
 data class CloneInstallSource(
@@ -29,7 +29,7 @@ fun prepareCloneSource(source: String): CloneInstallSource = NexLog.trace("Insta
     if (uri.scheme == null && !normalized.contains('/') && !normalized.endsWith(".apk", true) &&
         !normalized.endsWith(".apks", true)) {
         val info = context.packageManager.getPackageInfo(normalized, 0)
-        require(info.packageName != BlackBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
+        require(info.packageName != NexBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
         operation.step("hostPackageValidated", "package=${info.packageName}")
         return@trace CloneInstallSource(requireNotNull(info.applicationInfo?.sourceDir), info.packageName,
             fromInstalledPackage = true)
@@ -47,7 +47,7 @@ fun prepareCloneSource(source: String): CloneInstallSource = NexLog.trace("Insta
         operation.step("documentStaged", "bytes=${staged.length()}")
         val directPackage = context.packageManager.getPackageArchiveInfo(staged.path, 0)?.packageName
         if (directPackage != null) {
-            require(directPackage != BlackBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
+            require(directPackage != NexBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
             operation.step("apkValidated", "package=$directPackage")
             return@trace CloneInstallSource(staged.path, directPackage, staged)
         }
@@ -76,7 +76,7 @@ fun prepareCloneSource(source: String): CloneInstallSource = NexLog.trace("Insta
             }
             require(packageNames.size == 1) { "APK bundle contains different applications" }
             val packageName = packageNames.single()
-            require(packageName != BlackBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
+            require(packageName != NexBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
             operation.step("bundleValidated", "package=$packageName")
             return@trace CloneInstallSource(bundle.path, packageName, bundle)
         } catch (e: Exception) { bundle.delete(); throw e }

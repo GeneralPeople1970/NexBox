@@ -36,11 +36,8 @@ fun selectedDestination(route: String?): NavDestination =
         route != null && (route == destination.route || route.startsWith("${destination.route}/"))
     } ?: NavDestination.APPS
 
-/** Exiting secondary destinations stay visible during NavHost transitions. Do not cover them. */
-fun primaryNavigationVisible(route: String?, visibleRoutes: List<String?> = listOf(route)): Boolean {
-    val roots = NavDestination.entries.map { it.route }
-    return route in roots && visibleRoutes.all { it in roots }
-}
+/** Route changes and primary chrome commit together; exiting entries never delay the bar. */
+fun primaryNavigationVisible(route: String?): Boolean = NavDestination.entries.any { it.route == route }
 
 /**
  * 二级页面路由。
@@ -58,11 +55,14 @@ object SubRoutes {
     const val FAKE_LOCATION = "settings/fake_location/{userId}"
     fun fakeLocation(userId: Int) = "settings/fake_location/$userId"
 
+    const val FAKE_LOCATION_SCOPE = "settings/fake_location/{userId}/scope"
+    fun fakeLocationScope(userId: Int) = "settings/fake_location/$userId/scope"
+
     const val DEVICE_SPOOFING = "settings/device_spoofing/{userId}"
     fun deviceSpoofing(userId: Int) = "settings/device_spoofing/$userId"
 
-    const val GALLERY = "settings/gallery/{userId}"
-    fun gallery(userId: Int) = "settings/gallery/$userId"
+    /** One gallery shared by all clone users; it can be opened before any user exists. */
+    const val GALLERY = "settings/gallery"
 
     /** Google 服务管理列出全部分身；模块管理按当前分身设置作用域。 */
     const val GMS = "settings/gms"

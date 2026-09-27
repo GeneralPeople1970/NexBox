@@ -38,10 +38,10 @@ class DebugPackageContractTest {
     fun apkContainsTheThreeOwnedNativeLibrariesForEveryPackagedAbi() {
         ZipFile(context.applicationInfo.sourceDir).use { apk ->
             val entries = apk.entries().asSequence().map { it.name }.toSet()
-            val abis = listOf("arm64-v8a", "armeabi-v7a").filter { "lib/$it/libblackbox.so" in entries }
+            val abis = listOf("arm64-v8a", "armeabi-v7a").filter { "lib/$it/libnexbox.so" in entries }
             assertTrue("No ARM virtualization core in installed APK", abis.isNotEmpty())
             for (abi in abis) {
-                for (library in listOf("libblackbox.so", "libnexbox_xposed.so", "liblsplant.so")) {
+                for (library in listOf("libnexbox.so", "libnexbox_xposed.so", "liblsplant.so")) {
                     val name = "lib/$abi/$library"
                     assertTrue("Missing $name in installed APK", name in entries)
                     assertTrue("Empty native library: $name", apk.getEntry(name).size > 4)
@@ -52,7 +52,7 @@ class DebugPackageContractTest {
 
     @Test
     fun embeddedGuestGalleryIsAnApkWithoutInstallingIt() {
-        ZipInputStream(context.assets.open("blackbox-gallery-stub.apk")).use { archive ->
+        ZipInputStream(context.assets.open("nexbox-gallery-stub.apk")).use { archive ->
             var manifestFound = false
             var entry = archive.nextEntry
             while (entry != null) {

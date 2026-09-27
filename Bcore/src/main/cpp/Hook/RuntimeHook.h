@@ -2,8 +2,8 @@
 
 
 
-#ifndef BLACKBOX_RUNTIMEHOOK_H
-#define BLACKBOX_RUNTIMEHOOK_H
+#ifndef NEXBOX_RUNTIMEHOOK_H
+#define NEXBOX_RUNTIMEHOOK_H
 
 
 #include "BaseHook.h"

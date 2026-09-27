@@ -19,12 +19,26 @@ Android 12+ · ARM 64/32-bit · Source version 1.1, version code 103.
 | `app` | Host UI and application logic |
 | `Bcore` | Virtualization core and system service proxies |
 | `xposed-runtime` | Production Xposed runtime |
-| `nexbox-gallery-stub` | Production guest gallery: browse, preview, share and delete media; not a test app |
-| `black-reflection` / `compiler` | Hidden API reflection and compile-time proxy generation |
+| `nexbox-gallery-stub` | Optional guest gallery built from this repository; the host gallery does not depend on installing it |
+| `nexbox-reflection` / `compiler` | Hidden API reflection and compile-time proxy generation |
 
 NexProbe is a separate acceptance-test project, not a build dependency or an embedded APK.
 Xposed supports legacy API 93 / modern API 101–102 for guest apps only, without resource/system hooks or hot reload.
 Device/SIM simulation is not full hardware virtualization; compatibility with every third-party app is not guaranteed.
+
+Create clone places local import and refresh in its overflow menu and supports pull-to-refresh.
+Xposed Modules lists cloned modules with per-user-group app scopes; module apps are never hooked by modules.
+Modern modules obtain activation state through the libxposed service. Custom legacy activation checks are not guaranteed to work.
+
+All user groups share one NexBox-private gallery, isolated from the real device gallery.
+The add button opens the system Photo Picker and copies selected media into that library.
+Pull-to-refresh, long-press selection, batch sharing and deletion are supported. Legacy galleries are copied without removing
+their original files; deleting a user group keeps the shared gallery.
+
+Randomize all generates a complete model tuple, device identifiers and SIM parameters; eSIM support remains an independent switch.
+The More random parameters page exposes all fields. Randomize and restore-default actions only edit a draft;
+save and restart cloned apps to apply it. Leaving either editor checks for unsaved changes.
+The About page's open-source-license entry is temporarily inactive; bundled license assets are retained.
 
 ## Build
 
@@ -138,13 +152,13 @@ For learning, research and lawful personal use only. Do not infringe others' rig
 
 ## Credits
 
-- [Black00Z](https://github.com/Black00Z) - Original BlackBox base
-- [ALEX5402](https://github.com/ALEX5402) - NewBlackbox lineage
+- [Black00Z](https://github.com/Black00Z) - Original container foundation
+- [ALEX5402](https://github.com/ALEX5402) - Container lineage contributions
 - [asLody](https://github.com/asLody) - VirtualApp virtualization architecture
 - [didi](https://github.com/didi) - VirtualAPK
 - [jmpews](https://github.com/jmpews) - Dobby native hooking
 - [hexhacking](https://github.com/hexhacking) - xDL
-- [CodingGay](https://github.com/CodingGay) - BlackReflection
+- [CodingGay](https://github.com/CodingGay) - NexReflection
 - [tiann](https://github.com/tiann) - FreeReflection
 - [compose-miuix-ui / Miuix](https://github.com/compose-miuix-ui/miuix/tree/v0.8.6) - Miuix 0.8.6 interface components (Apache-2.0)
 - [Kyant / AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass/tree/1.0.6) - Backdrop 1.0.6 glass background effects (Apache-2.0)

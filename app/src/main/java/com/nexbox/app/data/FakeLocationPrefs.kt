@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 import com.nexbox.app.app.App
 import com.nexbox.app.util.NexLog
 import java.util.concurrent.CancellationException
-import top.niunaijun.blackbox.fake.frameworks.BUserManager
+import com.nexbox.core.fake.frameworks.BUserManager
 
 /** Host preferences belong to a profile generation, never to a recyclable numeric id alone. */
 object FakeLocationPrefs {
@@ -58,7 +58,12 @@ object FakeLocationPrefs {
     }
 }
 
-internal data class SavedFakeLocation(val enabled: Boolean = false, val point: FakeLocationPoint? = null)
+internal data class SavedFakeLocation(
+    val enabled: Boolean = false,
+    val point: FakeLocationPoint? = null,
+    // null migrates the old all-app behaviour once. An empty set is an explicit empty scope.
+    val scopePackages: Set<String>? = null
+)
 
 internal interface FakeLocationStateStore {
     fun read(userId: Int, createTime: Long): SavedFakeLocation
@@ -74,17 +79,20 @@ internal class FakeLocationPreferenceStore(private val preferences: SharedPrefer
         val lat = (values["${prefix}lat"] as? String)?.toDoubleOrNull()
         val lon = (values["${prefix}lon"] as? String)?.toDoubleOrNull()
         val point = if (lat != null && lon != null) FakeLocationPoint(lat, lon).takeIf { it.isValid } else null
-        SavedFakeLocation(enabled = values["${prefix}enabled"] as? Boolean ?: false, point = point)
+        val scopePackages = (values["${prefix}scope"] as? Set<*>)?.mapNotNull { it as? String }?.toSet()
+        SavedFakeLocation(enabled = values["${prefix}enabled"] as? Boolean ?: false,
+            point = point, scopePackages = scopePackages)
     }
 
     override fun save(userId: Int, createTime: Long, state: SavedFakeLocation): Boolean {
         if (userId < 0 || createTime <= 0 || state.point?.isValid == false) return false
         val prefix = prefix(userId, createTime)
-        val keys = setOf("${prefix}enabled", "${prefix}lat", "${prefix}lon")
+        val keys = setOf("${prefix}enabled", "${prefix}lat", "${prefix}lon", "${prefix}scope")
         return editChecked(keys) {
             putBoolean("${prefix}enabled", state.enabled)
             putString("${prefix}lat", state.point?.latitude?.toString())
             putString("${prefix}lon", state.point?.longitude?.toString())
+            putStringSet("${prefix}scope", state.scopePackages?.toSet())
         }
     }
 
@@ -123,6 +131,7 @@ internal class FakeLocationPreferenceStore(private val preferences: SharedPrefer
                     is Int -> rollback.putInt(key, value)
                     is Long -> rollback.putLong(key, value)
                     is Float -> rollback.putFloat(key, value)
+                    is Set<*> -> rollback.putStringSet(key, value.filterIsInstance<String>().toSet())
                     else -> rollback.remove(key)
                 }
             }

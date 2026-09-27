@@ -1,209 +1,228 @@
 package com.nexbox.app.view.gallery
 
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.media.ThumbnailUtils
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.nexbox.app.R
-import com.nexbox.app.util.NexLog
+import com.nexbox.app.ui.components.AlertDialog
+import com.nexbox.app.ui.components.FloatingActionButton
 import com.nexbox.app.ui.components.Icon
-import com.nexbox.app.ui.components.IconButton
 import com.nexbox.app.ui.components.LinearProgressIndicator
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxEmptyState
+import com.nexbox.app.ui.components.NexBoxPullToRefresh
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Surface
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
 import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.util.NexLog
 import java.io.File
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.niunaijun.blackbox.media.BlackBoxMediaEntry
-import top.niunaijun.blackbox.media.BlackBoxMediaStore
+import com.nexbox.core.media.NexBoxMediaContract
+import com.nexbox.core.media.NexBoxMediaEntry
 
-/** The same gallery content is used by navigation and by external-share return paths. */
+/** Host-only management UI; guests reach the same private library through MediaStore. */
 @Composable
-fun GalleryScreen(userId: Int = 0, onBack: () -> Unit = {}) {
+fun GalleryScreen(onBack: () -> Unit = {}) {
     val context = LocalContext.current
-    val layoutDirection = LocalLayoutDirection.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
+    val model: GalleryViewModel = viewModel()
+    val state by model.state.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
-    var entries by remember(userId) { mutableStateOf<List<BlackBoxMediaEntry>>(emptyList()) }
-    var loading by remember(userId) { mutableStateOf(true) }
-    var error by remember(userId) { mutableStateOf<String?>(null) }
-    var refresh by remember { mutableIntStateOf(0) }
-    var firstResume by remember { mutableStateOf(true) }
-    var openingGuest by remember { mutableStateOf(false) }
-    val preview = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { refresh++ }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf<List<NexBoxMediaEntry>>(emptyList()) }
+    val preview = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { model.refresh() }
+    // Android Photo Picker, OEM system fallback, then ACTION_OPEN_DOCUMENT on older systems.
+    // This never enumerates the real gallery or asks for broad storage access.
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { model.importMedia(it) }
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                if (firstResume) firstResume = false else refresh++
-            }
-        }
+    BackHandler(enabled = state.busy || state.selecting) { if (!state.busy) model.endSelection() }
+    DisposableEffect(lifecycleOwner, model) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) model.refresh() }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(userId, refresh) {
-        val operation = NexLog.operation("Gallery", "load", "userId=$userId")
-        loading = true
-        try {
-            entries = withContext(Dispatchers.IO) {
-                BlackBoxMediaStore.rescanUser(userId)
-                BlackBoxMediaStore.listMediaEntries(userId)
-            }
-            error = null
-            operation.finish(detail = "count=${entries.size}")
-        } catch (e: CancellationException) {
-            operation.fail(e)
-            throw e
-        } catch (e: Exception) {
-            operation.fail(e)
-            error = e.localizedMessage ?: e.javaClass.simpleName
-        } finally {
-            loading = false
+        val contentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = model.refresh()
+        }
+        context.contentResolver.registerContentObserver(
+            NexBoxMediaContract.buildPrivateCollectionUri(MediaStore.Files.FileColumns.MEDIA_TYPE_NONE, NexBoxMediaContract.SHARED_USER_ID),
+            true, contentObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            context.contentResolver.unregisterContentObserver(contentObserver)
         }
     }
+    LaunchedEffect(state.failureMessage) {
+        state.failureMessage?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show(); model.consumeFailure() }
+    }
 
-    Scaffold(topBar = {
-        NexBoxTopAppBar(title = stringResource(R.string.nexbox_gallery_title), onBack = onBack, actions = {
-            IconButton(onClick = { refresh++ }, enabled = !loading) {
-                Icon(Icons.Default.Refresh, stringResource(R.string.nexbox_gallery_refresh))
-            }
-            IconButton(enabled = !openingGuest, onClick = {
-                openingGuest = true
-                scope.launch {
-                    try {
-                        val opened = withContext(Dispatchers.IO) { NexBoxGuestGalleryInstaller.launch(context, userId) }
-                        if (!opened) Toast.makeText(context, R.string.nexbox_gallery_open_guest_failed, Toast.LENGTH_SHORT).show()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        NexLog.e("Gallery", "action=openGuest userId=$userId", e)
-                        Toast.makeText(context, R.string.nexbox_gallery_open_guest_failed, Toast.LENGTH_SHORT).show()
-                    } finally {
-                        openingGuest = false
-                    }
-                }
-            }) {
-                Icon(Icons.Default.PhotoLibrary, stringResource(R.string.nexbox_gallery_open_guest))
-            }
-        })
-    }) { padding ->
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(152.dp),
-            state = gridState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = padding.calculateStartPadding(layoutDirection) + NexBoxSpacing.screenPadding,
-                top = padding.calculateTopPadding() + NexBoxSpacing.screenPadding,
-                end = padding.calculateEndPadding(layoutDirection) + NexBoxSpacing.screenPadding,
-                bottom = padding.calculateBottomPadding() + NexBoxSpacing.screenPadding
-            ),
-            horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
-        ) {
-            item(key = "gallery-profile", span = { GridItemSpan(maxLineSpan) }) {
-                Text(NexBoxGalleryUserPicker.subtitleForUser(userId), style = MaterialTheme.typography.titleMedium)
-            }
-            if (loading) item(key = "gallery-loading", span = { GridItemSpan(maxLineSpan) }) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            error?.let { message ->
-                item(key = "gallery-error", span = { GridItemSpan(maxLineSpan) }) {
-                    NexBoxEmptyState(message = stringResource(R.string.load_failed, message), action = {
-                        TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.nexbox_gallery_refresh)) }
-                    })
-                }
-            }
-            if (!loading && error == null && entries.isEmpty()) {
-                item(key = "gallery-empty", span = { GridItemSpan(maxLineSpan) }) {
-                    NexBoxEmptyState(message = stringResource(R.string.nexbox_gallery_empty))
-                }
-            }
-            items(entries, key = { "$userId:${it.id}" }) { entry ->
-                NexBoxCard(modifier = Modifier.clickable {
-                    preview.launch(NexBoxGalleryPreviewActivity.intentFor(context, userId, entry.id))
-                }) {
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceContainer)) {
-                        GalleryThumbnail(entry, Modifier.fillMaxSize())
-                        if (entry.isVideo) {
-                            Surface(modifier = Modifier.align(Alignment.TopEnd).padding(NexBoxSpacing.sm),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                Icon(Icons.Default.PlayArrow, stringResource(R.string.nexbox_gallery_video_badge),
-                                    Modifier.padding(NexBoxSpacing.xs))
-                            }
+    Scaffold(
+        topBar = {
+            NexBoxTopAppBar(
+                title = if (state.selecting) stringResource(R.string.gallery_selected_count, state.selected.size)
+                    else stringResource(R.string.nexbox_gallery_title),
+                onBack = if (state.busy) null else if (state.selecting) model::endSelection else onBack,
+                actions = {
+                    if (state.selecting) {
+                        TextButton(onClick = model::selectAll, enabled = !state.busy) {
+                            Text(stringResource(if (state.selected.size == state.entries.size) R.string.gallery_clear_selection else R.string.gallery_select_all))
                         }
                     }
-                    Text(entry.displayName.orEmpty(), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(NexBoxSpacing.md))
+                }
+            )
+        },
+        floatingActionButton = {
+            if (!state.selecting && !state.busy) {
+                FloatingActionButton(onClick = {
+                    try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                    catch (failure: Exception) {
+                        NexLog.e("Gallery", "action=openSystemPicker", failure)
+                        Toast.makeText(context, R.string.nexbox_gallery_import_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }) { Icon(Icons.Default.Add, stringResource(R.string.gallery_add_media)) }
+            }
+        },
+        bottomBar = {
+            if (state.selecting) {
+                Surface {
+                    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(NexBoxSpacing.md), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        TextButton(onClick = { sharing = state.entries.filter { it.id in state.selected } }, enabled = !state.busy && state.selected.isNotEmpty()) {
+                            Icon(Icons.Default.Share, null, Modifier.padding(end = NexBoxSpacing.sm))
+                            Text(stringResource(R.string.gallery_share))
+                        }
+                        TextButton(onClick = { confirmDelete = true }, enabled = !state.busy && state.selected.isNotEmpty()) {
+                            Icon(Icons.Default.Delete, null, Modifier.padding(end = NexBoxSpacing.sm), tint = MaterialTheme.colorScheme.error)
+                            Text(stringResource(R.string.nexbox_gallery_delete), color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        NexBoxPullToRefresh(refreshing = state.loading, onRefresh = model::refresh,
+            enabled = !state.busy, modifier = Modifier.fillMaxSize().padding(padding)) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(128.dp), state = gridState, modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = NexBoxSpacing.screenPadding, top = NexBoxSpacing.screenPadding,
+                    end = NexBoxSpacing.screenPadding, bottom = if (state.selecting) NexBoxSpacing.screenPadding else 96.dp),
+                horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm), verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)
+            ) {
+                if (state.busy) item(key = "progress", span = { GridItemSpan(maxLineSpan) }) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), progress = { state.processed.toFloat() / state.total.coerceAtLeast(1) })
+                }
+                if (state.loadFailed) item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                    NexBoxEmptyState(message = stringResource(R.string.gallery_load_failed), action = {
+                        TextButton(onClick = model::refresh) { Text(stringResource(R.string.nexbox_gallery_refresh)) }
+                    })
+                }
+                if (!state.loading && !state.loadFailed && state.entries.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    NexBoxEmptyState(message = stringResource(R.string.gallery_empty_hint))
+                }
+                items(state.entries, key = { it.id }) { entry ->
+                    val selected = entry.id in state.selected
+                    NexBoxCard(modifier = Modifier.combinedClickable(
+                        enabled = !state.busy, onLongClickLabel = stringResource(R.string.gallery_select),
+                        onLongClick = { model.toggleSelection(entry.id) },
+                        onClick = {
+                            if (state.selecting) model.toggleSelection(entry.id)
+                            else preview.launch(NexBoxGalleryPreviewActivity.intentFor(context, entry.id))
+                        }
+                    )) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceContainer)) {
+                            GalleryThumbnail(entry, Modifier.fillMaxSize())
+                            if (entry.isVideo) Icon(Icons.Default.PlayArrow, stringResource(R.string.nexbox_gallery_video_badge),
+                                Modifier.align(Alignment.BottomEnd).padding(NexBoxSpacing.sm), tint = androidx.compose.ui.graphics.Color.White)
+                            if (state.selecting) {
+                                Box(modifier = Modifier.align(Alignment.TopEnd).padding(NexBoxSpacing.sm)) {
+                                    Icon(if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        stringResource(if (selected) R.string.gallery_selected else R.string.gallery_select),
+                                        Modifier.size(28.dp), tint = if (selected) MaterialTheme.colorScheme.primary else Color.White)
+                                }
+                            }
+                        }
+                        Text(entry.displayName.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(NexBoxSpacing.sm))
+                    }
                 }
             }
         }
     }
+    if (confirmDelete) {
+        AlertDialog(onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.gallery_delete_count, state.selected.size)) },
+            text = { Text(stringResource(R.string.gallery_delete_message)) },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; model.deleteSelected() }) { Text(stringResource(R.string.nexbox_gallery_delete)) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } })
+    }
+    if (sharing.isNotEmpty()) GallerySharingDialog(sharing, onDismiss = { sharing = emptyList() })
 }
 
 @Composable
-private fun GalleryThumbnail(entry: BlackBoxMediaEntry, modifier: Modifier) {
+private fun GalleryThumbnail(entry: NexBoxMediaEntry, modifier: Modifier) {
     if (!entry.isVideo) {
-        AsyncImage(model = File(entry.filePath), contentDescription = entry.displayName,
-            modifier = modifier, contentScale = ContentScale.Crop)
+        AsyncImage(model = File(entry.filePath), contentDescription = entry.displayName, modifier = modifier, contentScale = ContentScale.Crop)
         return
     }
-    val thumbnail by produceState<Bitmap?>(null, entry.filePath, entry.dateModified) {
+    val thumbnail by produceState<Bitmap?>(null, entry.filePath, entry.dateModified, entry.size) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 @Suppress("DEPRECATION")
@@ -211,7 +230,5 @@ private fun GalleryThumbnail(entry: BlackBoxMediaEntry, modifier: Modifier) {
             }.onFailure { NexLog.w("Gallery", "action=thumbnail mediaId=${entry.id}", it) }.getOrNull()
         }
     }
-    thumbnail?.let {
-        Image(it.asImageBitmap(), entry.displayName, modifier = modifier, contentScale = ContentScale.Crop)
-    }
+    thumbnail?.let { Image(it.asImageBitmap(), entry.displayName, modifier = modifier, contentScale = ContentScale.Crop) }
 }

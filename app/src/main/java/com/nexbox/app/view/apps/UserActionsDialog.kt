@@ -13,7 +13,7 @@ import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.OutlinedTextField
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
-import top.niunaijun.blackbox.core.system.user.BUserInfo
+import com.nexbox.core.core.system.user.BUserInfo
 
 @Composable
 fun UserActionsDialog(user: BUserInfo, busy: Boolean, onDismiss: () -> Unit,

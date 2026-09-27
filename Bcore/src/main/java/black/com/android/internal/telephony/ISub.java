@@ -3,8 +3,8 @@ package black.com.android.internal.telephony;
 import android.os.IBinder;
 import android.os.IInterface;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("com.android.internal.telephony.ISub")
 public interface ISub {

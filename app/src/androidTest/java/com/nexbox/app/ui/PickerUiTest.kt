@@ -74,7 +74,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Host-only picker fixtures: no repositories, sandbox users, or BlackBox services are needed. */
+/** Host-only picker fixtures: no repositories, sandbox users, or NexBox services are needed. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class PickerUiTest {

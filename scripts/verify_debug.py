@@ -36,9 +36,9 @@ CONTRACT_TESTS = ",".join((
     "com.nexbox.app.testing.DebugPackageContractTest",
     "com.nexbox.app.data.InstallReceiptParcelTest",
     "com.nexbox.app.data.UserServiceRecoveryTest",
-    "top.niunaijun.blackbox.app.LauncherIntentTest",
+    "com.nexbox.core.app.LauncherIntentTest",
 ))
-NATIVE_TESTS = "top.niunaijun.blackbox.xposed.NativeHookIntegrationTest"
+NATIVE_TESTS = "com.nexbox.core.xposed.NativeHookIntegrationTest"
 RUNNER = "androidx.test.runner.AndroidJUnitRunner"
 
 
@@ -341,7 +341,7 @@ class Verification:
         return readelf_identity(capture([str(self.readelf), "--notes", "--sections", "--wide", str(path)], env=self.env))
 
     def collect_symbols(self) -> None:
-        libraries = ("libblackbox.so", "libnexbox_xposed.so", "liblsplant.so")
+        libraries = ("libnexbox.so", "libnexbox_xposed.so", "liblsplant.so")
         expected = {}
         with tempfile.TemporaryDirectory(prefix="native-check-", dir=self.directory) as temporary:
             for artifact in self.report["apks"]:
@@ -369,7 +369,7 @@ class Verification:
         cache = {}
         with zipfile.ZipFile(self.directory / "native-symbols.zip", "w", zipfile.ZIP_DEFLATED) as archive:
             for (abi, library), build_id in expected.items():
-                if library == "libblackbox.so":
+                if library == "libnexbox.so":
                     candidates = (self.workspace / "Bcore/build/intermediates/cxx/Debug").rglob(library)
                 elif library == "liblsplant.so":
                     candidates = (self.workspace / "xposed-runtime/.cxx/Debug").rglob("lsplant")

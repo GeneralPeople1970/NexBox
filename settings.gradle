@@ -53,7 +53,7 @@ rootProject.name = "NexBox"
 
 include ':app'
 include ':nexbox-gallery-stub'
-include ':black-reflection'
+include ':nexbox-reflection'
 include ':compiler'
 include ':Bcore'
 include ':xposed-runtime'

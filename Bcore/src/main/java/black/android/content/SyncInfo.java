@@ -2,8 +2,8 @@ package black.android.content;
 
 import android.accounts.Account;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BConstructor;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BConstructor;
 
 @BClassName("android.content.SyncInfo")
 public interface SyncInfo {

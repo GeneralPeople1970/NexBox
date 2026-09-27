@@ -7,11 +7,12 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.ContentResolver
 import android.net.Uri
+import android.graphics.drawable.Drawable
 import androidx.lifecycle.MutableLiveData
 import java.io.File
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.fake.frameworks.BUserManager
-import top.niunaijun.blackbox.utils.AbiUtils
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.fake.frameworks.BUserManager
+import com.nexbox.core.utils.AbiUtils
 import com.nexbox.app.R
 import com.nexbox.app.app.AppManager
 import com.nexbox.app.app.App
@@ -28,6 +29,15 @@ class AppsRepository {
     val TAG: String = "AppsRepository"
     private val mInstalledList = mutableListOf<InstalledAppBean>()
     private val hostVersion = HostPreviewVersion()
+    private val hostMetadata = mutableMapOf<String, CachedHostApp>()
+    private val requestedHostIcons = mutableSetOf<String>()
+    private var hostLocaleTags = ""
+
+    private data class CachedHostApp(
+        val revision: HostPackageRevision,
+        val application: ApplicationInfo,
+        val preview: InstalledAppBean?
+    )
 
     /**
      * 宿主应用列表是否已扫描过。
@@ -36,7 +46,10 @@ class AppsRepository {
      * 以进程级单例持有，而 ViewModel 是按导航条目创建的——放在 ViewModel 里会导致
      * 每次进入应用选择器都重新遍历一遍所有 APK 读 ABI，而列表内容是一样的。
      */
-    fun isHostPreviewLoaded(): Boolean = hostVersion.isLoaded
+    fun isHostPreviewLoaded(): Boolean = hostVersion.isLoaded &&
+        hostLocaleTags == App.getContext().resources.configuration.locales.toLanguageTags()
+
+    fun isHostPreviewEmpty(): Boolean = synchronized(mInstalledList) { mInstalledList.isEmpty() }
 
     /** Invalidate without waiting for a blocking APK scan on the UI thread. */
     fun invalidateHostPreview() {
@@ -46,7 +59,7 @@ class AppsRepository {
 
     private fun safeLoadAppLabel(applicationInfo: ApplicationInfo): String {
         return try {
-            BlackBoxCore.getPackageManager().getApplicationLabel(applicationInfo).toString()
+            NexBoxCore.getPackageManager().getApplicationLabel(applicationInfo).toString()
         } catch (e: Exception) {
             NexLog.w(TAG, "Failed to load label for ${applicationInfo.packageName}: ${e.message}", e)
             applicationInfo.packageName
@@ -67,7 +80,7 @@ class AppsRepository {
                 return null
             }
 
-            val icon = BlackBoxCore.getPackageManager().getApplicationIcon(applicationInfo)
+            val icon = NexBoxCore.getPackageManager().getApplicationIcon(applicationInfo)
 
 
             if (icon is android.graphics.drawable.BitmapDrawable) {
@@ -78,7 +91,7 @@ class AppsRepository {
                         val scaledBitmap =
                                 android.graphics.Bitmap.createScaledBitmap(bitmap, 96, 96, true)
                         android.graphics.drawable.BitmapDrawable(
-                                BlackBoxCore.getPackageManager()
+                                NexBoxCore.getPackageManager()
                                         .getResourcesForApplication(applicationInfo.packageName),
                                 scaledBitmap
                         )
@@ -102,68 +115,112 @@ class AppsRepository {
     }
 
     fun previewInstallList(): Boolean {
+        val operation = NexLog.operation(TAG, "scanHostApps")
         return try {
             AppListPermission.requireHostAccess(App.getContext())
             val revision = hostVersion.current
             synchronized(mInstalledList) {
+                val localeTags = App.getContext().resources.configuration.locales.toLanguageTags()
                 val installedPackages: List<PackageInfo?> =
-                        BlackBoxCore.getPackageManager().getInstalledPackages(0)
+                    NexBoxCore.getPackageManager().getInstalledPackages(0)
                 val installedList = mutableListOf<InstalledAppBean>()
+                val nextMetadata = mutableMapOf<String, CachedHostApp>()
+                var reused = 0
 
                 for (installedPackage in validPackageEntries(installedPackages) { it.packageName }) {
-                    val installedApplication = installedPackage.applicationInfo ?: continue
+                    val application = installedPackage.applicationInfo ?: continue
+                    if (NexBoxCore.get().isNexBoxApp(installedPackage.packageName)) continue
                     try {
-                        val source = installedApplication.sourceDir ?: continue
-                        val file = File(source)
-
-                        if (!AbiUtils.isSupport(file)) continue
-
-
-                        if (BlackBoxCore.get().isBlackBoxApp(installedApplication.packageName)) {
-                            NexLog.d(
-                                    TAG,
-                                    "Filtering out NexBox app: ${installedApplication.packageName}"
-                            )
+                        val source = application.sourceDir ?: continue
+                        val packageRevision = HostPackageRevision(
+                            source, application.splitSourceDirs.orEmpty().toList(),
+                            installedPackage.firstInstallTime, installedPackage.lastUpdateTime,
+                            application.flags, localeTags
+                        )
+                        val cached = hostMetadata[installedPackage.packageName]
+                            ?.takeIf { it.revision == packageRevision }
+                        if (cached != null) {
+                            reused++
+                            nextMetadata[installedPackage.packageName] = cached
+                            cached.preview?.let(installedList::add)
                             continue
                         }
 
-                        val info =
-                                InstalledAppBean(
-                                        safeLoadAppLabel(installedApplication),
-                                        safeLoadAppIcon(
-                                                installedApplication
-                                        ),
-                                        installedApplication.packageName,
-                                        source,
-                                        isSystemApp = (installedApplication.flags and
-                                            (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,
-                                        apkSizeBytes = installedApkSize(source, installedApplication.splitSourceDirs),
-                                        firstInstallTime = installedPackage.firstInstallTime.takeIf { it > 0 },
-                                        lastUpdateTime = installedPackage.lastUpdateTime.takeIf { it > 0 }
-                                )
-                        installedList.add(info)
-                    } catch (e: Exception) {
-                        NexLog.e(
-                                TAG,
-                                "Error processing app ${installedApplication.packageName}: ${e.message}", e
-                        )
+                        val info = if (supportsInstalledAbi(application, source)) InstalledAppBean(
+                            safeLoadAppLabel(application),
+                            // Decode only the icons of visible rows, after the list is already
+                            // usable. Eagerly decoding every system package delayed first display.
+                            null,
+                            installedPackage.packageName,
+                            source,
+                            isSystemApp = (application.flags and
+                                (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,
+                            apkSizeBytes = installedApkSize(source, application.splitSourceDirs),
+                            firstInstallTime = installedPackage.firstInstallTime.takeIf { it > 0 },
+                            lastUpdateTime = installedPackage.lastUpdateTime.takeIf { it > 0 }
+                        ) else null
+                        nextMetadata[installedPackage.packageName] = CachedHostApp(packageRevision, application, info)
+                        info?.let(installedList::add)
+                    } catch (error: Exception) {
+                        NexLog.e(TAG, "action=readHostApp package=${installedPackage.packageName}", error)
                     }
                 }
                 AppListPermission.requireHostAccess(App.getContext())
                 check(hostVersion.current == revision) { "Host application access changed during scan" }
-                this.mInstalledList.clear()
-                this.mInstalledList.addAll(installedList)
+                mInstalledList.clear()
+                mInstalledList.addAll(installedList)
+                hostMetadata.clear()
+                hostMetadata.putAll(nextMetadata)
+                requestedHostIcons.retainAll(nextMetadata.keys)
+                hostLocaleTags = localeTags
                 // An invalidation between the check and this publication must still win.
                 hostVersion.markLoaded(revision)
+                operation.finish(detail = "packages=${installedPackages.size} compatible=${installedList.size} reused=$reused")
             }
             true
-        } catch (e: HostAppListAccessException) {
+        } catch (error: HostAppListAccessException) {
             invalidateHostPreview()
-            throw e
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error in previewInstallList: ${e.message}", e)
+            operation.fail(error)
+            throw error
+        } catch (error: Exception) {
+            operation.fail(error)
             false
         }
+    }
+
+    private fun supportsInstalledAbi(application: ApplicationInfo, source: String): Boolean {
+        // PackageManager already knows the installed native ABI. A known match is enough
+        // to accept it without opening its APK. An absent/mismatched field is NOT proof of
+        // incompatibility (the APK may contain other ABIs), so retain the archive fallback.
+        val knownCompatible = runCatching {
+            val abis = AbiUtils.getInstalledAbis(application)
+            hostAbiKnownCompatible(abis.getOrNull(0), abis.getOrNull(1), NexBoxCore.is64Bit())
+        }.getOrDefault(false)
+        if (knownCompatible) return true
+        // This repository caches by package revision. AbiUtils.isSupport uses a global
+        // File-only cache, which can retain an obsolete ABI result after an in-place update.
+        val archive = AbiUtils(File(source))
+        return archive.isEmptyAib() || if (NexBoxCore.is64Bit()) archive.is64Bit() else archive.is32Bit()
+    }
+
+    /** Called only for rows entering the viewport; null icons stay retryable after memory pressure. */
+    fun loadHostAppIcon(packageName: String, sourceDir: String?): Drawable? = synchronized(mInstalledList) {
+        AppListPermission.requireHostAccess(App.getContext())
+        if (!isHostPreviewLoaded()) return@synchronized null
+        val revision = hostVersion.current
+        val cached = hostMetadata[packageName]
+            ?.takeIf { it.revision.sourcePath == sourceDir } ?: return@synchronized null
+        val preview = cached.preview ?: return@synchronized null
+        preview.icon?.let { return@synchronized it }
+        requestedHostIcons += packageName
+        val icon = safeLoadAppIcon(cached.application) ?: return@synchronized null
+        AppListPermission.requireHostAccess(App.getContext())
+        if (revision != hostVersion.current) return@synchronized null
+        val updated = preview.copy(icon = icon)
+        hostMetadata[packageName] = cached.copy(preview = updated)
+        val index = mInstalledList.indexOfFirst { it.packageName == packageName }
+        if (index >= 0) mInstalledList[index] = updated
+        icon
     }
 
     fun getInstalledAppList(
@@ -189,20 +246,26 @@ class AppsRepository {
         retryMissingEntries(
             entries = mInstalledList,
             canRetry = { !MemoryManager.shouldSkipIconLoading() },
-            isMissing = { it.icon == null },
+            isMissing = { it.icon == null && it.packageName in requestedHostIcons },
             retry = { app ->
                 try {
-                    val info = BlackBoxCore.getPackageManager().getApplicationInfo(app.packageName, 0)
-                    app.copy(icon = safeLoadAppIcon(info))
+                    val cached = hostMetadata[app.packageName]
+                    val info = cached?.application ?: NexBoxCore.getPackageManager().getApplicationInfo(app.packageName, 0)
+                    app.copy(icon = safeLoadAppIcon(info)).also { updated ->
+                        if (cached != null) hostMetadata[app.packageName] = cached.copy(preview = updated)
+                    }
                 } catch (e: Exception) {
                     NexLog.w(TAG, "Could not retry icon for ${app.packageName}: ${e.message}", e)
                     app
                 }
             }
         )
-        val blackBoxCore = BlackBoxCore.get()
+        // One Binder snapshot replaces an isInstalled IPC for every host package.
+        val packageService = checkNotNull(NexBoxCore.getBPackageManager().service) { "Package manager service unavailable" }
+        val clonedApps = checkNotNull(packageService.getInstalledApplications(0, userID)) { "Could not read cloned applications" }
+        val installedNames = validPackageEntries(clonedApps) { it.packageName }.mapTo(hashSetOf()) { it.packageName }
         mInstalledList.map {
-            it.copy(isInstalled = blackBoxCore.isInstalled(it.packageName, userID))
+            it.copy(isInstalled = it.packageName in installedNames)
         }.also {
             AppListPermission.requireHostAccess(App.getContext())
             check(isHostPreviewLoaded()) { "Host application access changed during badge loading" }
@@ -220,10 +283,10 @@ class AppsRepository {
                 MemoryManager.forceGarbageCollectionIfNeeded()
             }
 
-            val blackBoxCore = BlackBoxCore.get()
+            val nexBoxCore = NexBoxCore.get()
 
 
-            val users = blackBoxCore.users.orEmpty().filterNotNull()
+            val users = nexBoxCore.users.orEmpty().filterNotNull()
             NexLog.d(TAG, "getVmInstallList: userId=$userId, total users=${users.size}")
             users.forEach { user -> NexLog.d(TAG, "User: userId=${user.id} generation=${user.createTime}") }
 
@@ -237,7 +300,7 @@ class AppsRepository {
 
             while (applicationList == null && retryCount < maxRetries) {
                 try {
-                    applicationList = blackBoxCore.getInstalledApplications(0, userId)
+                    applicationList = nexBoxCore.getInstalledApplications(0, userId)
                     if (applicationList == null) {
                         NexLog.w(
                                 TAG,
@@ -377,19 +440,19 @@ class AppsRepository {
 
     fun getVmInstallListSync(userId: Int): List<AppInfo> {
         val list = mutableListOf<AppInfo>()
-        try {
-            val applicationList: List<ApplicationInfo?> =
-                BlackBoxCore.get().getInstalledApplications(0, userId).orEmpty()
-            for (applicationInfo in validPackageEntries(applicationList) { it.packageName }) {
-                try {
-                    list.add(AppInfo(safeLoadAppLabel(applicationInfo), safeLoadAppIcon(applicationInfo),
-                        applicationInfo.packageName, applicationInfo.sourceDir ?: "", false))
-                } catch (e: Exception) {
-                    NexLog.w(TAG, "Could not read virtual app ${applicationInfo.packageName}: ${e.message}", e)
-                }
+        // The convenience wrapper turns Binder failures into an empty list. Home must
+        // distinguish those failures from an empty group to retain its last good snapshot.
+        val service = checkNotNull(NexBoxCore.getBPackageManager().service) { "Package service unavailable" }
+        val applicationList: List<ApplicationInfo?> = checkNotNull(service.getInstalledApplications(0, userId)) {
+            "Virtual application list unavailable"
+        }
+        for (applicationInfo in validPackageEntries(applicationList) { it.packageName }) {
+            try {
+                list.add(AppInfo(safeLoadAppLabel(applicationInfo), safeLoadAppIcon(applicationInfo),
+                    applicationInfo.packageName, applicationInfo.sourceDir ?: "", false))
+            } catch (e: Exception) {
+                NexLog.w(TAG, "Could not read virtual app ${applicationInfo.packageName}: ${e.message}", e)
             }
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error in getVmInstallListSync: ${e.message}", e)
         }
         return list
     }
@@ -427,15 +490,12 @@ class AppsRepository {
             )
 
 
-            if (normalizedSource.contains("nexbox") ||
-                            normalizedSource.contains("blackbox") ||
-                            normalizedSource.contains("niunaijun") ||
-                            normalizedSource.contains("vspace") ||
-                            normalizedSource.contains("virtual")
-            ) {
+            // Detect self-installation from the actual archive/package identity, not
+            // historical project names embedded somewhere in a path.
+            if (isLocalFilePath || normalizedSource == NexBoxCore.getHostPkg()) {
 
                 try {
-                    val hostPackageName = BlackBoxCore.getHostPkg()
+                    val hostPackageName = NexBoxCore.getHostPkg()
 
                     // For local file paths we can pre-check the archive; for content/file Uris the core
                     // install path will still reject the host package after parsing.
@@ -443,7 +503,7 @@ class AppsRepository {
                         val file = localFile ?: File(normalizedSource)
                         if (file.exists()) {
                             val packageInfo =
-                                    BlackBoxCore.getPackageManager()
+                                    NexBoxCore.getPackageManager()
                                             .getPackageArchiveInfo(file.absolutePath, 0)
                             if (packageInfo != null && packageInfo.packageName == hostPackageName) {
                                 resultLiveData.postValue(
@@ -459,21 +519,21 @@ class AppsRepository {
                 }
             }
 
-            val blackBoxCore = BlackBoxCore.get()
+            val nexBoxCore = NexBoxCore.get()
 
             val installResult = when {
                 isContentOrFileUri && parsedUri != null -> {
-                    blackBoxCore.installPackageAsUser(parsedUri, userId)
+                    nexBoxCore.installPackageAsUser(parsedUri, userId)
                 }
 
                 isLocalFilePath -> {
                     val file = localFile ?: File(normalizedSource)
-                    blackBoxCore.installPackageAsUser(file, userId)
+                    nexBoxCore.installPackageAsUser(file, userId)
                 }
 
                 else -> {
                     // Treat as package-name cloning (installed-on-host -> install-by-system).
-                    blackBoxCore.installPackageAsUser(normalizedSource, userId)
+                    nexBoxCore.installPackageAsUser(normalizedSource, userId)
                 }
             }
 
@@ -486,7 +546,7 @@ class AppsRepository {
                 scanUsers = ::scanUser,
                 confirmTarget = {
                     val currentUser = userService.getUserInfo(userId)
-                    val packageService = checkNotNull(BlackBoxCore.getBPackageManager().service) {
+                    val packageService = checkNotNull(NexBoxCore.getBPackageManager().service) {
                         "Package manager service unavailable"
                     }
                     installedUser != null && currentUser != null &&
@@ -535,7 +595,7 @@ class AppsRepository {
     fun unInstall(packageName: String, userID: Int, resultLiveData: MutableLiveData<String?>) {
         val operation = NexLog.operation(TAG, "legacyUninstall", "package=$packageName userId=$userID")
         try {
-            BlackBoxCore.get().uninstallPackageAsUser(packageName, userID)
+            NexBoxCore.get().uninstallPackageAsUser(packageName, userID)
             updateAppSortList(userID, packageName, false)
             scanUser()
             resultLiveData.postValue(getString(R.string.uninstall_success))
@@ -549,7 +609,7 @@ class AppsRepository {
     fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
         val operation = NexLog.operation(TAG, "launchApp", "package=$packageName userId=$userId")
         try {
-            val result = BlackBoxCore.get().launchApk(packageName, userId)
+            val result = NexBoxCore.get().launchApk(packageName, userId)
             launchLiveData.postValue(result)
             operation.finish(result, "stageResult=dispatch_returned")
         } catch (e: Exception) {
@@ -561,7 +621,7 @@ class AppsRepository {
     fun clearApkData(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
         val operation = NexLog.operation(TAG, "legacyClearAppData", "package=$packageName userId=$userID")
         try {
-            BlackBoxCore.get().clearPackage(packageName, userID)
+            NexBoxCore.get().clearPackage(packageName, userID)
             resultLiveData.postValue(getString(R.string.clear_success))
             operation.finish(detail = "stageResult=request_returned")
         } catch (e: Exception) {
@@ -611,6 +671,21 @@ class AppsRepository {
             operation.fail(e)
         }
     }
+}
+
+/** Metadata/ABI/icon cache identity; a refresh still queries the live PackageManager list. */
+internal data class HostPackageRevision(
+    val sourcePath: String,
+    val splitPaths: List<String>,
+    val firstInstallTime: Long,
+    val lastUpdateTime: Long,
+    val flags: Int,
+    val localeTags: String
+)
+
+internal fun hostAbiKnownCompatible(primary: String?, secondary: String?, is64Bit: Boolean): Boolean {
+    val supported = if (is64Bit) setOf("arm64-v8a") else setOf("armeabi-v7a", "armeabi")
+    return primary in supported || secondary in supported
 }
 
 /** A stale scan cannot revalidate the cache after access was revoked, even at publication time. */

@@ -9,15 +9,15 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import com.nexbox.app.databinding.ItemNexboxGalleryMediaBinding
 import java.io.File
-import top.niunaijun.blackbox.media.BlackBoxMediaEntry
+import com.nexbox.core.media.NexBoxMediaEntry
 
 class NexBoxGalleryAdapter(
-    private val onClicked: (BlackBoxMediaEntry) -> Unit
+    private val onClicked: (NexBoxMediaEntry) -> Unit
 ) : RecyclerView.Adapter<NexBoxGalleryAdapter.MediaViewHolder>() {
 
-    private val items = mutableListOf<BlackBoxMediaEntry>()
+    private val items = mutableListOf<NexBoxMediaEntry>()
 
-    fun submit(entries: List<BlackBoxMediaEntry>) {
+    fun submit(entries: List<NexBoxMediaEntry>) {
         items.clear()
         items.addAll(entries)
         notifyDataSetChanged()
@@ -42,14 +42,14 @@ class NexBoxGalleryAdapter(
         private val binding: ItemNexboxGalleryMediaBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
-        fun bind(entry: BlackBoxMediaEntry, onClicked: (BlackBoxMediaEntry) -> Unit) {
+        fun bind(entry: NexBoxMediaEntry, onClicked: (NexBoxMediaEntry) -> Unit) {
             binding.fileNameView.text = entry.displayName
             binding.videoBadge.visibility = if (entry.isVideo) android.view.View.VISIBLE else android.view.View.GONE
             binding.thumbnailView.setImageBitmap(loadThumbnail(entry))
             binding.root.setOnClickListener { onClicked(entry) }
         }
 
-        private fun loadThumbnail(entry: BlackBoxMediaEntry): Bitmap? {
+        private fun loadThumbnail(entry: NexBoxMediaEntry): Bitmap? {
             val file = File(entry.filePath)
             if (!file.exists()) {
                 return null

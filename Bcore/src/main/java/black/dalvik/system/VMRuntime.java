@@ -1,9 +1,9 @@
 package black.dalvik.system;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BMethod;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BMethod;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("dalvik.system.VMRuntime")
 public interface VMRuntime {

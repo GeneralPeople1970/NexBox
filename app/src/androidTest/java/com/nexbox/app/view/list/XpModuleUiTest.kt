@@ -1,7 +1,6 @@
 package com.nexbox.app.view.list
 
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -10,12 +9,12 @@ import com.nexbox.app.R
 import com.nexbox.app.bean.XpModuleBean
 import com.nexbox.app.data.AppearanceSettings
 import com.nexbox.app.data.UiStyle
-import com.nexbox.app.data.XpModuleRepository
 import com.nexbox.app.data.XpModuleDataSource
+import com.nexbox.app.data.XpModuleRepository
 import com.nexbox.app.ui.theme.NexBoxTheme
 import org.junit.Assert.*
-import org.junit.Rule
 import org.junit.Test
+import org.junit.Rule
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 
@@ -23,108 +22,138 @@ import org.junit.runner.RunWith
 class XpModuleUiTest {
     val compose = createComposeRule()
     @get:Rule val rules: RuleChain = RuleChain.outerRule(XpForegroundHostRule()).around(compose)
-    private val module = XpModuleBean("com.test.module", "API 102 module", null, "1", null, 102, 0, false,
-        userId = 3, modern = true, recommendedScope = setOf("com.test.recommended"))
-    private val apps = listOf(XpModuleRepository.TargetApp("com.test.recommended", "Recommended app"),
-        XpModuleRepository.TargetApp("com.test.other", "Other app"))
-    private fun resource(id: Int) = InstrumentationRegistry.getInstrumentation().targetContext.getString(id)
-    private fun screenshot(name: String) {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = java.io.File(context.getExternalFilesDir(null), "xposed-ui").apply { mkdirs() }
-        compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
-            java.io.File(directory, "$name.png").outputStream().use {
-                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-            }
-        }
-    }
+    private val module = XpModuleBean("com.test.module", "API 102 module", null, "1.2", "Unwanted description",
+        102, 0, false, userId = 3, modern = true)
+    private val personal = XpModuleRepository.TargetApp("com.test.personal", "Personal app", versionName = "2.0")
+    private val work = XpModuleRepository.TargetApp("com.test.work", "Work app", versionName = "3.0")
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private fun text(id: Int) = context.getString(id)
+    private val toggle get() = context.getString(R.string.xp_enable_named, module.name)
 
-    @Test fun selectingRecommendedAndSearchingDoesNotLoseScopeInEitherSkin() {
+    @Test fun overviewContainsOnlyIconNameVersionAndControlsInBothSkins() {
         val skin = mutableStateOf(UiStyle.MATERIAL3)
-        var saved: Set<String>? = null
         compose.setContent {
             NexBoxTheme(appearance = AppearanceSettings(uiStyle = skin.value)) {
-                XpScopeScreen(module, apps, true, false, null, {}, { saved = it })
+                XpModuleRow(module, true, {}, {})
             }
         }
-        compose.onNodeWithText(resource(R.string.xp_save_enable)).assertIsNotEnabled()
-        compose.onNodeWithText(resource(R.string.xp_select_recommended)).performClick()
-        compose.onNodeWithText(resource(R.string.xp_save_enable)).assertIsEnabled()
-        screenshot("material-scope")
-        compose.onNodeWithText(resource(R.string.xp_search_apps)).performTextInput("Other")
-        compose.onNodeWithText("Recommended app").assertDoesNotExist()
-        compose.onNodeWithText(resource(R.string.xp_save_enable)).performClick()
-        compose.runOnIdle { assertEquals(setOf("com.test.recommended"), saved); skin.value = UiStyle.MIUIX }
-        compose.onNodeWithText("Other app").assertIsDisplayed()
-        screenshot("miuix-scope-filtered")
-        compose.onNodeWithText(resource(R.string.xp_save_enable)).performClick()
-        compose.runOnIdle { assertEquals(setOf("com.test.recommended"), saved) }
-    }
-
-    @Test fun staticScopeOnlyShowsDeclaredAppsAndLeavingDirtyDraftAsksForConfirmation() {
-        var back = 0
-        compose.setContent {
-            NexBoxTheme {
-                XpScopeScreen(module.copy(staticScope = true), apps, false, false, null, { back++ }, {})
-            }
-        }
-        compose.onNodeWithText("Other app").assertDoesNotExist()
-        compose.onNodeWithText("Recommended app").performClick()
-        compose.onNodeWithContentDescription(resource(R.string.navigate_back)).performClick()
-        compose.onNodeWithText(resource(R.string.xp_discard_title)).assertIsDisplayed()
-        compose.runOnIdle { assertEquals(0, back) }
-        compose.onNodeWithText(resource(R.string.cancel)).performClick()
-        compose.onNodeWithContentDescription(resource(R.string.navigate_back)).performClick()
-        compose.onNodeWithText(resource(R.string.xp_discard)).performClick()
-        compose.runOnIdle { assertEquals(1, back) }
+        compose.onNodeWithText(module.name).assertIsDisplayed()
+        compose.onNodeWithText("1.2").assertIsDisplayed()
+        compose.onNodeWithText(module.packageName).assertDoesNotExist()
+        compose.onNodeWithText(module.description!!).assertDoesNotExist()
+        compose.onNodeWithContentDescription(toggle).assertIsDisplayed()
+        compose.runOnIdle { skin.value = UiStyle.MIUIX }
+        compose.onNodeWithText(module.name).assertIsDisplayed()
+        compose.onNodeWithText("1.2").assertIsDisplayed()
+        compose.onNodeWithText(module.description!!).assertDoesNotExist()
     }
 
     @Test fun incompatibleEnabledModuleCanStillBeDisabled() {
-        var toggled: Boolean? = null
+        var result: Boolean? = null
         compose.setContent {
-            NexBoxTheme { XpModuleRow(module.copy(isEnabled = true, supported = false), emptyList(), true, {}, { toggled = it }) }
+            NexBoxTheme { XpModuleRow(module.copy(isEnabled = true, supported = false), true, {}, { result = it }) }
         }
-        val label = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.xp_enable_named, module.name)
-        compose.onNodeWithContentDescription(label).assertIsEnabled().performClick()
-        compose.runOnIdle { assertEquals(false, toggled) }
+        compose.onNodeWithContentDescription(toggle).assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(false, result) }
     }
 
-    @Test fun disablingIsNotOfferedToAnAlreadyIncompatibleDisabledModule() {
-        compose.setContent { NexBoxTheme { XpModuleRow(module.copy(supported = false), emptyList(), true, {}, {}) } }
-        val label = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.xp_enable_named, module.name)
-        compose.onNodeWithContentDescription(label).assertIsNotEnabled()
+    @Test fun incompatibleDisabledModuleCannotBeEnabled() {
+        compose.setContent { NexBoxTheme { XpModuleRow(module.copy(supported = false), true, {}, {}) } }
+        compose.onNodeWithContentDescription(toggle).assertIsNotEnabled()
     }
 
-    @Test fun realScreenEnablesOnlyAfterScopeSaveAndKeepsDraftOnError() {
-        val source = object : XpModuleDataSource {
-            @Volatile var failSave = true
-            @Volatile var configured = module.copy(userId = 0)
-            override fun users() = listOf(0)
-            override fun load(userId: Int) = XpModuleRepository.Snapshot(listOf(configured), apps, emptyList(),
-                top.niunaijun.blackbox.entity.pm.XposedRuntimeStatus().apply { available = true; apiVersion = 102 }, emptySet())
-            override fun save(userId: Int, modulePackage: String, enabled: Boolean, targets: Set<String>) {
-                if (failSave) { failSave = false; error("Fixture save error") }
-                configured = configured.copy(isEnabled = enabled, targets = targets, scopeCount = targets.size)
-            }
-            override fun hostCandidates() = emptyList<XpModuleBean>()
-            override fun importHost(packageName: String, userId: Int) = error("Not part of this test")
-            override fun importApk(uri: android.net.Uri, userId: Int) = error("Not part of this test")
-            override fun installExisting(packageName: String, userId: Int) = error("Not part of this test")
-            override fun configurationIntent(packageName: String, userId: Int): android.content.Intent? = null
-            override fun restartTargets(userId: Int, targets: Set<String>) = Unit
-        }
+    @Test fun detailGroupsAllUsersAndSelectionInstallsOnlyIntoTheChosenProfile() {
+        val source = Source(mapOf(3 to module))
         compose.setContent { NexBoxTheme { XpModulesScreen(repository = source) } }
-        val toggle = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.xp_enable_named, module.name)
-        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(toggle).fetchSemanticsNodes().isNotEmpty() }
-        screenshot("modules-overview")
+        waitForModule()
+        compose.onNodeWithText(module.name).performClick()
+        compose.onNodeWithText(context.getString(R.string.xp_user_group, 0)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.xp_user_group, 3)).assertIsDisplayed()
+        compose.onNodeWithText("Personal app").performClick()
+        compose.waitUntil(5_000) { source.modules[0]?.isEnabled == true }
+        compose.runOnIdle {
+            assertEquals(listOf(0), source.installedUsers)
+            assertEquals(setOf(personal.packageName), source.modules[0]?.targets)
+            assertFalse(source.modules[3]!!.isEnabled)
+        }
+        compose.onNodeWithContentDescription(text(R.string.navigate_back)).performClick()
+        compose.onAllNodesWithText(module.name).assertCountEquals(1)
+        compose.onNodeWithContentDescription(toggle).assertIsOn()
+    }
+
+    @Test fun partialMultiUserFailureReloadsServerStateInsteadOfPretendingDisabled() {
+        val source = Source(mapOf(0 to module.copy(userId = 0, isEnabled = true, targets = setOf(personal.packageName)),
+            3 to module.copy(isEnabled = true, targets = setOf(work.packageName)))).apply { failUser = 3 }
+        compose.setContent { NexBoxTheme { XpModulesScreen(repository = source) } }
+        waitForModule()
         compose.onNodeWithContentDescription(toggle).performClick()
-        compose.onNodeWithText(resource(R.string.xp_save_enable)).assertIsNotEnabled()
-        compose.onNodeWithText("Recommended app").performClick()
-        compose.onNodeWithText(resource(R.string.xp_save_enable)).performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Fixture save error").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(resource(R.string.xp_save_enable)).assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { source.configured.isEnabled }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(resource(R.string.xp_enable_module)).fetchSemanticsNodes().isNotEmpty() }
-        compose.runOnIdle { assertEquals(setOf("com.test.recommended"), source.configured.targets) }
-        screenshot("module-details")
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(text(R.string.xp_change_failed)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(text(R.string.done)).performClick()
+        waitForModule()
+        compose.onNodeWithContentDescription(toggle).assertIsOn()
+        compose.runOnIdle { assertFalse(source.modules[0]!!.isEnabled); assertTrue(source.modules[3]!!.isEnabled) }
+    }
+
+    @Test fun emptyListShowsOnlyTheEmptyStateWithoutImportButtons() {
+        val source = Source(emptyMap())
+        compose.setContent { NexBoxTheme { XpModulesScreen(repository = source) } }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(text(R.string.xp_installed_empty)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodesWithText(text(R.string.xp_installed_empty)).assertCountEquals(1)
+        compose.onNodeWithText(text(R.string.xp_import_host)).assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.xp_add_module)).assertDoesNotExist()
+    }
+
+    @Test fun bothLevelsRefreshWithPullGesture() {
+        val source = Source(mapOf(3 to module))
+        compose.setContent { NexBoxTheme { XpModulesScreen(repository = source) } }
+        waitForModule()
+        compose.waitForIdle()
+        val overviewCount = source.loadCount
+        compose.onNodeWithTag("xp-module-list").performTouchInput { swipeDown() }
+        compose.waitUntil(5_000) { source.loadCount > overviewCount }
+        compose.waitForIdle()
+        compose.onNodeWithText(module.name).performClick()
+        val detailCount = source.loadCount
+        compose.onNodeWithTag("xp-scope-list").performTouchInput { swipeDown() }
+        compose.waitUntil(5_000) { source.loadCount > detailCount }
+        compose.onNodeWithText(text(R.string.xp_scope_edit)).assertDoesNotExist()
+    }
+
+    private fun waitForModule() {
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription(toggle).fetchSemanticsNodes()
+                .any { !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) }
+        }
+    }
+
+    private inner class Source(initial: Map<Int, XpModuleBean>) : XpModuleDataSource {
+        @Volatile var modules = initial
+        @Volatile var failUser: Int? = null
+        @Volatile var loadCount = 0
+        val installedUsers = mutableListOf<Int>()
+        override fun users() = listOf(0, 3)
+        override fun load(userId: Int): XpModuleRepository.Snapshot {
+            loadCount++
+            return XpModuleRepository.Snapshot(listOfNotNull(modules[userId]),
+                if (userId == 0) listOf(personal) else listOf(work), emptyList(),
+                com.nexbox.core.entity.pm.XposedRuntimeStatus().apply { available = true; apiVersion = 102 }, emptySet())
+        }
+        override fun save(userId: Int, modulePackage: String, enabled: Boolean, targets: Set<String>) {
+            if (failUser == userId) { failUser = null; error("Fixture save error") }
+            modules = modules + (userId to modules.getValue(userId).copy(isEnabled = enabled, targets = targets))
+        }
+        override fun installExisting(packageName: String, userId: Int) {
+            installedUsers += userId
+            modules = modules + (userId to module.copy(userId = userId))
+        }
+        override fun hostCandidates() = error("Imports belong to Create clone")
+        override fun importHost(packageName: String, userId: Int) = error("Imports belong to Create clone")
+        override fun importApk(uri: android.net.Uri, userId: Int) = error("Imports belong to Create clone")
+        override fun configurationIntent(packageName: String, userId: Int): android.content.Intent? = null
+        override fun restartTargets(userId: Int, targets: Set<String>) = Unit
     }
 }

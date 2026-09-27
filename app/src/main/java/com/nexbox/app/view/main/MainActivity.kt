@@ -8,7 +8,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import top.niunaijun.blackbox.BlackBoxCore
+import com.nexbox.core.NexBoxCore
 import com.nexbox.app.ui.NexBoxApp
 import com.nexbox.app.ui.theme.NexBoxAppearanceHost
 
@@ -28,7 +28,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         try {
-            BlackBoxCore.get().onBeforeMainActivityOnCreate(this)
+            NexBoxCore.get().onBeforeMainActivityOnCreate(this)
         } catch (e: Exception) {
             NexLog.e(TAG, "Error in onBeforeMainActivityOnCreate: ${e.message}", e)
         }
@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
         }
 
         try {
-            BlackBoxCore.get().onAfterMainActivityOnCreate(this)
+            NexBoxCore.get().onAfterMainActivityOnCreate(this)
         } catch (e: Exception) {
             NexLog.e(TAG, "Error in onAfterMainActivityOnCreate: ${e.message}", e)
         }

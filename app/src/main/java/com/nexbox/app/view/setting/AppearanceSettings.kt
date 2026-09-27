@@ -1,6 +1,5 @@
 package com.nexbox.app.view.setting
 
-import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -63,12 +62,6 @@ fun AppearanceSettings() {
             NexBoxNavRow(
                 icon = Icons.Default.BlurOn,
                 title = stringResource(R.string.appearance_liquid_glass),
-                subtitle = stringResource(
-                    if (Build.VERSION.SDK_INT >= 33) R.string.appearance_liquid_glass_summary
-                    else R.string.appearance_liquid_glass_compat_summary,
-                    stringResource(R.string.nav_home),
-                    stringResource(R.string.nav_settings)
-                ),
                 trailing = {
                     Switch(checked = appearance.liquidGlassEnabled,
                         onCheckedChange = appearanceRepository::setLiquidGlassEnabled)

@@ -1,8 +1,8 @@
 package black.android.ddm;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("android.ddm.DdmHandleAppName")
 public interface DdmHandleAppName {

@@ -14,7 +14,7 @@
     <string name="nav_settings">设置</string>
     <!-- 应用管理主页 -->
     <string name="search_apps_hint">搜索名称</string>
-    <string name="user_prefix">用户 %d</string>
+    <string name="user_prefix">用户分组 %d</string>
     <string name="launch_app">启动应用</string>
     <!-- 虚拟定位 -->
     <string name="fake_location">虚拟定位</string>
@@ -23,39 +23,39 @@
     <string name="close_fake_location">关闭虚拟定位</string>
     <!-- 设备伪装 -->
     <string name="device_spoofing">设备伪装</string>
-    <string name="device_spoofing_summary">仅作用于 NexBox 本分身内的应用。一键随机只填入参数，不会自动保存；保存后重启应用生效。</string>
+    <string name="device_spoofing_summary">克隆应用的设备信息</string>
     <string name="device_spoofing_manufacturer">设备厂商</string>
     <string name="device_spoofing_model">设备型号</string>
     <string name="device_spoofing_android_id">Android ID</string>
     <string name="device_spoofing_accept_change">保存修改</string>
-    <string name="device_spoofing_reset_to_default">恢复默认设置</string>
-    <string name="device_spoofing_saved">设备伪装参数保存成功</string>
-    <string name="device_spoofing_reset">已恢复本机机型，并关闭 eSIM 伪装</string>
-    <string name="device_spoofing_esim">伪装 eSIM 支持</string>
-    <string name="device_spoofing_esim_summary">让本分身内的应用检测为支持 eSIM，不提供真实 eSIM 功能。保存后重启应用生效。</string>
+    <string name="device_spoofing_reset_to_default">恢复默认</string>
+    <string name="device_spoofing_saved">已保存</string>
+    <string name="device_spoofing_reset">已恢复默认</string>
+    <string name="device_spoofing_esim">eSIM 支持</string>
+    <string name="device_spoofing_esim_summary">伪装成支持 eSIM 的设备</string>
     <string name="device_spoofing_invalid_android_id">Android ID 必须为 16 位十六进制字符</string>
     <string name="device_spoofing_fill_required">请填入设备厂商和型号</string>
     <string name="device_spoofing_app_custom">单独设置设备参数</string>
-    <string name="device_spoofing_app_random">一键随机独立设备</string>
-    <string name="device_spoofing_app_random_success">已成功为 %s 分配全新的随机设备身份！</string>
+    <string name="device_spoofing_app_random">随机设备参数</string>
+    <string name="device_spoofing_app_random_success">设备参数已更新</string>
 
     <!-- 相册管理 -->
     <string name="nexbox_gallery_title">相册管理</string>
-    <string name="nexbox_gallery_choose_user">选择分身</string>
+    <string name="nexbox_gallery_choose_user">选择克隆</string>
     <string name="nexbox_gallery_refresh">刷新</string>
     <string name="nexbox_gallery_open_guest">打开访客应用</string>
     <string name="nexbox_gallery_delete">删除</string>
-    <string name="nexbox_gallery_empty">暂无导入的媒体文件</string>
+    <string name="nexbox_gallery_empty">暂无照片或视频</string>
     <string name="nexbox_gallery_importing">正在导入媒体…</string>
-    <string name="nexbox_gallery_import_empty">未分享任何媒体文件至 NexBox</string>
-    <string name="nexbox_gallery_import_failed">媒体文件导入失败</string>
+    <string name="nexbox_gallery_import_empty">未选择媒体文件</string>
+    <string name="nexbox_gallery_import_failed">导入失败</string>
     <string name="nexbox_gallery_imported_count">已导入 %1$d 个媒体文件</string>
     <string name="nexbox_gallery_open_guest_failed">无法打开访客应用</string>
     <string name="nexbox_gallery_item_missing">该媒体文件已不存在</string>
-    <string name="nexbox_gallery_delete_failed">无法删除该媒体文件</string>
+    <string name="nexbox_gallery_delete_failed">删除失败</string>
     <string name="nexbox_gallery_share_to_app">分享到应用</string>
     <string name="nexbox_gallery_share_no_targets">NexBox 内没有可以接收该媒体的应用</string>
-    <string name="nexbox_gallery_share_failed">分享媒体文件失败</string>
+    <string name="nexbox_gallery_share_failed">分享失败</string>
     <string name="nexbox_gallery_share_label">发送至 NexBox 相册</string>
     <string name="nexbox_gallery_video_badge">视频</string>
 
@@ -69,9 +69,11 @@
     <string name="disable_gms">关闭服务</string>
     <string name="disable_gms_hint">清除当前 Google 服务环境？相关数据将被清空。</string>
     <string name="wipe_gms">重置环境</string>
-    <string name="wipe_gms_hint">彻底清空 Google Play 及相关组件的所有数据。</string>
+    <string name="wipe_gms_hint">停止并清空此分组内 Google Play 服务及相关组件的数据。已安装的应用、其他应用数据和用户分组均会保留。</string>
+    <string name="gms_reset_success">谷歌服务数据已重置</string>
+    <string name="gms_reset_failed">谷歌服务数据重置失败</string>
     <!-- 应用管理与冷冻 -->
-    <string name="module_setting">模块管理</string>
+    <string name="module_setting">Xposed 模块</string>
     <string name="hide_root">隐藏 Root</string>
     <string name="hide_root_summary">对沙盒应用隐藏 Root 痕迹</string>
     <string name="done">确定</string>
@@ -86,13 +88,13 @@
     <string name="add_shortcut_fail_msg">若添加失败，请前往系统设置，为 NexBox 开启“创建桌面快捷方式”的权限。</string>
     <string name="no_reminders">不再提醒</string>
     <string name="install_success">安装成功</string>
-    <string name="install_fail">安装失败: %s</string>
-    <string name="apk_install_share_label">安装至 NexBox</string>
+    <string name="install_fail">安装失败</string>
+    <string name="apk_install_share_label">克隆到 NexBox</string>
     <string name="apk_install_import_empty">未分享任何 APK 至 NexBox</string>
     <string name="uninstall_success">卸载成功</string>
     <string name="uninstall_fail">卸载失败</string>
     <string name="uninstall_app_hint">确定卸载 %s？卸载后相关应用数据将被完全清除。</string>
-    <string name="clear_success">数据清除成功</string>
+    <string name="clear_success">数据已清除</string>
     <string name="start_fail">启动失败</string>
     <string name="cannot_create_shortcut">当前桌面环境不支持创建快捷方式</string>
     <!-- 高级与安全设置 -->
@@ -105,23 +107,23 @@
     <!-- 关于信息 -->
     <string name="about_title">关于</string>
 
-    <!-- 应用选择器 / 多开 -->
-    <string name="app_picker_title">选择应用</string>
-    <string name="install_from_file">从文件安装</string>
+    <!-- 应用选择器 / 克隆 -->
+    <string name="app_picker_title">创建克隆</string>
+    <string name="install_from_file">本地导入</string>
     <string name="app_picker_empty">没有可克隆的应用</string>
     <string name="search_no_result">没有匹配的应用</string>
-    <string name="installed_badge">已安装</string>
+    <string name="installed_badge">已克隆</string>
 
-    <!-- 多开分身 -->
-    <string name="empty_no_profile">还没有分身。选择一个应用来创建第一个分身。</string>
-    <string name="no_user_profile_title">暂无可用分身</string>
-    <string name="no_user_profile_message">请先在「应用列表」中克隆一个应用来创建分身。</string>
+    <!-- 应用克隆 -->
+    <string name="empty_no_profile">暂无克隆应用</string>
+    <string name="no_user_profile_title">暂无用户分组</string>
+    <string name="no_user_profile_message">暂无克隆应用</string>
     <string name="load_failed">加载失败：%s</string>
 
     <!-- 虚拟定位 -->
     <string name="fake_location_coords">经度：%1$s，纬度：%2$s</string>
     <string name="fake_location_applied_count">已对 %d 个已克隆应用生效</string>
-    <string name="fake_location_no_app">该分身下还没有已克隆的应用</string>
+    <string name="fake_location_no_app">当前分组暂无克隆应用</string>
 
     <!-- Xposed 模块管理 -->
     <string name="xp_no_modules_found">未安装 Xposed 模块</string>

@@ -6,10 +6,10 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.IInterface;
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BField;
-import top.niunaijun.blackreflection.annotation.BMethod;
-import top.niunaijun.blackreflection.annotation.BParamClassName;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BField;
+import com.nexbox.reflection.annotation.BMethod;
+import com.nexbox.reflection.annotation.BParamClassName;
 
 @BClassName("android.app.IActivityManager")
 public interface IActivityManager {

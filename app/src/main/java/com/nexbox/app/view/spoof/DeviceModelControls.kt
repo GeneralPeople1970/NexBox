@@ -22,9 +22,9 @@ import com.nexbox.app.ui.theme.NexBoxSpacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import top.niunaijun.blackbox.fake.device.DeviceCatalog
-import top.niunaijun.blackbox.fake.device.DeviceSpoofManager
-import top.niunaijun.blackbox.fake.device.DeviceSpoofProfile
+import com.nexbox.core.fake.device.DeviceCatalog
+import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.core.fake.device.DeviceSpoofProfile
 
 @Composable
 fun DeviceModelControls(profile: DeviceSpoofProfile, onChange: (DeviceSpoofProfile) -> Unit) {
@@ -37,7 +37,7 @@ fun DeviceModelControls(profile: DeviceSpoofProfile, onChange: (DeviceSpoofProfi
     }
     Text(stringResource(mode), style = MaterialTheme.typography.titleSmall)
     if (profile.isBasicOnly) Text(stringResource(R.string.device_basic_warning), style = MaterialTheme.typography.bodySmall)
-    OutlinedButton(onClick = { showCatalog = true }, modifier = Modifier.fillMaxWidth()) {
+    Button(onClick = { showCatalog = true }, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.device_catalog_open))
     }
     if (showCatalog) DeviceCatalogDialog(
@@ -74,6 +74,7 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
     AlertDialog(
         onDismissRequest = onDismiss,
         searchState = search,
+        contentScrollable = false,
         title = { Text(stringResource(R.string.device_catalog_open)) },
         text = {
             Column(Modifier.heightIn(max = 520.dp).dismissSearchFocusOnBlankTap(search)) {
@@ -110,7 +111,7 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
                                 }
                             }
                         }
-                        TextButton(onClick = { selected = matches.randomOrNull() }, enabled = matches.isNotEmpty()) {
+                        Button(onClick = { selected = matches.randomOrNull() }, enabled = matches.isNotEmpty()) {
                             Text(stringResource(R.string.device_catalog_random))
                         }
                     }
@@ -119,7 +120,6 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
                     Text(entry.details(), style = MaterialTheme.typography.bodySmall, maxLines = 4)
                     Text(stringResource(if (entry.template == null) R.string.device_basic_warning else R.string.device_template_warning),
                         style = MaterialTheme.typography.bodySmall)
-                    if (!entry.listsCurrentSdk()) Text(stringResource(R.string.device_sdk_hint), style = MaterialTheme.typography.bodySmall)
                 }
                 }
             }

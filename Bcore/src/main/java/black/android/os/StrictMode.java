@@ -1,9 +1,9 @@
 package black.android.os;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticField;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BStaticField;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("android.os.StrictMode")
 public interface StrictMode {

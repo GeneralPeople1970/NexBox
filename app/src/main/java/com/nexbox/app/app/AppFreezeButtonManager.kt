@@ -15,8 +15,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.appcompat.widget.AppCompatImageButton
-import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.app.BActivityThread
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.app.BActivityThread
 import com.nexbox.app.R
 
 object AppFreezeButtonManager {
@@ -120,7 +120,7 @@ object AppFreezeButtonManager {
             handler.postDelayed(
                     {
                         try {
-                            BlackBoxCore.get().stopPackage(packageName, userId)
+                            NexBoxCore.get().stopPackage(packageName, userId)
                         } catch (e: Exception) {
                             NexLog.e(
                                     TAG,

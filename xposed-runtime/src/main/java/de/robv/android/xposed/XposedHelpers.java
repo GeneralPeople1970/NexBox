@@ -1,6 +1,6 @@
 package de.robv.android.xposed;
 
-import top.niunaijun.blackbox.xposed.RuntimeLog;
+import com.nexbox.core.xposed.RuntimeLog;
 
 import android.content.res.AssetManager;
 import android.content.res.Resources;

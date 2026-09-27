@@ -3,7 +3,7 @@ package com.nexbox.app.util
 import android.content.Context
 import android.database.ContentObserver
 import android.os.Bundle
-import top.niunaijun.blackbox.xposed.RuntimeLog
+import com.nexbox.core.xposed.RuntimeLog
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean

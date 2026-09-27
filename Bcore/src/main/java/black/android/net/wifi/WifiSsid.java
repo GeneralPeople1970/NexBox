@@ -1,8 +1,8 @@
 package black.android.net.wifi;
 
 
-import top.niunaijun.blackreflection.annotation.BClassName;
-import top.niunaijun.blackreflection.annotation.BStaticMethod;
+import com.nexbox.reflection.annotation.BClassName;
+import com.nexbox.reflection.annotation.BStaticMethod;
 
 @BClassName("android.net.wifi.WifiSsid")
 public interface WifiSsid {
