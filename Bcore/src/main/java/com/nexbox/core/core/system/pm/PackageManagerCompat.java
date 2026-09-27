@@ -182,7 +182,6 @@ public class PackageManagerCompat {
                 for (int i = 0; i < N; i++) {
                     final String perm = p.requestedPermissions.get(i);
                     pi.requestedPermissions[i] = perm;
-                    pi.requestedPermissionsFlags[i] = PackageInfo.REQUESTED_PERMISSION_REQUIRED;
                     // These flags describe this declared permission, not every permission held
                     // by the host. Keep metadata-based SDK checks consistent with the checked
                     // Binder permission path without inventing dangerous/runtime grants.
