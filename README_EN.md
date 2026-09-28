@@ -90,16 +90,15 @@ Run tooling regressions with `python -m unittest discover -s scripts/tests -v`.
 
 ### GitHub Actions
 
-[Build and publish APKs](.github/workflows/publish-builds.yml) builds and publishes to GitHub Releases on every push to `main`,
-including documentation-only pushes. A local Git commit does not trigger GitHub until it is pushed.
+[Build and publish APKs](.github/workflows/publish-builds.yml) is manual-only; commits and pushes never trigger a build automatically.
+In GitHub, open **Actions → Build and publish APKs → Run workflow**, select `main`, and build or publish to GitHub Releases as needed.
 
-Each run builds six APKs on one runner and attaches them to the same **Pre-release**:
+Each run builds only three Release APKs on one runner and attaches them to the same **Pre-release**; Debug APKs are no longer built or published:
 
-- Debug: `arm64-v8a`, `armeabi-v7a` and `universal`.
 - Release: `arm64-v8a`, `armeabi-v7a` and `universal`, with optimization and obfuscation enabled.
-- Names follow `NexBox-<version>-<architecture>-<debug-or-release>.apk`, such as `NexBox-1.1-universal-release.apk`.
+- Names follow `NexBox-<version>-<architecture>-release.apk`, such as `NexBox-1.1-universal-release.apk`.
 
-All packages are currently for testing. The workflow passes `-PnexboxTestSigning=true`, so all six APKs share the runner's temporary Debug key.
+All packages are currently for testing. The workflow passes `-PnexboxTestSigning=true`, so all three Release APKs share the runner's temporary Debug key.
 Production signing settings from environment variables or local files are ignored; no signing Secrets are needed.
 Keys can differ between runs, so in-place updates are not guaranteed, and these APKs cannot update production-signed installations.
 Generate and safeguard the production key separately when preparing a production release, then update signing and publication policy.
@@ -114,7 +113,7 @@ Every attachment is uploaded to a draft before publication. Unique `v<version>-t
 older test releases and the production Latest marker; `versionName` / `versionCode` are not bumped automatically.
 Notes come from commits since the nearest reachable published release, with up to 100 recent entries and a full comparison link; no separate changelog document is required.
 
-Each release includes six APKs, `SHA256SUMS`, build provenance and the Release obfuscation mapping.
+Each release includes three Release APKs, `SHA256SUMS`, build provenance and the Release obfuscation mapping.
 Actions Artifacts are retained for 7 days; **Release attachments do not expire with that retention period**.
 Android 12+ is not necessarily 64-bit-only. A v7a APK requires 32-bit support; native guest apps cannot run across bitness.
 

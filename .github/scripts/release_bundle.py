@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect six test-signed APKs and prepare release notes without publishing anything."""
+"""Collect three test-signed Release APKs and prepare release notes without publishing anything."""
 
 import argparse
 import hashlib
@@ -16,7 +16,7 @@ import zipfile
 
 ARM_ABIS = {"armeabi-v7a", "arm64-v8a"}
 ARCHITECTURES = ARM_ABIS | {"universal"}
-BUILD_TYPES = ("debug", "release")
+BUILD_TYPES = ("release",)
 
 
 def environment(name: str) -> str:
@@ -107,7 +107,7 @@ def collect(apk_root: Path, output_dir: Path, mapping: Path) -> None:
         if seen != ARCHITECTURES or set(directory.glob("*.apk")) != {apk for apk in apks if apk.parent == directory}:
             raise ValueError(f"Unexpected extra or missing {kind} APKs")
     if len(versions) != 1 or len(codes) != 1:
-        raise ValueError("Debug and Release APKs disagree on versionName/versionCode")
+        raise ValueError("Release APKs disagree on versionName/versionCode")
     version = versions.pop()
     if not mapping.is_file() or mapping.is_symlink() or mapping.stat().st_size == 0:
         raise ValueError("Release obfuscation mapping is missing or empty")
@@ -140,22 +140,22 @@ def collect(apk_root: Path, output_dir: Path, mapping: Path) -> None:
     shutil.copy2(mapping, output_dir / mapping_name)
     (output_dir / "BUILD-INFO.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     text = [f"Version: {version}", f"Version code: {info['version_code']}", f"Commit: {commit}",
-            f"Ref: {info['ref']}", "Build types: debug,release", "Architectures: arm64-v8a,armeabi-v7a,universal",
-            "Signing: same temporary Debug key for all six APKs; not for production updates",
+            f"Ref: {info['ref']}", "Build types: release", "Architectures: arm64-v8a,armeabi-v7a,universal",
+            "Signing: same temporary Debug key for all three Release APKs; not for production updates",
             f"Certificate SHA-256: {certificate}", "Release: optimization and obfuscation enabled",
             f"Tests: {info['tests']}", "Device tests: not-run",
             f"Run ID: {run_id}", f"Build attempt: {attempt}", f"Run: {info['run_url']}"]
     (output_dir / "BUILD-INFO.txt").write_text("\n".join(text) + "\n", encoding="utf-8")
     checksums = [f"{sha256(path)}  {path.name}\n" for path in sorted(output_dir.iterdir())]
     (output_dir / "SHA256SUMS").write_text("".join(checksums), encoding="utf-8")
-    output(version=version, artifact_name=f"NexBox-{version}-debug-release-{run_id}-{attempt}", build_attempt=str(attempt))
+    output(version=version, artifact_name=f"NexBox-{version}-release-{run_id}-{attempt}", build_attempt=str(attempt))
 
 
 def validate_bundle(bundle_dir: Path, version: str, commit: str, run_id: str, build_attempt: int) -> dict:
     mapping_name = f"NexBox-{version}-mapping-release.txt"
     expected = apk_names(version) | {mapping_name, "BUILD-INFO.json", "BUILD-INFO.txt"}
     if {path.name for path in bundle_dir.iterdir()} != expected | {"SHA256SUMS"}:
-        raise ValueError("The complete six-APK bundle and all metadata must be present")
+        raise ValueError("The complete three-APK Release bundle and all metadata must be present")
     if any(not path.is_file() or path.is_symlink() for path in bundle_dir.iterdir()):
         raise ValueError("Release attachments must be regular files")
     checked = set()
@@ -205,8 +205,8 @@ def markdown_text(value: str) -> str:
 
 
 def notes(bundle_dir: Path) -> None:
-    if environment("GITHUB_REF") != "refs/heads/main" or environment("GITHUB_EVENT_NAME") not in {"push", "workflow_dispatch"}:
-        raise ValueError("Test releases require a main push/manual run")
+    if environment("GITHUB_REF") != "refs/heads/main" or environment("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        raise ValueError("Test releases require a manual run from main")
     version = version_name(environment("NEXBOX_VERSION"))
     commit = environment("GITHUB_SHA")
     if command("git", "rev-parse", "HEAD") != commit:
@@ -227,9 +227,9 @@ def notes(bundle_dir: Path) -> None:
     revision_range = f"refs/tags/{previous}..{commit}" if previous else commit
     total = int(command("git", "rev-list", "--count", revision_range))
     commits = command("git", "log", "--max-count=100", "--reverse", "--format=%H%x09%s", revision_range).splitlines()
-    lines = [f"# NexBox {version} - Debug + Release 测试版", "",
-             "> Debug 和 Release 均为测试签名，不是正式签名版本。Release 保留优化与混淆。",
-             "> 同一运行的六个 APK 共用一个临时 Debug 密钥；不同运行的签名可能变化，不能保证覆盖安装。",
+    lines = [f"# NexBox {version} - Release 测试版", "",
+             "> 仅构建和发布 Release APK，保留优化与混淆；使用测试签名，不是正式签名版本。",
+             "> 同一运行的三个 Release APK 共用一个临时 Debug 密钥；不同运行的签名可能变化，不能保证覆盖安装。",
              "> 这些包不能覆盖旧正式签名版本；正式更换密钥前请妥善保管分身数据，不要直接卸载重要数据。", "",
              "## 下载", "", *[f"- `{name}`" for name in sorted(apk_names(version))], "",
              "附件包含全部 APK 的校验和、构建信息与 Release 混淆映射，不受 Actions Artifacts 的 7 天保留期限制。", "",

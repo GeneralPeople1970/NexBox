@@ -87,16 +87,15 @@ python scripts/verify_debug.py --reuse-build build/debug-verification/<runId>/re
 
 ### GitHub Actions
 
-[Build and publish APKs](.github/workflows/publish-builds.yml) 在每次推送 `main` 时自动构建并发布到 GitHub Releases；
-包括只修改文档的推送。本地仅执行 Git commit 而未推送时，不会触发云端构建。
+[Build and publish APKs](.github/workflows/publish-builds.yml) 仅支持手动触发，不会在提交或推送时自动构建。
+在 GitHub 的 **Actions → Build and publish APKs → Run workflow** 中选择 `main`，按需构建并发布到 GitHub Releases。
 
-每次在同一个运行器中生成六个 APK，并一起上传到同一个 **Pre-release**：
+每次在同一个运行器中仅生成三个 Release APK，并一起上传到同一个 **Pre-release**；不再打包或发布 Debug APK：
 
-- Debug：`arm64-v8a`、`armeabi-v7a`、`universal`。
 - Release：`arm64-v8a`、`armeabi-v7a`、`universal`，保留优化和混淆。
-- 统一命名为 `NexBox-<版本>-<架构>-<debug或release>.apk`，例如 `NexBox-1.1-universal-release.apk`。
+- 统一命名为 `NexBox-<版本>-<架构>-release.apk`，例如 `NexBox-1.1-universal-release.apk`。
 
-当前所有包只供测试：工作流显式传入 `-PnexboxTestSigning=true`，六个 APK 共用该运行器的临时 Debug 密钥，
+当前所有包只供测试：工作流显式传入 `-PnexboxTestSigning=true`，三个 Release APK 共用该运行器的临时 Debug 密钥，
 不读取本地或环境变量中的正式签名，不需要 Actions signing Secrets。不同运行的测试签名可能变化，
 不能保证覆盖安装旧测试包，也不能覆盖旧正式签名包。正式发版时再单独生成并保管正式密钥、调整签名与发布策略；
 不要把密钥、密码或 `local.properties` 提交到仓库，换签名前务必妥善保管重要克隆数据。
@@ -106,12 +105,12 @@ python scripts/verify_debug.py --reuse-build build/debug-verification/<runId>/re
 本地需要强制使用测试签名时，也可以给构建命令添加 `-PnexboxTestSigning=true`；
 它不能与正式构建要求的 `-PnexboxRequireReleaseSigning=true` 同时使用。
 
-发布前校验六个 APK 的签名一致性、ABI、版本、完整性和混淆映射；全部附件上传到草稿成功后才发布。
+发布前校验三个 Release APK 的签名一致性、ABI、版本、完整性和混淆映射；全部附件上传到草稿成功后才发布。
 标签 `v<版本>-test.<run-id>.<attempt>` 对每次运行/重试独立，不覆盖现有 `v1.0`、旧测试版或正式版的 Latest 标记，
 也不自动修改 `versionName` / `versionCode`。更新日志从同一历史上最近的已发布版本之后的提交生成，
 正文最多展示最近 100 个提交，并提供完整差异链接；不必另行上传说明文档。
 
-同一发布中包含六个 APK、`SHA256SUMS`、构建信息和 Release 混淆映射。
+同一发布中包含三个 Release APK、`SHA256SUMS`、构建信息和 Release 混淆映射。
 Actions Artifact 保留 7 天；**Release 附件不随该期限过期**，保留发布和附件即可继续下载。
 Android 12+ 不等于只支持 64 位；32 位包需要支持 32 位的系统，当前容器不能跨位数运行含原生库的应用。
 
