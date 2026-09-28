@@ -4,12 +4,15 @@ import android.os.Build;
 
 public class BuildCompat {
 
-    public static boolean isU() {
-        return Build.VERSION.SDK_INT >= 33 || (Build.VERSION.SDK_INT >= 32 && Build.VERSION.PREVIEW_SDK_INT == 1);
+    public static boolean isTiramisu() {
+        return isTiramisu(Build.VERSION.SDK_INT, Build.VERSION.CODENAME);
     }
 
-    public static boolean isTiramisu() {
-        return Build.VERSION.SDK_INT >= 32 || (Build.VERSION.SDK_INT >= 31 && Build.VERSION.PREVIEW_SDK_INT == 1);
+    static boolean isTiramisu(int sdkInt, String codename) {
+        // Android 12L is API 32, not Tiramisu. A preview revision alone cannot
+        // identify the next release: only accept the named Android 13 preview.
+        return sdkInt >= Build.VERSION_CODES.TIRAMISU
+                || (sdkInt == Build.VERSION_CODES.S_V2 && "Tiramisu".equals(codename));
     }
 
     public static boolean isSamsung() {

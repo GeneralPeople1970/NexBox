@@ -347,7 +347,7 @@ class NexBoxLoader {
     fun doOnCreate() {
         try {
             NexBoxCore.get().doCreate()
-            try {
+            if (NexBoxCore.get().isMainProcess) try {
                 NexBoxCore.get().addServiceAvailableCallback {
                     NexLog.d(TAG, "Services became available")
                 }

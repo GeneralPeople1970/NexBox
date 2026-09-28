@@ -29,12 +29,13 @@ import com.nexbox.app.data.FakeLocationRepository
 import com.nexbox.app.data.FakeLocationScopeSnapshot
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.AlertDialog
-import com.nexbox.app.ui.components.Button
 import com.nexbox.app.ui.components.LocalSettingsLayout
+import com.nexbox.app.ui.components.NexBoxCompactBadge
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.NexBoxPullToRefresh
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
+import com.nexbox.app.ui.components.ScopeAppEmptyState
 import com.nexbox.app.ui.components.ScopeAppRow
 import com.nexbox.app.ui.components.ScopeGroupHeader
 import com.nexbox.app.ui.components.Text
@@ -42,6 +43,7 @@ import com.nexbox.app.ui.components.TextButton
 import com.nexbox.app.ui.components.rememberUserDisplayName
 import com.nexbox.app.ui.components.usesMiuix
 import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -53,11 +55,12 @@ import kotlinx.coroutines.withContext
 fun FakeLocationScopeScreen(
     userId: Int,
     onBack: () -> Unit = {},
-    onCloneApps: () -> Unit = {}
+    onOpenApp: (packageName: String, appLabel: String, generation: Long) -> Unit = { _, _, _ -> }
 ) {
     val repository = remember { FakeLocationRepository() }
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val refreshLifecycle = rememberPageRefreshLifecycle()
     var snapshot by remember(userId) { mutableStateOf<FakeLocationScopeSnapshot?>(null) }
     var loading by remember(userId) { mutableStateOf(true) }
     var busy by remember(userId) { mutableStateOf(false) }
@@ -72,12 +75,12 @@ fun FakeLocationScopeScreen(
         if (UsersRepository.cloneGroups().none { it.id == userId }) null else repository.loadScope(userId)
     }
 
-    DisposableEffect(lifecycle, userId) {
+    DisposableEffect(refreshLifecycle, userId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && !busyNow) refreshVersion++
         }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+        refreshLifecycle.addObserver(observer)
+        onDispose { refreshLifecycle.removeObserver(observer) }
     }
     LaunchedEffect(userId, refreshVersion) {
         loading = true
@@ -136,19 +139,30 @@ fun FakeLocationScopeScreen(
                     }
                     if (failed) {
                         item(key = "error") {
-                            NexBoxEmptyState(message = stringResource(R.string.location_scope_load_failed))
+                            NexBoxEmptyState(message = stringResource(R.string.location_scope_load_failed),
+                                modifier = Modifier.fillParentMaxSize())
                         }
                     } else if (!loading && snapshot?.apps.isNullOrEmpty()) {
                         item(key = "empty") {
-                            NexBoxEmptyState(message = stringResource(R.string.empty_no_profile),
-                                action = {
-                                    Button(onClick = onCloneApps) { Text(stringResource(R.string.location_clone_action)) }
-                                })
+                            ScopeAppEmptyState(Modifier.fillParentMaxSize())
                         }
                     } else {
                         items(snapshot?.apps.orEmpty(), key = { it.packageName }) { app ->
                             ScopeAppRow(app, checked = app.packageName in snapshot?.selectedPackages.orEmpty(),
-                                enabled = !busy && !loading, onToggle = { setSelected(app.packageName, it) })
+                                enabled = !busy && !loading,
+                                onOpen = {
+                                    snapshot?.let { current ->
+                                        if (!busy && !loading && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                            onOpenApp(app.packageName, app.label, current.createTime)
+                                        }
+                                    }
+                                },
+                                badge = {
+                                    if (app.packageName in snapshot?.independentPackages.orEmpty()) {
+                                        NexBoxCompactBadge(stringResource(R.string.location_app_independent))
+                                    }
+                                },
+                                onToggle = { setSelected(app.packageName, it) })
                         }
                     }
                 }

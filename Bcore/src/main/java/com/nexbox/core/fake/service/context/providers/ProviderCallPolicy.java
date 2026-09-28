@@ -39,8 +39,29 @@ final class ProviderCallPolicy {
 
     private ProviderCallPolicy() { }
 
+    static boolean isOneway(String name, String[] types) {
+        if ("getTypeAnonymousAsync".equals(name)) return matches(types, URI, CALLBACK);
+        if (!"getTypeAsync".equals(name) && !"canonicalizeAsync".equals(name)
+                && !"uncanonicalizeAsync".equals(name)) return false;
+        return layout(name, types).kind != Kind.NONE || isLegacyGetTypeAsync(name, types);
+    }
+
+    static boolean isLegacyGetTypeAsync(String name, String[] types) {
+        return "getTypeAsync".equals(name) && matches(types, URI, CALLBACK);
+    }
+
     static Object[] rewrite(String name, String[] types, Object[] original, String callerPackage,
             int callerUid, SourceCopy copySource) {
+        return rewrite(name, types, original, callerPackage, callerUid, false, copySource);
+    }
+
+    static Object[] rewriteGuest(String name, String[] types, Object[] original, String callerPackage,
+            int callerUid, SourceCopy copySource) {
+        return rewrite(name, types, original, callerPackage, callerUid, true, copySource);
+    }
+
+    private static Object[] rewrite(String name, String[] types, Object[] original, String callerPackage,
+            int callerUid, boolean preserveMatchingTag, SourceCopy copySource) {
         if (original == null) return null;
         Object[] mapped = original.clone();
         if (types.length != mapped.length) return mapped;
@@ -53,8 +74,11 @@ final class ProviderCallPolicy {
             // Null is left to the real provider's validation, never turned into a fabricated source.
             if (mapped[0] != null) mapped[0] = copySource.copy(mapped[0], callerPackage, callerUid);
         } else {
+            boolean samePackage = callerPackage.equals(mapped[0]);
             mapped[0] = callerPackage;
-            if (layout.attributionTag >= 0) mapped[layout.attributionTag] = null;
+            if (layout.attributionTag >= 0 && (!preserveMatchingTag || !samePackage)) {
+                mapped[layout.attributionTag] = null;
+            }
         }
         return mapped;
     }

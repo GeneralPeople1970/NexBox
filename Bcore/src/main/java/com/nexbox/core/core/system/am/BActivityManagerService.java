@@ -8,6 +8,7 @@ import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.RemoteException;
 
@@ -17,6 +18,7 @@ import java.util.Map;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.system.BProcessManagerService;
+import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.core.system.ISystemService;
 import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
@@ -61,6 +63,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public IBinder acquireContentProviderClient(ProviderInfo providerInfo) throws RemoteException {
+        if (providerInfo == null) return null;
+        boolean google = GmsCompat.isCorePackage(providerInfo.packageName);
         int callingPid = Binder.getCallingPid();
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(providerInfo.packageName,
                 providerInfo.processName,
@@ -68,14 +72,39 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
                 -1,
                 Binder.getCallingPid());
         if (processRecord == null) {
+            if (google) return null; // Backoff/circuit-open is a normal unavailable-provider result.
             throw new RuntimeException("Unable to create process " + providerInfo.name);
         }
+        if (google && (processRecord.bActivityThread == null
+                || !processRecord.bActivityThread.asBinder().isBinderAlive())) {
+            BProcessManagerService.get().onGoogleBinderDied(processRecord);
+            return null;
+        }
         try {
-            return processRecord.bActivityThread.acquireContentProviderClient(providerInfo);
+            IBinder provider = processRecord.bActivityThread.acquireContentProviderClient(providerInfo);
+            return google && provider != null && !provider.isBinderAlive() ? null : provider;
+        } catch (DeadObjectException failure) {
+            if (google) {
+                BProcessManagerService.get().onGoogleBinderDied(processRecord);
+                Slog.w(TAG, "stage=googleProviderUnavailable reason=dead_client provider=" + providerInfo.name);
+                return null;
+            }
+            Slog.e(TAG, "Provider client died", failure);
+            return null;
         } catch (Throwable t) {
             Slog.e("BActivityManagerService", "Container operation failed", t);
             return null;
         }
+    }
+
+    @Override
+    public int resolveCallingUid(int callerPid) {
+        return BProcessManagerService.get().resolveCallingUid(callerPid);
+    }
+
+    @Override
+    public AppConfig resolveProviderCaller(int callerPid, IBinder expectedProcessToken) {
+        return BProcessManagerService.get().resolveProviderCaller(callerPid, expectedProcessToken);
     }
 
     @Override

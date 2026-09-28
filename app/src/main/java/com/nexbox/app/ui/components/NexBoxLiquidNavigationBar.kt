@@ -99,14 +99,34 @@ internal fun NexBoxLiquidNavigationBar(
     val targetPosition = if (dragging) dragPosition else selectedIndex.toFloat()
     val animatedPosition by animateFloatAsState(
         targetValue = targetPosition,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = if (dragging) 1400f else 500f),
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1000f),
         visibilityThreshold = 0.001f,
         label = "liquid-navigation-position"
     )
     val pressProgress by animateFloatAsState(
-        targetValue = if (dragging || isPressed) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+        // InstallerX's release starts within 2.5% of the whole track, not at the position
+        // spring's final precision. Waiting for 0.001 kept the enlarged rim alive too long.
+        // Both pointer release and drag release follow this same settling policy.
+        targetValue = if (dragging || isPressed ||
+            abs(targetPosition - animatedPosition) > destinations.lastIndex * 0.025f) 1f else 0f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 1000f),
+        visibilityThreshold = 0.001f,
         label = "liquid-navigation-press"
+    )
+    // The reference separates fast optical feedback from the softer lens expansion.
+    val lensScaleX by animateFloatAsState(
+        targetValue = if (dragging || isPressed ||
+            abs(targetPosition - animatedPosition) > destinations.lastIndex * 0.025f) 78f / 56f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 250f),
+        visibilityThreshold = 0.001f,
+        label = "liquid-navigation-scale-x"
+    )
+    val lensScaleY by animateFloatAsState(
+        targetValue = if (dragging || isPressed ||
+            abs(targetPosition - animatedPosition) > destinations.lastIndex * 0.025f) 78f / 56f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 250f),
+        visibilityThreshold = 0.001f,
+        label = "liquid-navigation-scale-y"
     )
     val backdrop = LocalNexBoxBackdrop.current
     val tabsBackdrop = rememberLayerBackdrop()
@@ -137,7 +157,7 @@ internal fun NexBoxLiquidNavigationBar(
         val maxPanelTravel = with(density) { NexBoxSpacing.xs.toPx() }
         val panelOffset by animateFloatAsState(
             targetValue = if (dragging) maxPanelTravel * dragTravel / (abs(dragTravel) + widthPx * 0.2f) else 0f,
-            animationSpec = spring(dampingRatio = 0.8f, stiffness = 450f),
+            animationSpec = spring(dampingRatio = 1f, stiffness = 300f),
             label = "liquid-navigation-panel"
         )
 
@@ -254,11 +274,9 @@ internal fun NexBoxLiquidNavigationBar(
                             )
                         },
                         layerBlock = {
-                            val press = pressProgress.coerceIn(0f, 1f)
                             val stretch = abs(targetPosition - animatedPosition).coerceAtMost(0.12f)
-                            val scale = 1f + (78f / 56f - 1f) * press
-                            scaleX = scale * (1f + stretch)
-                            scaleY = scale / (1f + stretch * 0.6f)
+                            scaleX = lensScaleX * (1f + stretch)
+                            scaleY = lensScaleY / (1f + stretch * 0.6f)
                         },
                         onDrawSurface = {
                             val press = pressProgress.coerceIn(0f, 1f)

@@ -7,7 +7,6 @@
     <string name="user_delete_warning">刪除「%1$s」？此群組的應用程式、帳號和設定將永久清除，共用相簿不受影響。</string>
     <string name="user_action_failed">操作失敗</string>
     <string name="clone_new_user_title">建立新群組？</string>
-    <string name="clone_new_user_message">目前群組已有此應用程式，是否在新群組中建立克隆？</string>
     <string name="clone_create">建立克隆</string>
     <string name="clone_user_changed">群組已變更</string>
     <string name="apk_clone_import_complete">APK 匯入完成</string>

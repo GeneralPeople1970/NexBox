@@ -3,6 +3,8 @@
     <string name="gallery_add_media">Add photos and videos</string>
     <string name="gallery_empty_hint">No photos or videos</string>
     <string name="gallery_load_failed">Could not load gallery</string>
+    <string name="gallery_preview_failed">Could not preview this media</string>
+    <string name="gallery_video_failed">Could not play this video</string>
     <string name="gallery_selected_count">%1$d selected</string>
     <string name="gallery_select_all">Select all</string>
     <string name="gallery_clear_selection">Deselect all</string>

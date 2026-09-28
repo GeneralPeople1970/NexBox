@@ -175,6 +175,23 @@ class ReleaseBundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Native libraries"):
             self.collect()
 
+    def test_embedded_guest_apk_is_rejected_before_collecting_any_outputs(self):
+        apk = self.apk_root / "release" / "NexBox-1.0-universal-release.apk"
+        with zipfile.ZipFile(apk, "a") as archive:
+            archive.writestr("assets/retired-gallery.APK", b"retired guest fixture")
+        with self.assertRaisesRegex(ValueError, "nested APK"):
+            self.collect()
+        self.assertFalse(self.output_dir.exists())
+
+    def test_removed_guest_classes_in_mapping_are_rejected_before_collection(self):
+        for class_name in ("com.nexbox.gallery.MainActivity",
+                           "com.nexbox.app.view.gallery.NexBoxGuestGalleryInstaller"):
+            with self.subTest(class_name=class_name):
+                self.mapping.write_text(f"{class_name} -> a:\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "guest gallery implementation"):
+                    self.collect()
+                self.assertFalse(self.output_dir.exists())
+
     def test_empty_mapping_is_rejected(self):
         self.mapping.write_bytes(b"")
         with self.assertRaisesRegex(ValueError, "mapping"):

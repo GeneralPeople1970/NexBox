@@ -52,6 +52,7 @@ import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +72,7 @@ fun GmsScreen(
     val listState = rememberLazyListState()
     val layoutDirection = LocalLayoutDirection.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val refreshLifecycle = rememberPageRefreshLifecycle()
     val userChanges by UsersRepository.changes.collectAsStateWithLifecycle()
 
     var snapshot by remember { mutableStateOf(GmsScreenSnapshot(emptyList(), emptyMap())) }
@@ -81,7 +83,7 @@ fun GmsScreen(
     var busy by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
-    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    var resumed by remember(refreshLifecycle) { mutableStateOf(refreshLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     var refreshToken by remember { mutableLongStateOf(0L) }
     var loadGeneration by remember { mutableLongStateOf(0L) }
     var publishedUserRevision by remember { mutableLongStateOf(-1L) }
@@ -96,7 +98,8 @@ fun GmsScreen(
     val ready = resumed && !busy && !loading && !loadFailed && publishedUserRevision == userChanges
 
     fun openDialog(user: GmsBean, type: String) {
-        if (!ready || publishedUserRevision != UsersRepository.changes.value) return
+        if (!ready || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+            publishedUserRevision != UsersRepository.changes.value) return
         val createTime = snapshot.identities[user.userID]?.takeIf { it > 0L } ?: return
         pendingDialogTarget = CloneTarget(user.userID, createTime)
         dialogType = type
@@ -104,7 +107,8 @@ fun GmsScreen(
 
     fun performAction(action: (Int) -> Boolean) {
         val target = pendingDialogTarget ?: return
-        if (!ready || publishedUserRevision != UsersRepository.changes.value || snapshot.findUser(target) == null) return
+        if (!ready || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+            publishedUserRevision != UsersRepository.changes.value || snapshot.findUser(target) == null) return
         busy = true
         pendingDialogTarget = null
         requestRefresh()
@@ -133,7 +137,7 @@ fun GmsScreen(
         }
     }
 
-    DisposableEffect(lifecycle) {
+    DisposableEffect(refreshLifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> { resumed = true; requestRefresh() }
@@ -141,8 +145,8 @@ fun GmsScreen(
                 else -> Unit
             }
         }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); loadGeneration++ }
+        refreshLifecycle.addObserver(observer)
+        onDispose { refreshLifecycle.removeObserver(observer); loadGeneration++ }
     }
 
     LaunchedEffect(repo, userChanges, refreshToken, busy, resumed) {

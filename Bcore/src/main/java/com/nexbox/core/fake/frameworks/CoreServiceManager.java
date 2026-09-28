@@ -1,157 +1,63 @@
 package com.nexbox.core.fake.frameworks;
 
-import com.nexbox.core.utils.Slog;
-
 import android.os.IBinder;
 import android.os.IInterface;
 
 import java.lang.reflect.ParameterizedType;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.utils.Reflector;
-
+import com.nexbox.core.utils.Slog;
 
 public abstract class CoreServiceManager<Service extends IInterface> {
     public static final String TAG = "CoreServiceManager";
-
-    private Service mService;
-    private final AtomicBoolean mServiceCreationFailed = new AtomicBoolean(false);
-    private long mLastRetryTime = 0;
-    private long mLastServiceCreationTime = 0;
-    private static final long RETRY_TIMEOUT_MS = 2000; 
-    private static final long MIN_SERVICE_CREATION_INTERVAL_MS = 50; 
-    
-    
-    private static final AtomicInteger globalServiceFailureCount = new AtomicInteger(0);
-    private static final long GLOBAL_FAILURE_RESET_INTERVAL_MS = 30000; 
-    private static long lastGlobalFailureReset = 0;
+    private volatile Service mService;
 
     protected abstract String getServiceName();
 
     public Service getService() {
-        
-        if (mServiceCreationFailed.get()) {
-            long currentTime = System.currentTimeMillis();
-            if (currentTime - mLastRetryTime < RETRY_TIMEOUT_MS) {
-                Slog.d(TAG, "Skipping service creation for " + getServiceName() + " due to recent failure");
-                return null;
-            }
-            
-            mServiceCreationFailed.set(false);
-        }
+        NexBoxCore core = NexBoxCore.get();
+        IBinder binder = core.getService(getServiceName());
+        if (binder == null) return null;
+        Service cached = mService;
+        if (cached != null && cached.asBinder() == binder) return cached;
 
-        if (mService != null && mService.asBinder().pingBinder() && mService.asBinder().isBinderAlive()) {
-            return mService;
-        }
-
-        
-        long currentTime = System.currentTimeMillis();
-        if (currentTime - mLastServiceCreationTime < MIN_SERVICE_CREATION_INTERVAL_MS) {
-            Slog.d(TAG, "Rate limiting service creation for " + getServiceName());
-            return mService; 
-        }
-
-        try {
-            IBinder binder = NexBoxCore.get().getService(getServiceName());
-            if (binder == null) {
-                Slog.w(TAG, "Failed to get binder for service: " + getServiceName());
-                markServiceCreationFailed();
-                return null;
-            }
-            
-            
-            if (!binder.isBinderAlive()) {
-                Slog.w(TAG, "Binder is not alive for service: " + getServiceName());
-                markServiceCreationFailed();
-                return null;
-            }
-            
-            String stubClassName = getTClass().getName() + "$Stub";
-            Slog.d(TAG, "Creating service for: " + stubClassName);
-            
-            mService = Reflector.on(stubClassName).method("asInterface", IBinder.class)
-                    .call(binder);
-            
-            if (mService != null) {
-                
-                try {
-                    if (!mService.asBinder().isBinderAlive()) {
-                        Slog.w(TAG, "Service binder is not alive after creation: " + getServiceName());
-                        mService = null;
-                        markServiceCreationFailed();
-                        return null;
-                    }
-                } catch (Exception e) {
-                    Slog.w(TAG, "Error checking service binder health: " + getServiceName(), e);
-                    mService = null;
-                    markServiceCreationFailed();
-                    return null;
+        synchronized (this) {
+            cached = mService;
+            if (cached != null && cached.asBinder() == binder) return cached;
+            if (!core.isCachedService(getServiceName(), binder)) return null;
+            try {
+                String stubClassName = getTClass().getName() + "$Stub";
+                Service connected = Reflector.on(stubClassName)
+                        .method("asInterface", IBinder.class).call(binder);
+                if (connected != null && core.isCachedService(getServiceName(), binder)) {
+                    mService = connected;
+                    return connected;
                 }
-                
-                final Service serviceRef = mService; 
-                try {
-                    serviceRef.asBinder().linkToDeath(new IBinder.DeathRecipient() {
-                        @Override
-                        public void binderDied() {
-                            try {
-                                if (serviceRef != null && serviceRef.asBinder() != null) {
-                                    serviceRef.asBinder().unlinkToDeath(this, 0);
-                                }
-                            } catch (Exception e) {
-                                Slog.w(TAG, "Error unlinking death recipient for " + getServiceName(), e);
-                            }
-                            mService = null;
-                            Slog.w(TAG, "Service died: " + getServiceName());
-                        }
-                    }, 0);
-                } catch (Exception e) {
-                    Slog.w(TAG, "Error linking death recipient for " + getServiceName(), e);
-                    
-                }
-                
-                Slog.d(TAG, "Successfully created service: " + getServiceName());
-                mServiceCreationFailed.set(false); 
-                mLastServiceCreationTime = currentTime; 
-            } else {
-                Slog.w(TAG, "Failed to create service instance for: " + getServiceName());
-                markServiceCreationFailed();
+            } catch (Exception failure) {
+                Slog.e(TAG, "Cannot create service interface: " + getServiceName(), failure);
             }
-            
-            return mService;
-        } catch (Throwable e) {
-            Slog.e(TAG, "Error creating service for " + getServiceName(), e);
-            markServiceCreationFailed();
             return null;
         }
     }
 
-    private void markServiceCreationFailed() {
-        mServiceCreationFailed.set(true);
-        mLastRetryTime = System.currentTimeMillis();
-    }
-    
-    
     public void clearServiceCache() {
-        mService = null;
-        Slog.d(TAG, "Cleared service cache for " + getServiceName());
-    }
-    
-    
-    public boolean isServiceHealthy() {
-        if (mService == null) {
-            return false;
+        Service old;
+        synchronized (this) {
+            old = mService;
+            mService = null;
         }
-        try {
-            return mService.asBinder().pingBinder() && mService.asBinder().isBinderAlive();
-        } catch (Exception e) {
-            Slog.w(TAG, "Service health check failed for " + getServiceName(), e);
-            return false;
-        }
+        NexBoxCore.get().invalidateService(getServiceName(), old == null ? null : old.asBinder());
     }
 
+    public boolean isServiceHealthy() {
+        Service cached = mService;
+        return cached != null && NexBoxCore.get().isCachedService(getServiceName(), cached.asBinder());
+    }
+
+    @SuppressWarnings("unchecked")
     private Class<Service> getTClass() {
-        return (Class<Service>) ((ParameterizedType) getClass().getGenericSuperclass()).getActualTypeArguments()[0];
+        return (Class<Service>) ((ParameterizedType) getClass().getGenericSuperclass())
+                .getActualTypeArguments()[0];
     }
 }

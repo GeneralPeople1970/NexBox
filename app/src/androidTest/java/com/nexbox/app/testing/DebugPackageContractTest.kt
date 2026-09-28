@@ -10,7 +10,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.zip.ZipFile
-import java.util.zip.ZipInputStream
 
 /** Read-only package smoke checks: no guest installation, settings, UI, or log mutations. */
 @RunWith(AndroidJUnit4::class)
@@ -51,16 +50,12 @@ class DebugPackageContractTest {
     }
 
     @Test
-    fun embeddedGuestGalleryIsAnApkWithoutInstallingIt() {
-        ZipInputStream(context.assets.open("nexbox-gallery-stub.apk")).use { archive ->
-            var manifestFound = false
-            var entry = archive.nextEntry
-            while (entry != null) {
-                if (entry.name == "AndroidManifest.xml") manifestFound = true
-                archive.closeEntry()
-                entry = archive.nextEntry
-            }
-            assertTrue("Embedded gallery asset lacks AndroidManifest.xml", manifestFound)
+    fun hostAssetsDoNotContainNestedApks() {
+        ZipFile(context.applicationInfo.sourceDir).use { apk ->
+            val nestedApks = apk.entries().asSequence().map { it.name }
+                .filter { it.startsWith("assets/") && it.endsWith(".apk", ignoreCase = true) }
+                .toList()
+            assertTrue("Unexpected APK assets: $nestedApks", nestedApks.isEmpty())
         }
     }
 }

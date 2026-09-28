@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.IEmpty;
+import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
@@ -44,6 +45,7 @@ public class ActiveServices {
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingPid());
         if (processRecord == null) {
+            if (GmsCompat.isCorePackage(serviceInfo.packageName)) return;
             throw new RuntimeException("Unable to create " + serviceInfo.name);
         }
         RunningServiceRecord runningServiceRecord = getOrCreateRunningServiceRecord(intent);
@@ -103,6 +105,7 @@ public class ActiveServices {
                 -1, Binder.getCallingPid());
 
         if (processRecord == null) {
+            if (GmsCompat.isCorePackage(serviceInfo.packageName)) return null;
             throw new RuntimeException("Unable to create " + serviceInfo.name);
         }
 

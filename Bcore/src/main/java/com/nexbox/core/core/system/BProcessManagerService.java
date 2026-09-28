@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.SystemClock;
 
 import java.io.File;
 import java.io.IOException;
@@ -17,9 +18,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.IBActivityThread;
+import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.core.env.BEnvironment;
 import com.nexbox.core.core.system.notification.BNotificationManagerService;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
@@ -44,6 +47,10 @@ public class BProcessManagerService implements ISystemService {
     private final Map<Integer, Map<String, ProcessRecord>> mProcessMap = new HashMap<>();
     private final List<ProcessRecord> mPidsSelfLocked = new ArrayList<>();
     private final Object mProcessLock = new Object();
+    private final GmsProcessRestartPolicy mGoogleRestarts = new GmsProcessRestartPolicy();
+    // Published only once PID and client are known. UID reads must not wait on mProcessLock:
+    // process startup holds it while making synchronous calls into the guest being started.
+    private final Map<Integer, ProcessRecord> mLiveIdentityProcesses = new ConcurrentHashMap<>();
 
     public static BProcessManagerService get() {
         return sBProcessManagerService;
@@ -71,6 +78,9 @@ public class BProcessManagerService implements ISystemService {
         ProcessRecord app;
         int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
         synchronized (mProcessLock) {
+            boolean google = GmsCompat.isCorePackage(packageName);
+            GmsProcessRestartPolicy.Key restartKey = new GmsProcessRestartPolicy.Key(
+                    packageName, processName, userId, user.createTime);
             Map<String, ProcessRecord> bProcess = mProcessMap.get(buid);
 
             if (bProcess == null) {
@@ -86,14 +96,17 @@ public class BProcessManagerService implements ISystemService {
                     if (app.initLock != null) {
                         app.initLock.block();
                     }
-                    if (app.bActivityThread != null) {
+                    if (app.bActivityThread != null && (!google || app.bActivityThread.asBinder().isBinderAlive())) {
                         Slog.d(TAG, "stage=reuseProcess package=" + packageName + " process=" + processName + " userId=" + userId + " pid=" + app.pid);
                         return app;
                     }
+                    if (google) onProcessDie(app);
                 }
+                if (google && rejectGoogleRestart(restartKey)) return null;
                 bpid = getUsingBPidL();
                 Slog.d(TAG, "init bUid = " + buid + ", bPid = " + bpid);
             }
+            if (google && rejectGoogleRestart(restartKey)) return null;
             if (bpid == -1) {
                 Slog.e(TAG, "stage=startProcessRejected reason=no_free_slot package=" + packageName + " userId=" + userId);
                 throw new RuntimeException("No processes available");
@@ -111,17 +124,56 @@ public class BProcessManagerService implements ISystemService {
             synchronized (mProcessMap) {
                 mProcessMap.put(buid, bProcess);
             }
-            if (!initAppProcessL(app)) {
-                
+            if (google) mGoogleRestarts.onStart(restartKey, SystemClock.elapsedRealtime());
+            boolean initialized;
+            try {
+                initialized = initAppProcessL(app);
+                if (google) initialized = initialized && app.bActivityThread != null
+                        && app.bActivityThread.asBinder().isBinderAlive() && app.appThread != null;
+            } catch (RuntimeException failure) {
+                if (!google) throw failure;
+                Slog.w(TAG, "stage=googleProcessInitFailed process=" + processName, failure);
+                initialized = false;
+            }
+            if (google) app.pid = getPid(NexBoxCore.getContext(), ProxyManifest.getProcessName(app.bpid));
+            if (!initialized) {
+                if (google) {
+                    mGoogleRestarts.onFailure(restartKey, SystemClock.elapsedRealtime());
+                    app.initLock.open();
+                    app.kill();
+                    cleanupStoppedGoogleProcess(app);
+                }
                 bProcess.remove(processName);
                 mPidsSelfLocked.remove(app);
                 app = null;
             } else {
                 app.pid = getPid(NexBoxCore.getContext(), ProxyManifest.getProcessName(app.bpid));
+                if (app.pid > 0 && app.bActivityThread != null && app.bActivityThread.asBinder().isBinderAlive()) {
+                    mLiveIdentityProcesses.put(app.pid, app);
+                }
                 Slog.i(TAG, "stage=processReady package=" + packageName + " process=" + processName + " userId=" + userId + " pid=" + app.pid + " slot=" + app.bpid);
             }
         }
         return app;
+    }
+
+    private boolean rejectGoogleRestart(GmsProcessRestartPolicy.Key key) {
+        long delay = mGoogleRestarts.remainingDelay(key, SystemClock.elapsedRealtime());
+        if (delay == 0) return false;
+        if (mGoogleRestarts.shouldLogRejection(key)) Slog.w(TAG, "stage=googleRestartDeferred package="
+                + key.packageName + " process=" + key.processName + " userId=" + key.userId
+                + " retryAfterMs=" + delay + (delay < 0 ? " circuit=open reset=explicit_package_stop" : ""));
+        return true;
+    }
+
+    /** A stale/dead client must not clear a replacement or initiate a retry from Binder IPC. */
+    public void onGoogleBinderDied(ProcessRecord record) {
+        if (record == null || !GmsCompat.isCorePackage(record.getPackageName())) return;
+        synchronized (mProcessLock) {
+            if (findProcessRecord(record.getPackageName(), record.processName, record.userId) == record) {
+                onProcessDie(record);
+            }
+        }
     }
 
     private int getUsingBPidL() {
@@ -217,11 +269,31 @@ public class BProcessManagerService implements ISystemService {
     }
 
     public void onProcessDie(ProcessRecord record) {
+        mLiveIdentityProcesses.remove(record.pid, record);
         synchronized (mProcessLock) {
+            // Death can arrive before startup publishes its PID; check again under its lock.
+            mLiveIdentityProcesses.remove(record.pid, record);
+            boolean wasTracked = mPidsSelfLocked.contains(record);
+            // Both a failed IPC and linkToDeath can report the same Google death. The second
+            // report must not remove the replacement's /proc state or consume another failure.
+            if (GmsCompat.isCorePackage(record.getPackageName()) && !wasTracked) return;
+            if (GmsCompat.isCorePackage(record.getPackageName())) {
+                synchronized (mProcessMap) {
+                    Map<String, ProcessRecord> processes = mProcessMap.get(processKey(record));
+                    if (processes == null || processes.get(record.processName) != record) {
+                        mPidsSelfLocked.remove(record);
+                        return;
+                    }
+                }
+            }
             record.kill();
             boolean current;
             synchronized (mProcessMap) {
                 current = removeIfCurrent(mProcessMap, processKey(record), record.processName, record);
+            }
+            if (current && wasTracked && GmsCompat.isCorePackage(record.getPackageName())) {
+                mGoogleRestarts.onFailure(new GmsProcessRestartPolicy.Key(record.getPackageName(),
+                        record.processName, record.userId, record.userGeneration), SystemClock.elapsedRealtime());
             }
             mPidsSelfLocked.remove(record);
 
@@ -257,15 +329,18 @@ public class BProcessManagerService implements ISystemService {
 
     public void killAllByPackageName(String packageName) {
         synchronized (mProcessLock) {
+            mGoogleRestarts.clearPackage(packageName, -1);
             synchronized (mPidsSelfLocked) {
                 List<ProcessRecord> tmp = new ArrayList<>(mPidsSelfLocked);
                 int appId = BPackageManagerService.get().getAppId(packageName);
                 for (ProcessRecord processRecord : mPidsSelfLocked) {
                     int appId1 = BUserHandle.getAppId(processRecord.buid);
                     if (appId == appId1) {
+                        mLiveIdentityProcesses.remove(processRecord.pid, processRecord);
                         mProcessMap.remove(processRecord.buid);
                         tmp.remove(processRecord);
                         processRecord.kill();
+                        cleanupStoppedGoogleProcess(processRecord);
                     }
                 }
                 mPidsSelfLocked.clear();
@@ -276,9 +351,12 @@ public class BProcessManagerService implements ISystemService {
 
     public void killUser(int userId) {
         synchronized (mProcessLock) {
+            mGoogleRestarts.clearUser(userId);
             for (ProcessRecord record : new ArrayList<>(mPidsSelfLocked)) {
                 if (record.userId != userId) continue;
+                mLiveIdentityProcesses.remove(record.pid, record);
                 record.kill();
+                cleanupStoppedGoogleProcess(record);
                 mPidsSelfLocked.remove(record);
                 synchronized (mProcessMap) {
                     removeIfCurrent(mProcessMap, processKey(record), record.processName, record);
@@ -289,12 +367,15 @@ public class BProcessManagerService implements ISystemService {
 
     public void killPackageAsUser(String packageName, int userId) {
         synchronized (mProcessLock) {
+            mGoogleRestarts.clearPackage(packageName, userId);
             int buid = BUserHandle.getUid(userId, BPackageManagerService.get().getAppId(packageName));
             Map<String, ProcessRecord> process = mProcessMap.get(buid);
             if (process == null)
                 return;
             for (ProcessRecord value : process.values()) {
+                mLiveIdentityProcesses.remove(value.pid, value);
                 value.kill();
+                cleanupStoppedGoogleProcess(value);
                 mPidsSelfLocked.remove(value);
             }
             mProcessMap.remove(buid);
@@ -394,6 +475,44 @@ public class BProcessManagerService implements ISystemService {
         }
     }
 
+    /** No guest-supplied package/UID is trusted, and host/system callers are not virtualized. */
+    public int resolveCallingUid(int callerPid) {
+        ProcessRecord caller = resolveLiveCaller(callerPid, null);
+        return caller == null ? -1 : caller.buid;
+    }
+
+    public AppConfig resolveProviderCaller(int callerPid, IBinder expectedProcessToken) {
+        if (expectedProcessToken == null) return null;
+        ProcessRecord caller = resolveLiveCaller(callerPid, expectedProcessToken);
+        return caller == null ? null : caller.getClientConfig();
+    }
+
+    private ProcessRecord resolveLiveCaller(int callerPid, IBinder expectedProcessToken) {
+        int hostUid = NexBoxCore.getHostUid();
+        int requesterPid = Binder.getCallingPid();
+        if (Binder.getCallingUid() != hostUid || requesterPid <= 0 || callerPid <= 0) {
+            throw new SecurityException("Guest caller lookup requires the container transport");
+        }
+        ProcessRecord requester = mLiveIdentityProcesses.get(requesterPid);
+        ProcessRecord caller = mLiveIdentityProcesses.get(callerPid);
+        if (!isLiveIdentityProcess(requester, hostUid) || !isLiveIdentityProcess(caller, hostUid)
+                || requester.userId != caller.userId || requester.userGeneration != caller.userGeneration
+                || (expectedProcessToken != null && caller != expectedProcessToken)) {
+            return null;
+        }
+        BUserInfo user = BUserManagerService.get().getUserInfo(requester.userId);
+        if (user == null || user.createTime != requester.userGeneration
+                || mLiveIdentityProcesses.get(requesterPid) != requester
+                || mLiveIdentityProcesses.get(callerPid) != caller) return null;
+        return caller;
+    }
+
+    private static boolean isLiveIdentityProcess(ProcessRecord record, int hostUid) {
+        return record != null && record.uid == hostUid && record.buid >= Process.FIRST_APPLICATION_UID
+                && record.userId >= 0 && record.userGeneration > 0L
+                && record.bActivityThread != null && record.bActivityThread.asBinder().isBinderAlive();
+    }
+
     private static String getProcessName(Context context, int pid) {
         String processName = null;
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
@@ -434,6 +553,14 @@ public class BProcessManagerService implements ISystemService {
 
     private static void removeProc(ProcessRecord record) {
         BzFileUtils.deleteDir(BEnvironment.getProcDir(record.bpid));
+    }
+
+    private static void cleanupStoppedGoogleProcess(ProcessRecord record) {
+        if (!GmsCompat.isCorePackage(record.getPackageName())) return;
+        // Intentional stops and failed attachment remove the record before linkToDeath runs.
+        // Clean now; its later callback must not touch a replacement in the same stub slot.
+        removeProc(record);
+        BXposedManagerService.get().onProcessDied(record.pid);
     }
 
     @Override

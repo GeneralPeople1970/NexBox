@@ -240,6 +240,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         private static void logRoute(String authority, String route, String callerPackage, int userId,
                 String providerPackage) {
             try {
+                if (!Slog.isLoggable(TAG, android.util.Log.DEBUG)) return;
                 Slog.d(TAG, "action=acquireProvider authority=" + authority + " route=" + route
                         + " caller=" + callerPackage + " virtualUser=" + userId
                         + " provider=" + providerPackage + " transportCaller=" + NexBoxCore.getHostPkg()
@@ -471,6 +472,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                             : existing == null ? connection.asBinder() : existing.getOriginalBinder();
                     Intent proxyIntent = activities.bindService(intent,
                             connectionBinder, resolvedType, userId);
+                    if (proxyIntent == null && com.nexbox.core.core.GmsCompat.isCorePackage(
+                            resolved.serviceInfo.packageName)) {
+                        // The Google crash circuit may reject a bind. Do not fall through to
+                        // the host's GMS or convert temporary unavailability into a guest crash.
+                        return 0;
+                    }
                     ComponentName proxyComponent = proxyIntent == null ? null : proxyIntent.getComponent();
                     if (proxyComponent == null || !ServiceBindingPolicy.isOrdinaryProxy(
                             proxyComponent.getPackageName(), proxyComponent.getClassName(), callerAfter,
@@ -837,7 +844,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 args[getPermissionIndex()] = null;
             }
 
-            if (BuildCompat.isU()) {
+            // These flags were introduced in Android 13, not Android 14 (U).
+            if (BuildCompat.isTiramisu()) {
                 int flagsIndex = args.length - 1;
                 int flags = (int)args[flagsIndex];
                 if((flags & RECEIVER_NOT_EXPORTED) == 0 && (flags & RECEIVER_EXPORTED) == 0){

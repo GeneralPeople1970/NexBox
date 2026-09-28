@@ -3,6 +3,7 @@ package com.nexbox.core.utils;
 import android.content.AttributionSource;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.Process;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -24,12 +25,30 @@ public class AttributionSourceUtils {
      * boundary check and preserves this platform version's complete fields and next chain.
      */
     public static Object copyForProviderCaller(Object source, String callerPackage, int callerUid) {
+        return copyProviderIdentity(source, callerPackage, callerUid, false, false);
+    }
+
+    /** Guest transports keep a declared tag but use the current sending guest, not its launcher. */
+    public static Object copyForGuestProviderCaller(Object source, String callerPackage, int callerUid) {
+        return copyProviderIdentity(source, callerPackage, callerUid, true, false);
+    }
+
+    public static Object copyForGuestOnewayProviderCaller(Object source, String callerPackage, int callerUid) {
+        return copyProviderIdentity(source, callerPackage, callerUid, true, true);
+    }
+
+    public static Object copyForOnewayProviderCaller(Object source, String callerPackage, int callerUid) {
+        return copyProviderIdentity(source, callerPackage, callerUid, false, true);
+    }
+
+    private static Object copyProviderIdentity(Object source, String callerPackage, int callerUid,
+            boolean guest, boolean unknownPid) {
         if (!(source instanceof AttributionSource)
                 || !"android.content.AttributionSource".equals(source.getClass().getName())) {
             throw new IllegalArgumentException("Expected a platform AttributionSource identity");
         }
         if (callerPackage == null || callerPackage.isEmpty() || callerUid < 0) {
-            throw new IllegalArgumentException("A real provider caller identity is required");
+            throw new IllegalArgumentException("A provider caller identity is required");
         }
         try {
             if (BRAttributionSource.get(source)._check_mAttributionSourceState() == null) {
@@ -75,15 +94,30 @@ public class AttributionSourceUtils {
             attributionTag.setAccessible(true);
             uid.setInt(copiedState, callerUid);
             packageName.set(copiedState, callerPackage);
-            // A guest attribution tag is not declared by the host package. All other fields,
-            // including PID, token, deviceId, renounced permissions and every next node, remain.
-            attributionTag.set(copiedState, null);
+            AttributionSource original = (AttributionSource) source;
+            String tag = guest && callerPackage.equals(original.getPackageName())
+                    ? original.getAttributionTag() : null;
+            attributionTag.set(copiedState, tag);
+            // A forwarded guest head may still carry the previous hop's PID. Never copy that
+            // PID into a new outgoing hop. Preserve an unspecified PID (also needed by oneway
+            // calls); older Android State layouts have no PID field.
+            if (guest || unknownPid) {
+                try {
+                    Field pid = stateType.getField("pid");
+                    if (pid.getType() != int.class) throw new IllegalStateException("Unexpected attribution PID type");
+                    pid.setAccessible(true);
+                    if (unknownPid) pid.setInt(copiedState, -1); // Platform INVALID_PID for oneway.
+                    else if (pid.getInt(copiedState) > 0) pid.setInt(copiedState, Process.myPid());
+                } catch (NoSuchFieldException ignored) { }
+            }
+            // Token, deviceId, renounced permissions and every next node remain unchanged.
 
             Constructor<?> constructor = source.getClass().getDeclaredConstructor(stateType);
             constructor.setAccessible(true);
             AttributionSource copy = (AttributionSource) constructor.newInstance(copiedState);
             if (copy == source || copy.getUid() != callerUid
-                    || !callerPackage.equals(copy.getPackageName()) || copy.getAttributionTag() != null
+                    || !callerPackage.equals(copy.getPackageName())
+                    || !java.util.Objects.equals(tag, copy.getAttributionTag())
                     || BRAttributionSource.get(copy).mAttributionSourceState() != copiedState) {
                 throw new IllegalStateException("Mapped provider identity failed read-back verification");
             }

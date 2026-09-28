@@ -1,6 +1,6 @@
 package com.nexbox.app.view.spoof
 
-import androidx.activity.compose.BackHandler
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,8 +27,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.NavBackStackEntry
+import androidx.lifecycle.Lifecycle
 import com.nexbox.app.R
 import com.nexbox.app.data.CloneInstallCoordinator
 import com.nexbox.app.data.CloneTarget
@@ -46,13 +51,16 @@ import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
 import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.ui.NexBoxNavHost
+import com.nexbox.app.ui.popFrom
+import com.nexbox.app.ui.navigation.NexBoxBackGuard
+import com.nexbox.app.ui.navigation.nexBoxComposable
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.nexbox.core.fake.device.DeviceSpoofManager
-import com.nexbox.core.fake.device.SimProfile
 
 private enum class DeviceEditorPage { MAIN, PARAMETERS, SIM, SCOPE }
 
@@ -65,6 +73,7 @@ fun DeviceSpoofingScreen(
     expectedGeneration: Long? = null,
     onBack: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var draft by rememberSaveable(userId, packageName, expectedGeneration, stateSaver = DeviceProfileDraftSaver) {
         mutableStateOf<DeviceProfileDraft?>(null)
@@ -76,7 +85,9 @@ fun DeviceSpoofingScreen(
         mutableStateOf<DeviceProfileDraft?>(null)
     }
     var defaults by remember(userId, packageName) { mutableStateOf<DeviceProfileDraft?>(null) }
-    var page by rememberSaveable(userId, packageName) { mutableStateOf(DeviceEditorPage.MAIN) }
+    val editorNavigation = rememberNavController()
+    val editorEntry by editorNavigation.currentBackStackEntryAsState()
+    val page = editorEntry?.destination?.route?.let(DeviceEditorPage::valueOf) ?: DeviceEditorPage.MAIN
     var confirmLeave by rememberSaveable(userId, packageName) { mutableStateOf(false) }
     var error by rememberSaveable(userId, packageName) { mutableStateOf<Int?>(null) }
     var busy by remember(userId, packageName) { mutableStateOf(false) }
@@ -128,10 +139,12 @@ fun DeviceSpoofingScreen(
 
     fun leavePage() {
         confirmLeave = false
-        if (page != DeviceEditorPage.MAIN) page = DeviceEditorPage.MAIN else onBack()
+        if (page != DeviceEditorPage.MAIN) editorNavigation.popBackStack() else onBack()
     }
 
-    fun requestBack() {
+    fun requestBack(source: NavBackStackEntry) {
+        if (editorNavigation.currentBackStackEntry != source ||
+            !source.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         if (busy) return
         val checkpoint = if (page != DeviceEditorPage.MAIN) detailCheckpoint else saved
         val current = draft
@@ -191,6 +204,10 @@ fun DeviceSpoofingScreen(
     fun randomize() {
         val current = draft ?: return
         if (busy) return
+        if (page == DeviceEditorPage.SIM && (!current.base.simProfile.enabled || current.base.simProfile.cards.isEmpty())) {
+            Toast.makeText(context, R.string.sim_random_requires_card, Toast.LENGTH_SHORT).show()
+            return
+        }
         busy = true
         error = null
         scope.launch {
@@ -206,7 +223,7 @@ fun DeviceSpoofingScreen(
                         }
                     }
                     when (page) {
-                        DeviceEditorPage.SIM -> current.withSim(SimProfile.randomized())
+                        DeviceEditorPage.SIM -> current.withSim(current.base.simProfile.randomizedCards())
                         DeviceEditorPage.PARAMETERS -> current.copy(
                             serial = DeviceSpoofManager.generateRandomSerial(),
                             imei = DeviceSpoofManager.generateRandomImei(),
@@ -229,125 +246,135 @@ fun DeviceSpoofingScreen(
         }
     }
 
-    if (page == DeviceEditorPage.SCOPE && packageName == null) {
-        DeviceScopeScreen(userId, generation, onBack = { page = DeviceEditorPage.MAIN })
-        return
-    }
-
-    BackHandler { requestBack() }
-    Scaffold(topBar = {
-        NexBoxTopAppBar(
-            title = if (page == DeviceEditorPage.MAIN && !appLabel.isNullOrBlank()) appLabel else stringResource(when (page) {
-                DeviceEditorPage.PARAMETERS -> R.string.device_more_parameters
-                DeviceEditorPage.SIM -> R.string.device_sim_cards
-                else -> R.string.device_spoofing
-            }),
-            onBack = ::requestBack
-        )
-    }) { padding ->
-        val current = draft
-        if (current == null) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                if (busy) CircularProgressIndicator() else Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
-                ) {
-                    Text(stringResource(error ?: R.string.device_profile_load_failed))
-                    TextButton(onClick = { loadAttempt++ }) { Text(stringResource(R.string.device_profile_retry)) }
-                }
-            }
-        } else {
-            Column(
-                Modifier.fillMaxSize().padding(padding)
-                    .verticalScroll(when (page) {
-                        DeviceEditorPage.PARAMETERS -> detailScroll
-                        DeviceEditorPage.SIM -> simScroll
-                        else -> mainScroll
-                    })
-                    .padding(NexBoxSpacing.screenPadding),
-                verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
-            ) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (page == DeviceEditorPage.MAIN) {
-                    DeviceValueField(stringResource(R.string.device_manufacturer_label), current.manufacturer, !busy) {
-                        draft = current.copy(manufacturer = it)
-                    }
-                    DeviceValueField(stringResource(R.string.device_model_label), current.model, !busy) {
-                        draft = current.copy(model = it)
-                    }
-                    DeviceValueField(stringResource(R.string.device_spoofing_android_id), current.androidId, !busy) {
-                        draft = current.copy(androidId = it)
-                    }
-                }
-
-                if (page == DeviceEditorPage.PARAMETERS) {
-                    val build = remember(current.manufacturer, current.model, current.base) { current.toProfile(userId) }
-                    DeviceValueField(stringResource(R.string.device_brand), build.brand, readOnly = true)
-                    DeviceValueField(stringResource(R.string.device_code), build.device, readOnly = true)
-                    DeviceValueField(stringResource(R.string.device_product), build.effectiveProduct(), readOnly = true)
-                    DeviceValueField(stringResource(R.string.device_fingerprint), build.effectiveFingerprint(),
-                        readOnly = true, singleLine = false)
-                    DeviceValueField(stringResource(R.string.device_serial), current.serial, !busy) {
-                        draft = current.copy(serial = it)
-                    }
-                    DeviceValueField("IMEI", current.imei, !busy, keyboardType = KeyboardType.Number) {
-                        draft = current.copy(imei = it)
-                    }
-                    DeviceValueField(stringResource(R.string.device_mac), current.macAddress, !busy) {
-                        draft = current.copy(macAddress = it)
-                    }
-                    DeviceValueField("OAID", current.oaid, !busy) { draft = current.copy(oaid = it) }
-                } else if (page == DeviceEditorPage.SIM) {
-                    SimProfileEditor(current.base.simProfile, enabled = !busy) { draft = current.withSim(it) }
+    // Draft/checkpoints stay above the nested entries. The covered MAIN page remains a real
+    // preview during back; seeking or cancelling never mutates page selection or saves data.
+    NexBoxNavHost(editorNavigation, Modifier.fillMaxSize(), startDestination = DeviceEditorPage.MAIN.name) {
+        DeviceEditorPage.entries.forEach { editorPage ->
+            nexBoxComposable(editorPage.name) { entry ->
+                if (editorPage == DeviceEditorPage.SCOPE && packageName == null) {
+                    DeviceScopeScreen(userId, generation, onBack = { editorNavigation.popFrom(entry) })
                 } else {
-                    NexBoxCard {
-                        NexBoxNavRow(Icons.Default.SimCard, stringResource(R.string.device_sim_cards), onClick = {
-                            if (!busy) {
-                                detailCheckpoint = current
-                                page = DeviceEditorPage.SIM
-                                error = null
+                    val checkpoint = if (editorPage != DeviceEditorPage.MAIN) detailCheckpoint else saved
+                    val dirty = draft?.let { !it.sameValues(checkpoint) } == true
+                    NexBoxBackGuard(blocked = busy || dirty, allowPreview = !busy, onBlocked = { requestBack(entry) })
+                    Scaffold(topBar = {
+                        NexBoxTopAppBar(
+                            title = if (editorPage == DeviceEditorPage.MAIN && !appLabel.isNullOrBlank()) appLabel else stringResource(when (editorPage) {
+                                DeviceEditorPage.PARAMETERS -> R.string.device_more_parameters
+                                DeviceEditorPage.SIM -> R.string.device_sim_cards
+                                else -> R.string.device_spoofing
+                            }),
+                            onBack = { requestBack(entry) }
+                        )
+                    }) { padding ->
+                        val current = draft
+                        if (current == null) {
+                            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                                if (busy) CircularProgressIndicator() else Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
+                                ) {
+                                    Text(stringResource(error ?: R.string.device_profile_load_failed))
+                                    TextButton(onClick = { loadAttempt++ }) { Text(stringResource(R.string.device_profile_retry)) }
+                                }
                             }
-                        })
-                        NexBoxNavRow(Icons.Default.Tune, stringResource(R.string.device_more_parameters),
-                            showDivider = false, onClick = {
-                            if (!busy) {
-                                detailCheckpoint = current
-                                page = DeviceEditorPage.PARAMETERS
-                                error = null
-                            }
-                        })
-                    }
-                    if (packageName == null) NexBoxCard {
-                        NexBoxNavRow(Icons.Default.Apps, stringResource(R.string.device_random_scope),
-                            showDivider = false, onClick = {
-                                if (!busy) page = DeviceEditorPage.SCOPE
-                            })
-                    }
-                }
+                        } else {
+                            Column(
+                                Modifier.fillMaxSize().padding(padding)
+                                    .verticalScroll(when (editorPage) {
+                                        DeviceEditorPage.PARAMETERS -> detailScroll
+                                        DeviceEditorPage.SIM -> simScroll
+                                        else -> mainScroll
+                                    })
+                                    .padding(NexBoxSpacing.screenPadding),
+                                verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
+                            ) {
+                                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (editorPage == DeviceEditorPage.MAIN) {
+                                    DeviceValueField(stringResource(R.string.device_manufacturer_label), current.manufacturer, !busy) {
+                                        draft = current.copy(manufacturer = it)
+                                    }
+                                    DeviceValueField(stringResource(R.string.device_model_label), current.model, !busy) {
+                                        draft = current.copy(model = it)
+                                    }
+                                    DeviceValueField(stringResource(R.string.device_spoofing_android_id), current.androidId, !busy) {
+                                        draft = current.copy(androidId = it)
+                                    }
+                                }
 
-                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)) {
-                    OutlinedButton(onClick = ::randomize, enabled = !busy, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.device_randomize_ids))
-                    }
-                    OutlinedButton(onClick = {
-                        defaults?.let {
-                            draft = when (page) {
-                                DeviceEditorPage.SIM -> current.withSim(it.base.simProfile)
-                                DeviceEditorPage.PARAMETERS -> current.copy(serial = it.serial, imei = it.imei,
-                                    macAddress = it.macAddress, oaid = it.oaid)
-                                else -> it
+                                if (editorPage == DeviceEditorPage.PARAMETERS) {
+                                    val build = remember(current.manufacturer, current.model, current.base) { current.toProfile(userId) }
+                                    DeviceValueField(stringResource(R.string.device_brand), build.brand, readOnly = true)
+                                    DeviceValueField(stringResource(R.string.device_code), build.device, readOnly = true)
+                                    DeviceValueField(stringResource(R.string.device_product), build.effectiveProduct(), readOnly = true)
+                                    DeviceValueField(stringResource(R.string.device_fingerprint), build.effectiveFingerprint(),
+                                        readOnly = true, singleLine = false)
+                                    DeviceValueField(stringResource(R.string.device_serial), current.serial, !busy) {
+                                        draft = current.copy(serial = it)
+                                    }
+                                    DeviceValueField("IMEI", current.imei, !busy, keyboardType = KeyboardType.Number) {
+                                        draft = current.copy(imei = it)
+                                    }
+                                    DeviceValueField(stringResource(R.string.device_mac), current.macAddress, !busy) {
+                                        draft = current.copy(macAddress = it)
+                                    }
+                                    DeviceValueField("OAID", current.oaid, !busy) { draft = current.copy(oaid = it) }
+                                } else if (editorPage == DeviceEditorPage.SIM) {
+                                    SimProfileEditor(current.base.simProfile, enabled = !busy) { draft = current.withSim(it) }
+                                } else {
+                                    NexBoxCard {
+                                        NexBoxNavRow(Icons.Default.SimCard, stringResource(R.string.device_sim_cards), onClick = {
+                                            if (!busy) {
+                                                detailCheckpoint = current
+                                                editorNavigation.navigate(DeviceEditorPage.SIM.name) { launchSingleTop = true }
+                                                error = null
+                                            }
+                                        })
+                                        NexBoxNavRow(Icons.Default.Tune, stringResource(R.string.device_more_parameters),
+                                            showDivider = false, onClick = {
+                                            if (!busy) {
+                                                detailCheckpoint = current
+                                                editorNavigation.navigate(DeviceEditorPage.PARAMETERS.name) { launchSingleTop = true }
+                                                error = null
+                                            }
+                                        })
+                                    }
+                                    if (packageName == null) NexBoxCard {
+                                        NexBoxNavRow(Icons.Default.Apps, stringResource(R.string.device_random_scope),
+                                            showDivider = false, onClick = {
+                                                if (!busy) editorNavigation.navigate(DeviceEditorPage.SCOPE.name) { launchSingleTop = true }
+                                            })
+                                    }
+                                }
+
+                                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)) {
+                                    OutlinedButton(onClick = ::randomize, enabled = !busy, modifier = Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.device_randomize_ids))
+                                    }
+                                    OutlinedButton(onClick = {
+                                        defaults?.let {
+                                            draft = when (editorPage) {
+                                                DeviceEditorPage.SIM -> current.withSim(it.base.simProfile)
+                                                DeviceEditorPage.PARAMETERS -> current.copy(serial = it.serial, imei = it.imei,
+                                                    macAddress = it.macAddress, oaid = it.oaid)
+                                                else -> it
+                                            }
+                                            error = null
+                                            NexLog.i("DeviceProfile", "action=resetEditor userId=$userId draftOnly=true")
+                                        }
+                                    }, enabled = !busy && defaults != null, modifier = Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.device_spoofing_reset_to_default))
+                                    }
+                                }
+                                Button(onClick = { save() }, enabled = !busy && !current.sameValues(saved),
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text(stringResource(R.string.device_spoofing_accept_change))
+                                }
                             }
-                            error = null
-                            NexLog.i("DeviceProfile", "action=resetEditor userId=$userId draftOnly=true")
                         }
-                    }, enabled = !busy && defaults != null, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.device_spoofing_reset_to_default))
                     }
-                }
-                Button(onClick = { save() }, enabled = !busy && !current.sameValues(saved),
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.device_spoofing_accept_change))
+
                 }
             }
         }

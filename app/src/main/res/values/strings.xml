@@ -13,45 +13,28 @@
     <!-- App List -->
     <string name="search_apps_hint">Search name</string>
     <string name="user_prefix">User group %d</string>
-    <string name="launch_app">Launch App</string>
     <string name="fake_location">Fake Location</string>
     <string name="fake_location_pick">Pick fake location</string>
     <string name="device_spoofing">Device Spoofing</string>
     <string name="nexbox_gallery_title">Gallery</string>
-    <string name="nexbox_gallery_choose_user">Choose profile</string>
     <string name="nexbox_gallery_refresh">Refresh</string>
-    <string name="nexbox_gallery_open_guest">Open Guest App</string>
     <string name="nexbox_gallery_delete">Delete</string>
-    <string name="nexbox_gallery_empty">No photos or videos</string>
     <string name="nexbox_gallery_importing">Importing media…</string>
     <string name="nexbox_gallery_import_empty">No media was shared to NexBox</string>
     <string name="nexbox_gallery_import_failed">Import failed</string>
-    <string name="nexbox_gallery_imported_count">Imported %1$d item(s)</string>
-    <string name="nexbox_gallery_open_guest_failed">Could not open the guest gallery app</string>
     <string name="nexbox_gallery_item_missing">This media item is no longer available</string>
     <string name="nexbox_gallery_delete_failed">Could not delete this media item</string>
-    <string name="nexbox_gallery_share_to_app">Share to app</string>
-    <string name="nexbox_gallery_share_no_targets">No app inside NexBox can receive this media</string>
     <string name="nexbox_gallery_share_failed">Could not share this media</string>
     <string name="nexbox_gallery_share_label">Send to NexBox Gallery</string>
     <string name="nexbox_gallery_video_badge">VIDEO</string>
-    <string name="device_spoofing_summary">Device information for cloned apps</string>
-    <string name="device_spoofing_manufacturer">Manufacturer</string>
-    <string name="device_spoofing_model">Model</string>
     <string name="device_spoofing_android_id">Android ID</string>
     <string name="device_spoofing_accept_change">Save Changes</string>
     <string name="device_spoofing_reset_to_default">Restore defaults</string>
-    <string name="device_spoofing_saved">Saved</string>
-    <string name="device_spoofing_reset">Defaults restored</string>
     <string name="device_spoofing_esim">eSIM support</string>
     <string name="device_spoofing_esim_summary">Pretend to be a device that supports eSIM</string>
     <string name="device_spoofing_invalid_android_id">Android ID must be 16 hexadecimal characters</string>
     <string name="device_spoofing_fill_required">Device Manufacturer and Device Model are required</string>
-    <string name="device_spoofing_app_custom">Custom Device Profile</string>
-    <string name="device_spoofing_app_random">Randomize device parameters</string>
     <string name="device_spoofing_app_random_success">Device parameters updated</string>
-    <string name="set_location">Set Fake Location Successfully: %1$s - %2$s</string>
-    <string name="close_fake_location">Disable FakeLocation</string>
     <string name="module_setting">Xposed Modules</string>
     <string name="hide_root">Hide Root</string>
     <string name="hide_root_summary">Hide root and debug traces</string>
@@ -60,7 +43,6 @@
     <string name="permission_setting">Setting</string>
     <string name="no_reminders">No Reminders</string>
     <string name="is_stop">%s is Stopped</string>
-    <string name="app_freeze_now">Freeze Now</string>
     <string name="app_clear">Clear Data</string>
 
     <string name="app_clear_hint">Clear Data for %s?</string>
@@ -107,16 +89,11 @@
 
     <!-- Profiles -->
     <string name="empty_no_profile">No cloned apps</string>
-    <string name="no_user_profile_title">No user groups</string>
-    <string name="no_user_profile_message">No cloned apps</string>
     <string name="load_failed">Could not load: %s</string>
 
     <!-- Fake location -->
     <string name="fake_location_coords">Longitude: %1$s, Latitude: %2$s</string>
-    <string name="fake_location_applied_count">Applied to %d cloned app(s)</string>
-    <string name="fake_location_no_app">No cloned app in this profile yet</string>
 
     <!-- Xposed module manager -->
-    <string name="xp_no_modules_found">No Xposed module installed</string>
     <string name="xp_refresh">Refresh</string>
 </resources>

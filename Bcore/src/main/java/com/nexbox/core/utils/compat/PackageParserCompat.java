@@ -23,6 +23,10 @@ public class PackageParserCompat {
     }
 
     public static void collectCertificates(PackageParser parser, Package p, int flags) throws Throwable {
-        BRPackageParserPie.getWithException().collectCertificates(p, true);
+        collectCertificates(parser, p, flags, true);
+    }
+
+    public static void collectCertificates(PackageParser parser, Package p, int flags, boolean skipVerify) throws Throwable {
+        BRPackageParserPie.getWithException().collectCertificates(p, skipVerify);
     }
 }

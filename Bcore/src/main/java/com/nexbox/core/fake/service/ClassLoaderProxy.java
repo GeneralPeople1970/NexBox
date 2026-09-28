@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -18,6 +19,7 @@ import java.util.Map;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.fake.hook.ClassInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
@@ -58,6 +60,14 @@ public class ClassLoaderProxy extends ClassInvocationStub {
         return false;
     }
 
+    private static Object invokeGoogleOriginal(Object who, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(who, args);
+        } catch (InvocationTargetException failure) {
+            throw failure.getCause() == null ? failure : failure.getCause();
+        }
+    }
+
     
     private void initializeFallbackClassLoaders() {
         try {
@@ -95,6 +105,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
     public static class LoadClass extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (GmsCompat.isCorePackage(BActivityThread.getAppPackageName())) return invokeGoogleOriginal(who, method, args);
             String className = (String) args[0];
             boolean resolve = args.length > 1 ? (Boolean) args[1] : false;
             
@@ -142,6 +153,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
     public static class FindClass extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (GmsCompat.isCorePackage(BActivityThread.getAppPackageName())) return invokeGoogleOriginal(who, method, args);
             String className = (String) args[0];
             
             
@@ -188,6 +200,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
     public static class ForName extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (GmsCompat.isCorePackage(BActivityThread.getAppPackageName())) return invokeGoogleOriginal(who, method, args);
             String className = (String) args[0];
             
             
@@ -234,6 +247,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
     public static class OpenDexFile extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (GmsCompat.isCorePackage(BActivityThread.getAppPackageName())) return invokeGoogleOriginal(who, method, args);
             String sourceFile = (String) args[0];
             
             
@@ -265,6 +279,7 @@ public class ClassLoaderProxy extends ClassInvocationStub {
     public static class LoadDexFile extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (GmsCompat.isCorePackage(BActivityThread.getAppPackageName())) return invokeGoogleOriginal(who, method, args);
             try {
                 return method.invoke(who, args);
             } catch (Exception e) {

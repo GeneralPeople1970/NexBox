@@ -6,6 +6,7 @@ import com.nexbox.app.app.App
 import com.nexbox.app.util.NexLog
 import java.util.concurrent.CancellationException
 import com.nexbox.core.fake.frameworks.BUserManager
+import org.json.JSONObject
 
 /** Host preferences belong to a profile generation, never to a recyclable numeric id alone. */
 object FakeLocationPrefs {
@@ -62,8 +63,17 @@ internal data class SavedFakeLocation(
     val enabled: Boolean = false,
     val point: FakeLocationPoint? = null,
     // null migrates the old all-app behaviour once. An empty set is an explicit empty scope.
-    val scopePackages: Set<String>? = null
+    val scopePackages: Set<String>? = null,
+    val appLocations: Map<String, SavedAppFakeLocation> = emptyMap()
 )
+
+/** An explicit disabled override must not fall back to an enabled group location. */
+internal data class SavedAppFakeLocation(
+    val enabled: Boolean = false,
+    val point: FakeLocationPoint? = null
+) {
+    val isValid: Boolean get() = point?.isValid != false && (!enabled || point != null)
+}
 
 internal interface FakeLocationStateStore {
     fun read(userId: Int, createTime: Long): SavedFakeLocation
@@ -80,19 +90,46 @@ internal class FakeLocationPreferenceStore(private val preferences: SharedPrefer
         val lon = (values["${prefix}lon"] as? String)?.toDoubleOrNull()
         val point = if (lat != null && lon != null) FakeLocationPoint(lat, lon).takeIf { it.isValid } else null
         val scopePackages = (values["${prefix}scope"] as? Set<*>)?.mapNotNull { it as? String }?.toSet()
+        val appLocations = values["${prefix}apps"]?.let { stored ->
+            check(stored is String) { "Invalid saved app locations" }
+            val entries = JSONObject(stored)
+            entries.keys().asSequence().associateWith { packageName ->
+                check(packageName.isNotBlank()) { "Invalid saved location package" }
+                val entry = entries.getJSONObject(packageName)
+                val appPoint = if (entry.has("lat") || entry.has("lon")) {
+                    FakeLocationPoint(entry.getString("lat").toDouble(), entry.getString("lon").toDouble())
+                } else null
+                SavedAppFakeLocation(entry.getBoolean("enabled"), appPoint).also {
+                    check(it.isValid) { "Invalid saved app location" }
+                }
+            }
+        }.orEmpty()
         SavedFakeLocation(enabled = values["${prefix}enabled"] as? Boolean ?: false,
-            point = point, scopePackages = scopePackages)
+            point = point, scopePackages = scopePackages, appLocations = appLocations)
     }
 
     override fun save(userId: Int, createTime: Long, state: SavedFakeLocation): Boolean {
-        if (userId < 0 || createTime <= 0 || state.point?.isValid == false) return false
+        if (userId < 0 || createTime <= 0 || state.point?.isValid == false ||
+            state.appLocations.any { (packageName, location) -> packageName.isBlank() || !location.isValid }) return false
         val prefix = prefix(userId, createTime)
-        val keys = setOf("${prefix}enabled", "${prefix}lat", "${prefix}lon", "${prefix}scope")
+        val appLocations = JSONObject().apply {
+            state.appLocations.toSortedMap().forEach { (packageName, location) ->
+                put(packageName, JSONObject().apply {
+                    put("enabled", location.enabled)
+                    location.point?.let { point ->
+                        put("lat", point.latitude.toString())
+                        put("lon", point.longitude.toString())
+                    }
+                })
+            }
+        }.toString()
+        val keys = setOf("${prefix}enabled", "${prefix}lat", "${prefix}lon", "${prefix}scope", "${prefix}apps")
         return editChecked(keys) {
             putBoolean("${prefix}enabled", state.enabled)
             putString("${prefix}lat", state.point?.latitude?.toString())
             putString("${prefix}lon", state.point?.longitude?.toString())
             putStringSet("${prefix}scope", state.scopePackages?.toSet())
+            putString("${prefix}apps", appLocations)
         }
     }
 

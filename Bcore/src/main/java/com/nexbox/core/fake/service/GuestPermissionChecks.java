@@ -19,7 +19,7 @@ import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.fake.frameworks.BPackageManager;
 import com.nexbox.core.utils.Slog;
 
-/** The current guest's manifest intersects the real host's permission result, never a blanket grant. */
+/** Manifest + host grants, with narrow Google exceptions backed by enabled virtual data sources. */
 final class GuestPermissionChecks {
     private static final String TAG = "GuestPermissionChecks";
     private static final AtomicBoolean CACHES_CONFIGURED = new AtomicBoolean();
@@ -56,6 +56,11 @@ final class GuestPermissionChecks {
 
         String permission = (String) args[layout.permission];
         ManifestSnapshot manifest = manifest(configuration);
+        if (GooglePermissionCompat.hasVirtualGrant(configuration.packageName,
+                manifest == null ? null : manifest.requested, permission)) {
+            logResult(backend, permission, identity, "google_virtual_backend", PackageManager.PERMISSION_GRANTED);
+            return PackageManager.PERMISSION_GRANTED;
+        }
         Object[] hostQuery = PermissionCheckPolicy.mapCurrentGuest(layout, args, identity);
         int result = PermissionCheckPolicy.checkDeclared(manifest == null ? null : manifest.requested,
                 permission, () -> (Integer) invokeOriginal(service, method, hostQuery));

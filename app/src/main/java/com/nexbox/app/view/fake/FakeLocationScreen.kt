@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
-import com.nexbox.app.ui.components.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.nexbox.app.ui.components.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +45,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -66,6 +64,7 @@ import com.nexbox.app.data.MapTilePreferences
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxTopAppBar
+import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.ui.theme.LocalNexBoxDarkTheme
 import java.util.Locale
@@ -89,39 +88,53 @@ private const val DEFAULT_LON = 116.4074
 fun FakeLocationScreen(
     userId: Int = 0,
     onBack: () -> Unit = {},
-    onOpenScope: () -> Unit = {},
-    onCloneApps: () -> Unit = {}
+    onOpenScope: () -> Unit = {}
 ) {
     // 玻璃采样由 NavDestination.routeAllowsGlass 在外壳层统一关闭。此处不再重复提供：
     // 导航栏是内容的兄弟节点，页面内的 provider 覆盖不到它。
-    FakeLocationContent(userId, onBack, onOpenScope, onCloneApps)
+    FakeLocationContent(userId = userId, onBack = onBack, onOpenScope = onOpenScope)
+}
+
+/** A separate navigation destination, sharing the map editor but never the group's saved point. */
+@Composable
+fun FakeLocationAppScreen(
+    userId: Int,
+    packageName: String,
+    appLabel: String? = null,
+    expectedGeneration: Long,
+    onBack: () -> Unit = {}
+) {
+    FakeLocationContent(userId = userId, packageName = packageName, appLabel = appLabel,
+        expectedGeneration = expectedGeneration, onBack = onBack)
 }
 
 @Composable
 private fun FakeLocationContent(
     userId: Int,
+    packageName: String? = null,
+    appLabel: String? = null,
+    expectedGeneration: Long? = null,
     onBack: () -> Unit,
-    onOpenScope: () -> Unit,
-    onCloneApps: () -> Unit
+    onOpenScope: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val repo = remember { FakeLocationRepository() }
     val scope = rememberCoroutineScope()
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val refreshLifecycle = rememberPageRefreshLifecycle()
 
     // Keep a draft selection when appearance, navigation or configuration changes.
-    val latState = rememberSaveable(userId) { mutableStateOf(DEFAULT_LAT) }
-    val lonState = rememberSaveable(userId) { mutableStateOf(DEFAULT_LON) }
-    var restoredSelection by rememberSaveable(userId) { mutableStateOf(false) }
-    var enabled by rememberSaveable(userId) { mutableStateOf(false) }
-    var noClonedApps by rememberSaveable(userId) { mutableStateOf(false) }
-    var showCloneGuide by rememberSaveable(userId) { mutableStateOf(false) }
-    var showScopeGuide by rememberSaveable(userId) { mutableStateOf(false) }
-    var restoring by remember(userId) { mutableStateOf(true) }
-    var profileRefresh by remember(userId) { mutableIntStateOf(0) }
-    var serviceUnavailable by rememberSaveable(userId) { mutableStateOf(false) }
-    var restoredIdentity by rememberSaveable(userId) { mutableLongStateOf(0L) }
-    val busy = remember(userId) { mutableStateOf(false) }
+    val latState = rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(DEFAULT_LAT) }
+    val lonState = rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(DEFAULT_LON) }
+    var restoredSelection by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
+    var enabled by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
+    var noClonedApps by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
+    var selectedInScope by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(true) }
+    var independent by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
+    var restoring by remember(userId, packageName, expectedGeneration) { mutableStateOf(true) }
+    var profileRefresh by remember(userId, packageName, expectedGeneration) { mutableIntStateOf(0) }
+    var serviceUnavailable by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
+    var restoredIdentity by rememberSaveable(userId, packageName, expectedGeneration) { mutableLongStateOf(0L) }
+    val busy = remember(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     val mapPreferences = remember(context.applicationContext) { MapTilePreferences(context) }
     var mapSettings by remember { mutableStateOf(mapPreferences.read()) }
     val darkTheme = LocalNexBoxDarkTheme.current
@@ -132,9 +145,11 @@ private fun FakeLocationContent(
     var sourceSaveFailed by remember { mutableStateOf(false) }
     var mapUnavailable by remember { mutableStateOf(false) }
     var receivedTile by remember { mutableStateOf(false) }
+    var reportedTileFailure by remember { mutableStateOf(false) }
     var retryToken by remember { mutableLongStateOf(0L) }
 
-    val mapView = remember(context, userId) {
+    val mapView = remember(context, userId, packageName, expectedGeneration) {
+        MapConfiguration.ensureConfigured(context)
         MapView(context).apply {
             setTileSource(mapSource.asTileSource())
             setMultiTouchControls(true)
@@ -149,19 +164,23 @@ private fun FakeLocationContent(
     }
 
     // Restore only the saved scope. Newly cloned apps stay off after the first explicit save.
-    LaunchedEffect(userId, profileRefresh) {
+    LaunchedEffect(userId, packageName, expectedGeneration, profileRefresh) {
         restoring = true
         try {
             val restored = withContext(Dispatchers.IO) {
-                val user = UsersRepository.users().firstOrNull { it.id == userId }
-                if (user == null) RestoredLocation(null, null, false, 0, false) else {
-                    val current = repo.loadScope(userId)
-                    val point = current.point
-                    val applied = if (!current.enabled) 0 else if (point == null) -1 else {
-                        repo.applyGlobalLocation(userId, point.first, point.second, current.createTime)
+                if (packageName != null) {
+                    val current = repo.loadAppLocation(userId, packageName, checkNotNull(expectedGeneration))
+                    RestoredLocation(current.createTime, current.point, current.enabled, 1, false,
+                        current.selected, current.independent)
+                } else {
+                    val user = UsersRepository.users().firstOrNull { it.id == userId }
+                    if (user == null) RestoredLocation(null, null, false, 0, false) else {
+                        val current = repo.loadScope(userId)
+                        val restored = (!current.enabled && current.independentPackages.isEmpty()) ||
+                            repo.reconcileLocations(userId, current.createTime)
+                        RestoredLocation(current.createTime, current.point, current.enabled,
+                            current.apps.size, !restored)
                     }
-                    RestoredLocation(current.createTime, point, current.enabled && applied != 0,
-                        current.apps.size, applied < 0)
                 }
             }
             if (!restoredSelection || (restored.identity ?: 0L) != restoredIdentity) {
@@ -173,6 +192,8 @@ private fun FakeLocationContent(
             enabled = restored.enabled
             noClonedApps = restored.appCount == 0
             serviceUnavailable = restored.failed
+            selectedInScope = restored.selected
+            independent = restored.independent
             mapView.controller.setCenter(GeoPoint(latState.value, lonState.value))
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -186,20 +207,21 @@ private fun FakeLocationContent(
     LaunchedEffect(mapView, mapSource, retryToken) {
         NexLog.i("Map", "action=loadTiles provider=${mapSettings.provider} cache=${mapSource.cacheName} retry=$retryToken")
         receivedTile = false
+        reportedTileFailure = false
         mapUnavailable = false
         mapView.setTileSource(mapSource.asTileSource())
         if (mapView.zoomLevelDouble > mapSource.maxZoom) mapView.controller.setZoom(mapSource.maxZoom.toDouble())
         mapView.invalidate()
-        delay(12_000)
+        delay(10_000)
         if (!receivedTile) {
             mapUnavailable = true
-            NexLog.w("Map", "action=loadTiles stage=timeout provider=${mapSettings.provider} waitMs=12000")
+            NexLog.w("Map", "action=loadTiles stage=timeout provider=${mapSettings.provider} waitMs=10000")
         }
     }
 
     // 地图交互与生命周期转发。点击回调直接写状态持有者——它由 rememberSaveable
     // 保证跨重组稳定，不存在捕获陈旧值的问题。
-    DisposableEffect(mapView, lifecycleOwner) {
+    DisposableEffect(mapView, refreshLifecycle) {
         val events = MapEventsOverlay(object : MapEventsReceiver {
             override fun singleTapConfirmedHelper(point: GeoPoint): Boolean {
                 if (busy.value) return true
@@ -219,8 +241,12 @@ private fun FakeLocationContent(
                     receivedTile = true; mapUnavailable = false
                 }
                 MapTileProviderBase.MAPTILE_FAIL_ID -> {
-                    if (!mapUnavailable) NexLog.w("Map", "action=loadTiles stage=providerFailure")
-                    mapUnavailable = true
+                    // A failed tile is not a failed map: other requests or the disk cache
+                    // may still succeed. Only the first-tile deadline shows the warning.
+                    if (!receivedTile && !reportedTileFailure) {
+                        reportedTileFailure = true
+                        NexLog.w("Map", "action=loadTiles stage=providerFailure waitingForFirstTile=true")
+                    }
                 }
             }
             false
@@ -237,10 +263,10 @@ private fun FakeLocationContent(
                 else -> Unit
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
+        refreshLifecycle.addObserver(observer)
 
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            refreshLifecycle.removeObserver(observer)
             mapView.overlays.clear()
             mapView.tileProvider.tileRequestCompleteHandlers.remove(tileEvents)
             tileEvents.removeCallbacksAndMessages(null)
@@ -260,18 +286,29 @@ private fun FakeLocationContent(
         busy.value = true
         scope.launch {
             try {
+                if (packageName != null) {
+                    val applied = withContext(Dispatchers.IO) {
+                        repo.applyAppLocation(userId, packageName, checkNotNull(expectedGeneration), latitude, longitude)
+                    }
+                    check(applied) { "Could not apply app location" }
+                    enabled = true
+                    independent = true
+                    serviceUnavailable = false
+                    profileRefresh++
+                    return@launch
+                }
                 val current = withContext(Dispatchers.IO) {
                     if (UsersRepository.users().none { it.id == userId }) null else repo.loadScope(userId)
                 }
                 if (current == null || current.apps.isEmpty()) {
                     noClonedApps = true
                     serviceUnavailable = false
-                    showCloneGuide = true
+                    Toast.makeText(context, R.string.scope_apps_empty, Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 noClonedApps = false
                 if (current.selectedPackages.isEmpty()) {
-                    showScopeGuide = true
+                    Toast.makeText(context, R.string.location_scope_required_title, Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 val applied = withContext(Dispatchers.IO) {
@@ -283,8 +320,7 @@ private fun FakeLocationContent(
                     Toast.makeText(context, R.string.fake_location_operation_failed, Toast.LENGTH_SHORT).show()
                 } else {
                     serviceUnavailable = false
-                    enabled = applied > 0
-                    if (applied == 0) showScopeGuide = true
+                    enabled = true
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -304,11 +340,13 @@ private fun FakeLocationContent(
         scope.launch {
             try {
                 val cleared = withContext(Dispatchers.IO) {
-                    repo.clearGlobalLocation(userId, restoredIdentity.takeIf { it > 0L })
+                    if (packageName == null) repo.clearGlobalLocation(userId, restoredIdentity.takeIf { it > 0L })
+                    else repo.clearAppLocation(userId, packageName, checkNotNull(expectedGeneration))
                 }
                 if (cleared) {
                     enabled = false
                     serviceUnavailable = false
+                    if (packageName != null) independent = true
                 } else {
                     serviceUnavailable = true
                     Toast.makeText(context, R.string.fake_location_operation_failed, Toast.LENGTH_SHORT).show()
@@ -325,10 +363,40 @@ private fun FakeLocationContent(
         }
     }
 
+    fun useGroupLocation() {
+        if (packageName == null || busy.value || restoring) return
+        busy.value = true
+        scope.launch {
+            try {
+                val restored = withContext(Dispatchers.IO) {
+                    val identity = checkNotNull(expectedGeneration)
+                    check(repo.resetAppLocation(userId, packageName, identity)) { "Could not restore group location" }
+                    repo.loadAppLocation(userId, packageName, identity)
+                }
+                latState.value = restored.point?.first ?: DEFAULT_LAT
+                lonState.value = restored.point?.second ?: DEFAULT_LON
+                enabled = restored.enabled
+                independent = restored.independent
+                selectedInScope = restored.selected
+                serviceUnavailable = false
+                mapView.controller.animateTo(GeoPoint(latState.value, lonState.value))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                NexLog.e("Location", "action=restoreGroupFromScreen userId=$userId package=$packageName", error)
+                serviceUnavailable = true
+                Toast.makeText(context, R.string.fake_location_operation_failed, Toast.LENGTH_SHORT).show()
+            } finally {
+                if (currentCoroutineContext().isActive) busy.value = false
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             NexBoxTopAppBar(
-                title = stringResource(id = R.string.fake_location),
+                title = if (packageName == null) stringResource(R.string.fake_location)
+                    else appLabel?.takeIf { it.isNotBlank() } ?: packageName,
                 onBack = onBack,
                 actions = {
                     FakeLocationMoreMenu(enabled = !busy.value && !restoring,
@@ -369,7 +437,8 @@ private fun FakeLocationContent(
             ) {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(NexBoxSpacing.cardPadding)) {
                     Text(
-                        text = stringResource(id = R.string.fake_location_pick),
+                        text = stringResource(if (packageName == null) R.string.fake_location_pick
+                            else R.string.location_app_title),
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(mapSource.attribution, style = MaterialTheme.typography.labelSmall,
@@ -385,6 +454,20 @@ private fun FakeLocationContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    if (!restoring && noClonedApps) {
+                        Text(stringResource(R.string.scope_apps_empty), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if (packageName != null && !restoring) {
+                        Text(stringResource(if (independent) R.string.location_app_independent
+                            else R.string.location_app_inherited), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!selectedInScope) {
+                            Text(stringResource(R.string.location_app_outside_scope),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
                     if (serviceUnavailable) {
                         Spacer(modifier = Modifier.height(NexBoxSpacing.xs))
                         Text(
@@ -395,7 +478,7 @@ private fun FakeLocationContent(
                     }
 
                     // One dedicated navigation row; the action controls never share its line.
-                    ListItem(
+                    if (packageName == null) ListItem(
                         headlineContent = { Text(stringResource(R.string.location_scope_title)) },
                         trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
                         modifier = Modifier.fillMaxWidth().padding(top = NexBoxSpacing.sm)
@@ -406,11 +489,19 @@ private fun FakeLocationContent(
                     )
                     FakeLocationActions(
                         simulationEnabled = enabled,
-                        enabled = !busy.value && !restoring,
+                        enabled = !busy.value && !restoring && !noClonedApps && restoredIdentity > 0L,
                         onApply = ::applyLocation,
                         onDisable = ::clearLocation,
+                        applyLabelOverride = if (packageName != null && !selectedInScope)
+                            stringResource(R.string.location_save_position) else null,
                         modifier = Modifier.fillMaxWidth().padding(top = NexBoxSpacing.md)
                     )
+                    if (packageName != null && independent) {
+                        TextButton(onClick = ::useGroupLocation, enabled = !busy.value && !restoring,
+                            modifier = Modifier.fillMaxWidth().testTag("location-use-group")) {
+                            Text(stringResource(R.string.location_app_use_group))
+                        }
+                    }
                 }
             }
         }
@@ -438,30 +529,6 @@ private fun FakeLocationContent(
         showCoordinateDialog = false
     }, onDismiss = { showCoordinateDialog = false })
 
-    if (showCloneGuide) AlertDialog(
-        onDismissRequest = { showCloneGuide = false },
-        title = { Text(stringResource(R.string.location_clone_required_title)) },
-        confirmButton = {
-            TextButton(onClick = { showCloneGuide = false; onCloneApps() }) {
-                Text(stringResource(R.string.location_clone_action))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { showCloneGuide = false }) { Text(stringResource(R.string.cancel)) }
-        }
-    )
-    if (showScopeGuide) AlertDialog(
-        onDismissRequest = { showScopeGuide = false },
-        title = { Text(stringResource(R.string.location_scope_required_title)) },
-        confirmButton = {
-            TextButton(onClick = { showScopeGuide = false; onOpenScope() }) {
-                Text(stringResource(R.string.location_scope_action))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { showScopeGuide = false }) { Text(stringResource(R.string.cancel)) }
-        }
-    )
 }
 
 private data class RestoredLocation(
@@ -469,5 +536,7 @@ private data class RestoredLocation(
     val point: Pair<Double, Double>?,
     val enabled: Boolean,
     val appCount: Int,
-    val failed: Boolean
+    val failed: Boolean,
+    val selected: Boolean = true,
+    val independent: Boolean = false
 )

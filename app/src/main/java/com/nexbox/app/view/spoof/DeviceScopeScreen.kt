@@ -1,6 +1,5 @@
 package com.nexbox.app.view.spoof
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.navigation.compose.rememberNavController
 import com.nexbox.app.R
 import com.nexbox.app.data.CloneInstallCoordinator
 import com.nexbox.app.data.CloneTarget
@@ -33,12 +34,17 @@ import com.nexbox.app.ui.components.LinearProgressIndicator
 import com.nexbox.app.ui.components.NexBoxCompactBadge
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
+import com.nexbox.app.ui.components.ScopeAppEmptyState
 import com.nexbox.app.ui.components.ScopeAppRow
 import com.nexbox.app.ui.components.ScopeGroupHeader
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
 import com.nexbox.app.ui.components.rememberUserDisplayName
 import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.ui.NexBoxNavHost
+import com.nexbox.app.ui.popFrom
+import com.nexbox.app.ui.navigation.NexBoxBackGuard
+import com.nexbox.app.ui.navigation.nexBoxComposable
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +79,16 @@ internal fun DeviceScopeScreen(userId: Int, expectedGeneration: Long?, onBack: (
     var editedPackage by rememberSaveable(userId, expectedGeneration) { mutableStateOf<String?>(null) }
     var editedLabel by rememberSaveable(userId, expectedGeneration) { mutableStateOf<String?>(null) }
     var editedGeneration by rememberSaveable(userId, expectedGeneration) { mutableStateOf<Long?>(null) }
+    val scopeNavigation = rememberNavController()
+    LaunchedEffect(scopeNavigation) {
+        var previousRoute: String? = null
+        scopeNavigation.currentBackStackEntryFlow.collect { entry ->
+            // A cancelled preview never changes this flow. Toolbar, hardware and committed
+            // predictive returns all refresh the independent-profile badges exactly once.
+            if (previousRoute == "editor" && entry.destination.route == "scope") reload++
+            previousRoute = entry.destination.route
+        }
+    }
 
     LaunchedEffect(userId, expectedGeneration, reload, userChanges) {
         loading = true
@@ -142,66 +158,71 @@ internal fun DeviceScopeScreen(userId: Int, expectedGeneration: Long?, onBack: (
         }
     }
 
-    val openedPackage = editedPackage
-    if (openedPackage != null) {
-        DeviceSpoofingScreen(
-            userId = userId,
-            packageName = openedPackage,
-            appLabel = editedLabel,
-            expectedGeneration = editedGeneration,
-            onBack = {
-                editedPackage = null
-                editedLabel = null
-                editedGeneration = null
-                reload++
-            }
-        )
-        return
-    }
-
-    BackHandler { if (!loading && !saving) onBack() }
-    Scaffold(topBar = {
-        NexBoxTopAppBar(stringResource(R.string.device_random_scope), onBack = { if (!loading && !saving) onBack() })
-    }) { padding ->
-        if (apps == null && busy) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-        } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = NexBoxSpacing.screenPadding),
-                verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)) {
-                if (!apps.isNullOrEmpty() && (target?.createTime ?: 0L) > 0L) item { ScopeGroupHeader(groupName) }
-                if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                val errorResource = error
-                if (errorResource != null) item {
-                    Text(stringResource(errorResource), color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { reload++ }, enabled = !busy) {
-                        Text(stringResource(R.string.device_profile_retry))
+    NexBoxNavHost(scopeNavigation, Modifier.fillMaxSize(), startDestination = "scope") {
+        nexBoxComposable("editor") { entry ->
+            val openedPackage = editedPackage
+            if (openedPackage != null) {
+                DeviceSpoofingScreen(
+                    userId = userId,
+                    packageName = openedPackage,
+                    appLabel = editedLabel,
+                    expectedGeneration = editedGeneration,
+                    onBack = {
+                        // Keep the editor's arguments alive until its exit transition completes.
+                        scopeNavigation.popFrom(entry)
                     }
-                }
-                val available = apps
-                if (available != null && available.isEmpty()) item {
-                    Text(stringResource(R.string.device_scope_empty),
-                        modifier = Modifier.padding(vertical = NexBoxSpacing.lg))
-                }
-                items(available.orEmpty(), key = { it.packageName }) { app ->
-                    ScopeAppRow(app, checked = app.packageName in targets, enabled = !busy,
-                        onOpen = {
-                            target?.let { captured ->
-                                if (!loading && !saving) {
-                                    editedGeneration = captured.createTime
-                                    editedLabel = app.label
-                                    editedPackage = app.packageName
-                                }
-                            }
-                        },
-                        badge = {
-                            if (app.packageName in independent) {
-                                NexBoxCompactBadge(stringResource(R.string.device_profile_independent))
+                )
+            }
+        }
+        nexBoxComposable("scope") { entry ->
+            NexBoxBackGuard(blocked = busy, allowPreview = false, onBlocked = {})
+            Scaffold(topBar = {
+                NexBoxTopAppBar(stringResource(R.string.device_random_scope), onBack = {
+                    if (!busy && scopeNavigation.currentBackStackEntry == entry &&
+                        entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onBack()
+                })
+            }) { padding ->
+                if (apps == null && busy) {
+                    Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = NexBoxSpacing.screenPadding),
+                        verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)) {
+                        if (!apps.isNullOrEmpty() && (target?.createTime ?: 0L) > 0L) item { ScopeGroupHeader(groupName) }
+                        if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        val errorResource = error
+                        if (errorResource != null) item {
+                            Text(stringResource(errorResource), color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { reload++ }, enabled = !busy) {
+                                Text(stringResource(R.string.device_profile_retry))
                             }
                         }
-                    ) {
-                        change(app.packageName, it)
+                        val available = apps
+                        if (!busy && errorResource == null && available != null && available.isEmpty()) item(key = "empty") {
+                            ScopeAppEmptyState(Modifier.fillParentMaxSize())
+                        }
+                        items(available.orEmpty(), key = { it.packageName }) { app ->
+                            ScopeAppRow(app, checked = app.packageName in targets, enabled = !busy,
+                                onOpen = {
+                                    target?.let { captured ->
+                                        if (!loading && !saving) {
+                                            editedGeneration = captured.createTime
+                                            editedLabel = app.label
+                                            editedPackage = app.packageName
+                                            scopeNavigation.navigate("editor") { launchSingleTop = true }
+                                        }
+                                    }
+                                },
+                                badge = {
+                                    if (app.packageName in independent) {
+                                        NexBoxCompactBadge(stringResource(R.string.device_profile_independent))
+                                    }
+                                }
+                            ) {
+                                change(app.packageName, it)
+                            }
+                        }
                     }
                 }
             }

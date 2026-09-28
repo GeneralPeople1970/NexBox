@@ -22,14 +22,22 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
+import android.os.SystemClock;
 
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 
 import black.android.app.BRActivityThread;
@@ -40,6 +48,8 @@ import com.nexbox.core.app.configuration.AppLifecycleCallback;
 import com.nexbox.core.app.configuration.ClientConfiguration;
 import com.nexbox.core.core.GmsCore;
 import com.nexbox.core.core.NativeCore;
+import com.nexbox.core.core.connection.ServiceConnection;
+import com.nexbox.core.core.connection.ServiceReadiness;
 import com.nexbox.core.core.env.BEnvironment;
 import com.nexbox.core.core.system.DaemonService;
 import com.nexbox.core.core.system.ServiceManager;
@@ -68,7 +78,6 @@ import com.nexbox.core.utils.provider.ProviderCall;
 import com.nexbox.core.utils.StackTraceFilter;
 import com.nexbox.core.utils.SocialMediaAppCrashPrevention;
 import com.nexbox.core.utils.DexCrashPrevention;
-import com.nexbox.core.utils.NativeCrashPrevention;
 import com.nexbox.core.utils.CrashMonitor;
 import com.nexbox.core.utils.StoragePermissionHelper;
 
@@ -80,6 +89,15 @@ public class NexBoxCore extends ClientConfiguration {
     public static final String TAG = "NexBoxCore";
 
     private static final int ANDROID_UID_PER_USER_RANGE = 100000;
+    private static final long SERVICE_INIT_TIMEOUT_MS = 10_000L;
+    private static final long SERVICE_RETRY_DELAY_MS = 2_000L;
+    private static final String[] REQUIRED_SERVICES = {
+            ServiceManager.ACTIVITY_MANAGER, ServiceManager.PACKAGE_MANAGER,
+            ServiceManager.USER_MANAGER, ServiceManager.STORAGE_MANAGER,
+            ServiceManager.JOB_MANAGER, ServiceManager.ACCOUNT_MANAGER,
+            ServiceManager.LOCATION_MANAGER, ServiceManager.NOTIFICATION_MANAGER,
+            ServiceManager.XPOSED_MANAGER
+    };
 
     private static final NexBoxCore sNexBoxCore = new NexBoxCore();
     private static Context sContext;
@@ -99,9 +117,6 @@ public class NexBoxCore extends ClientConfiguration {
             DexCrashPrevention.initialize();
             Slog.d(TAG, "DEX crash prevention initialized at class loading time");
             
-            NativeCrashPrevention.initialize();
-            Slog.d(TAG, "Native crash prevention initialized at class loading time");
-            
             CrashMonitor.initialize();
             Slog.d(TAG, "Comprehensive crash monitoring initialized at class loading time");
         } catch (Exception e) {
@@ -109,7 +124,19 @@ public class NexBoxCore extends ClientConfiguration {
         }
     }
     private ProcessType mProcessType;
-    private final Map<String, IBinder> mServices = new HashMap<>();
+    private final Map<String, ServiceConnection<IBinder>> mServices = new ConcurrentHashMap<>();
+    private final ThreadPoolExecutor mServiceExecutor = new ThreadPoolExecutor(
+            0, 1, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32),
+            task -> new Thread(task, "NexBox-ServiceConnection"));
+    private final ScheduledThreadPoolExecutor mServiceScheduler = createServiceScheduler();
+    private final ServiceReadiness mServiceReadiness = new ServiceReadiness(
+            (task, delayMs) -> {
+                java.util.concurrent.ScheduledFuture<?> scheduled =
+                        mServiceScheduler.schedule(task, delayMs, TimeUnit.MILLISECONDS);
+                return () -> scheduled.cancel(false);
+            }, this::requestRequiredServices, System::nanoTime,
+            SERVICE_INIT_TIMEOUT_MS, SERVICE_RETRY_DELAY_MS);
+    private final AtomicBoolean mDaemonStartRequested = new AtomicBoolean();
     private Thread.UncaughtExceptionHandler mExceptionHandler;
     private ClientConfiguration mClientConfiguration;
     private final List<AppLifecycleCallback> mAppLifecycleCallbacks = new ArrayList<>();
@@ -117,12 +144,7 @@ public class NexBoxCore extends ClientConfiguration {
     private final int mHostUid = Process.myUid();
     private final int mHostUserId = mHostUid / ANDROID_UID_PER_USER_RANGE;
 
-    private boolean mServicesInitialized = false;
-    private long mLastServiceInitAttempt = 0;
-    private static final long SERVICE_INIT_TIMEOUT_MS = 10000; 
-    
-    
-    private final List<Runnable> mServiceAvailableCallbacks = new ArrayList<>();
+    private final Map<Runnable, Runnable> mServiceAvailableCallbacks = new LinkedHashMap<>();
     private final Object mServiceCallbackLock = new Object();
 
     
@@ -218,605 +240,125 @@ public class NexBoxCore extends ClientConfiguration {
         }
     }
 
+    private static ScheduledThreadPoolExecutor createServiceScheduler() {
+        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(
+                1, task -> new Thread(task, "NexBox-ServiceRetry"));
+        scheduler.setKeepAliveTime(30L, TimeUnit.SECONDS);
+        scheduler.allowCoreThreadTimeOut(true);
+        scheduler.setRemoveOnCancelPolicy(true);
+        return scheduler;
+    }
+
     public boolean areServicesAvailable() {
-        if (mServicesInitialized) {
-            return true;
+        if (isServicesAvailable()) return true;
+        requestServiceInitialization();
+        return false;
+    }
+
+    public void requestServiceInitialization() {
+        if (sContext == null) return;
+        isServicesAvailable();
+        mServiceReadiness.request().thenAccept(ready -> {
+            if (ready) notifyServiceAvailableCallbacks();
+        });
+    }
+
+    public ServiceReadiness.State getServiceConnectionState() {
+        isServicesAvailable();
+        return mServiceReadiness.getState();
+    }
+
+    public IBinder getService(String name) {
+        if (name == null || sContext == null) return null;
+        return serviceConnection(name).await(SERVICE_INIT_TIMEOUT_MS);
+    }
+
+    public boolean isCachedService(String name, IBinder binder) {
+        ServiceConnection<IBinder> connection = mServices.get(name);
+        return binder != null && connection != null && connection.peek() == binder;
+    }
+
+    public void invalidateService(String name, IBinder expected) {
+        ServiceConnection<IBinder> connection = mServices.get(name);
+        if (connection == null) return;
+        if (expected == null) connection.clear();
+        else connection.invalidate(expected);
+    }
+
+    private ServiceConnection<IBinder> serviceConnection(String name) {
+        return mServices.computeIfAbsent(name, serviceName -> new ServiceConnection<>(
+                mServiceExecutor, new ServiceConnection.Endpoint<IBinder>() {
+                    @Override
+                    public IBinder connect() {
+                        try {
+                            // The server must not acquire its own provider during Application startup.
+                            if (isServerProcess()) return ServiceManager.getService(serviceName);
+                            Bundle request = new Bundle();
+                            request.putString("_B_|_server_name_", serviceName);
+                            Bundle response = ProviderCall.call(ProxyManifest.getBindProvider(),
+                                    getContext(), "VM", null, request, 0);
+                            IBinder binder = response == null ? null
+                                    : BundleCompat.getBinder(response, "_B_|_server_");
+                            if (binder == null) Slog.w(TAG, "Service unavailable: " + serviceName);
+                            return binder;
+                        } catch (Exception failure) {
+                            Slog.w(TAG, "Cannot connect service: " + serviceName, failure);
+                            return null;
+                        }
+                    }
+
+                    @Override
+                    public boolean isAlive(IBinder binder) {
+                        return binder.isBinderAlive();
+                    }
+
+                    @Override
+                    public AutoCloseable observeDeath(IBinder binder, Runnable onDeath) throws Exception {
+                        IBinder.DeathRecipient recipient = onDeath::run;
+                        binder.linkToDeath(recipient, 0);
+                        return () -> binder.unlinkToDeath(recipient, 0);
+                    }
+                }, mServiceReadiness::invalidate, System::nanoTime, SERVICE_RETRY_DELAY_MS));
+    }
+
+    private CompletableFuture<Boolean> requestRequiredServices() {
+        CompletableFuture<?>[] requests = new CompletableFuture<?>[REQUIRED_SERVICES.length];
+        for (int index = 0; index < REQUIRED_SERVICES.length; index++) {
+            requests[index] = serviceConnection(REQUIRED_SERVICES[index]).request();
         }
-        
-        try {
-            
-            if (isMainProcess() && !isServerRunning()) {
-                Slog.w(TAG, "Container service not running, starting it and using fallback services...");
-                startServerProcess();
-                
-                
-                String[] serviceNames = {
-                    ServiceManager.ACTIVITY_MANAGER,
-                    ServiceManager.PACKAGE_MANAGER,
-                    ServiceManager.STORAGE_MANAGER,
-                    ServiceManager.USER_MANAGER,
-                    ServiceManager.JOB_MANAGER,
+        return CompletableFuture.allOf(requests).thenApply(ignored -> areRequiredServicesCached());
+    }
 
-                    ServiceManager.ACCOUNT_MANAGER,
-                    ServiceManager.LOCATION_MANAGER,
-                    ServiceManager.NOTIFICATION_MANAGER
-                };
-                
-                for (String serviceName : serviceNames) {
-                    try {
-                        IBinder service = createFallbackService(serviceName);
-                        if (service != null) {
-                            mServices.put(serviceName, service);
-                        }
-                    } catch (Exception e) {
-                        Slog.w(TAG, "Failed to create fallback service: " + serviceName, e);
-                    }
-                }
-                
-                mServicesInitialized = true;
-                Slog.d(TAG, "Services initialized with fallbacks");
-                
-                notifyServiceAvailableCallbacks();
-                return true;
-            }
-            
-            
-            String[] serviceNames = {
-                ServiceManager.ACTIVITY_MANAGER,
-                ServiceManager.PACKAGE_MANAGER,
-                ServiceManager.STORAGE_MANAGER,
-                ServiceManager.USER_MANAGER,
-                ServiceManager.JOB_MANAGER,
-
-                ServiceManager.ACCOUNT_MANAGER,
-                ServiceManager.LOCATION_MANAGER,
-                ServiceManager.NOTIFICATION_MANAGER
-            };
-            
-            for (String serviceName : serviceNames) {
-                try {
-                    getServiceInternal(serviceName);
-                } catch (Exception e) {
-                    Slog.w(TAG, "Failed to initialize service: " + serviceName + ", trying fallback", e);
-                    
-                    IBinder fallbackService = createFallbackService(serviceName);
-                    if (fallbackService != null) {
-                        mServices.put(serviceName, fallbackService);
-                    }
-                }
-            }
-            
-            Slog.d(TAG, "Services initialized successfully");
-            mServicesInitialized = true;
-            
-            notifyServiceAvailableCallbacks();
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to initialize services, using fallbacks: " + e.getMessage(), e);
-            
-            try {
-                String[] serviceNames = {
-                    ServiceManager.ACTIVITY_MANAGER,
-                    ServiceManager.PACKAGE_MANAGER,
-                    ServiceManager.STORAGE_MANAGER,
-                    ServiceManager.USER_MANAGER,
-                    ServiceManager.JOB_MANAGER,
-
-                    ServiceManager.ACCOUNT_MANAGER,
-                    ServiceManager.LOCATION_MANAGER,
-                    ServiceManager.NOTIFICATION_MANAGER
-                };
-                
-                for (String serviceName : serviceNames) {
-                    try {
-                        IBinder service = createFallbackService(serviceName);
-                        if (service != null) {
-                            mServices.put(serviceName, service);
-                        }
-                    } catch (Exception fallbackEx) {
-                        Slog.w(TAG, "Failed to create fallback service: " + serviceName, fallbackEx);
-                    }
-                }
-                
-                mServicesInitialized = true;
-                Slog.d(TAG, "Services initialized with fallbacks after error");
-                
-                notifyServiceAvailableCallbacks();
-                return true;
-            } catch (Exception fallbackEx) {
-                Slog.e(TAG, "Failed to create fallback services", fallbackEx);
-                mServicesInitialized = false;
-                return false;
-            }
+    private boolean areRequiredServicesCached() {
+        for (String name : REQUIRED_SERVICES) {
+            ServiceConnection<IBinder> connection = mServices.get(name);
+            if (connection == null || connection.peek() == null) return false;
         }
         return true;
     }
 
-    public IBinder getService(String name) {
-        if (!areServicesAvailable()) {
-            Slog.w(TAG, "Services not available, skipping service request: " + name);
-            return null;
-        }
-        
-        return getServiceInternal(name);
-    }
-    
-    private IBinder getServiceInternal(String name) {
-        IBinder binder = mServices.get(name);
-        if (binder != null && binder.isBinderAlive()) {
-            return binder;
-        }
-        
-        
-        
-        if (isMainProcess() && !isServerRunning()) {
-            Slog.w(TAG, "Main process trying to access service " + name + " but container service not running, starting it...");
-            startServerProcess();
-            
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        
-        
-        long startTime = System.currentTimeMillis();
-        long timeout = 3000; 
-        
-        try {
-            Bundle bundle = new Bundle();
-            bundle.putString("_B_|_server_name_", name);
-            
-            
-            Bundle vm = null;
-            try {
-                vm = ProviderCall.callSafely(ProxyManifest.getBindProvider(), "VM", null, bundle);
-            } catch (Exception e) {
-                
-                if (System.currentTimeMillis() - startTime > timeout) {
-                    Slog.w(TAG, "Provider call timeout for service: " + name + ", using fallback");
-                    return createFallbackService(name);
-                }
-                throw e;
-            }
-            
-            if (vm == null) {
-                Slog.w(TAG, "Provider call returned null for service: " + name);
-                
-                return createFallbackService(name);
-            }
-            
-            binder = BundleCompat.getBinder(vm, "_B_|_server_");
-            Slog.d(TAG, "getService: " + name + ", " + binder);
-            if (binder != null) {
-                mServices.put(name, binder);
-            } else {
-                Slog.w(TAG, "Failed to get binder for service: " + name);
-                
-                return createFallbackService(name);
-            }
-            return binder;
-        } catch (Exception e) {
-            Slog.e(TAG, "Error getting service: " + name + ", creating fallback: " + e.getMessage(), e);
-            return createFallbackService(name);
-        }
-    }
-    
-    
-    private IBinder createFallbackService(String name) {
-        try {
-            
-            
-            Slog.w(TAG, "No fallback available for service: " + name + " (avoiding circular dependency)");
-            return null;
-        } catch (Exception e) {
-            Slog.e(TAG, "Error creating fallback service for " + name, e);
-            return null;
-        }
-    }
-    
-
-    
-    
-    private boolean isServerRunning() {
-        try {
-            
-            Bundle testBundle = new Bundle();
-            testBundle.putString("_B_|_server_name_", "test");
-            
-            
-            try {
-                Bundle result = ProviderCall.callSafely(ProxyManifest.getBindProvider(), "VM", null, testBundle);
-                if (result != null) {
-                    Slog.d(TAG, "Container service is running - SystemCallProvider accessible");
-                    return true;
-                }
-            } catch (Exception e) {
-                Slog.w(TAG, "Provider call failed: " + e.getMessage(), e);
-            }
-            
-            
-            try {
-                String authority = ProxyManifest.getBindProvider();
-                if (authority != null && !authority.isEmpty()) {
-                    
-                    android.content.pm.ProviderInfo providerInfo = getContext().getPackageManager()
-                        .resolveContentProvider(authority, 0);
-                    if (providerInfo != null) {
-                        Slog.d(TAG, "Provider exists but call failed - container service may be starting");
-                        return false; 
-                    }
-                }
-            } catch (Exception e) {
-                Slog.w(TAG, "Provider resolution failed: " + e.getMessage(), e);
-            }
-            
-            
-            try {
-                android.app.ActivityManager am = (android.app.ActivityManager) getContext()
-                    .getSystemService(Context.ACTIVITY_SERVICE);
-                if (am != null) {
-                    for (android.app.ActivityManager.RunningServiceInfo service : am.getRunningServices(Integer.MAX_VALUE)) {
-                        if (service.service.getClassName().contains("DaemonService")) {
-                            Slog.d(TAG, "DaemonService is running - container service active");
-                            return true;
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                Slog.w(TAG, "Service check failed: " + e.getMessage(), e);
-            }
-            
-            Slog.d(TAG, "Container service is not running");
-            return false;
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Error checking container service status: " + e.getMessage(), e);
-            return false;
-        }
-    }
-    
-    
-    private void startServerProcess() {
-        try {
-            Slog.d(TAG, "Starting container service...");
-            
-            
-            if (!isValidProcessState()) {
-                Slog.w(TAG, "Process state is invalid, delaying service start");
-                
-                scheduleDelayedServiceStart();
-                return;
-            }
-            
-            
-            Intent intent = new Intent();
-            intent.setClass(getContext(), DaemonService.class);
-            
-            
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            
-            boolean serviceStarted = false;
-            int maxRetries = 3;
-            
-            for (int retry = 0; retry < maxRetries && !serviceStarted; retry++) {
-                try {
-                    if (retry > 0) {
-                        Slog.d(TAG, "Retry attempt " + (retry + 1) + " for starting DaemonService");
-                        
-                        if (retry == 1) {
-                            
-                            Slog.d(TAG, "First retry - continuing immediately");
-                        } else {
-                            
-                            scheduleDelayedRetry(intent, retry);
-                            return;
-                        }
-                    }
-                    
-                    getContext().startForegroundService(intent);
-                    Slog.d(TAG, "Started DaemonService as foreground service");
-                    serviceStarted = true;
-                    
-                } catch (SecurityException e) {
-                    if (e.getMessage() != null && e.getMessage().contains("MissingForegroundServiceTypeException")) {
-                        Slog.w(TAG, "Foreground service type missing, falling back to regular service");
-                        try {
-                            getContext().startService(intent);
-                            Slog.d(TAG, "Started DaemonService as regular service (fallback)");
-                            serviceStarted = true;
-                        } catch (Exception fallbackEx) {
-                            Slog.e(TAG, "Failed to start DaemonService even as regular service: " + fallbackEx.getMessage(), fallbackEx);
-                            handleServiceStartFailure(retry, maxRetries, e);
-                        }
-                    } else if (e.getMessage() != null && e.getMessage().contains("process is bad")) {
-                        Slog.w(TAG, "Process is bad, attempting to recover and retry");
-                        handleProcessBadError(retry, maxRetries);
-                    } else {
-                        Slog.e(TAG, "Security exception starting DaemonService: " + e.getMessage(), e);
-                        handleServiceStartFailure(retry, maxRetries, e);
-                    }
-                } catch (Exception e) {
-                    Slog.e(TAG, "Failed to start DaemonService: " + e.getMessage(), e);
-                    handleServiceStartFailure(retry, maxRetries, e);
-                }
-            }
-            
-            if (!serviceStarted) {
-                Slog.e(TAG, "Failed to start DaemonService after " + maxRetries + " attempts");
-                
-                tryAlternativeStartupMethods();
-                return;
-            }
-            
-            
-            scheduleProviderCheck();
-            
-            Slog.d(TAG, "Started DaemonService to initialize container service");
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to start container service", e);
-            
-            scheduleDelayedServiceStart();
-        }
-    }
-    
-    
-    private boolean isValidProcessState() {
-        try {
-            
-            if (getContext() == null) {
-                Slog.w(TAG, "Context is null, process state invalid");
-                return false;
-            }
-            
-            
-            if (!isMainProcess()) {
-                Slog.w(TAG, "Not in main process, skipping service start");
-                return false;
-            }
-            
-            
-            try {
-                getContext().getPackageName();
-            } catch (Exception e) {
-                Slog.w(TAG, "Package name access failed, process state invalid: " + e.getMessage(), e);
-                return false;
-            }
-            
-            return true;
-        } catch (Exception e) {
-            Slog.w(TAG, "Process state validation failed: " + e.getMessage(), e);
-            return false;
-        }
-    }
-    
-    
-    private void scheduleDelayedRetry(Intent intent, int retry) {
-        try {
-            int delayMs = 1000 * retry;
-            Slog.d(TAG, "Scheduling delayed retry in " + delayMs + "ms");
-            
-            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Slog.d(TAG, "Executing delayed retry for DaemonService");
-                        getContext().startForegroundService(intent);
-                        Slog.d(TAG, "Delayed retry successful");
-                    } catch (Exception e) {
-                        Slog.e(TAG, "Delayed retry failed: " + e.getMessage(), e);
-                        
-                        tryAlternativeStartupMethods();
-                    }
-                }
-            }, delayMs);
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule delayed retry: " + e.getMessage(), e);
-            
-            tryAlternativeStartupMethods();
-        }
-    }
-    
-    
-    private void scheduleProviderCheck() {
-        try {
-            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        
-                        Bundle testBundle = new Bundle();
-                        testBundle.putString("_B_|_server_name_", "test");
-                        Bundle result = ProviderCall.callSafely(ProxyManifest.getBindProvider(), "VM", null, testBundle);
-                        if (result != null) {
-                            Slog.d(TAG, "Container service started successfully, SystemCallProvider is accessible");
-                        } else {
-                            Slog.w(TAG, "Container service started but SystemCallProvider is not accessible yet");
-                        }
-                    } catch (Exception e) {
-                        Slog.w(TAG, "SystemCallProvider not accessible yet, will retry later: " + e.getMessage(), e);
-                    }
-                }
-            }, 1000); 
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule provider check: " + e.getMessage(), e);
-        }
-    }
-    
-    
-    private void handleServiceStartFailure(int retry, int maxRetries, Exception e) {
-        if (retry < maxRetries - 1) {
-            Slog.w(TAG, "Service start failed, will retry. Attempt " + (retry + 1) + " of " + maxRetries);
-        } else {
-            Slog.e(TAG, "Service start failed after " + maxRetries + " attempts: " + e.getMessage(), e);
-            
-            tryAlternativeStartupMethods();
-        }
-    }
-    
-    
-    private void handleProcessBadError(int retry, int maxRetries) {
-        if (retry < maxRetries - 1) {
-            Slog.w(TAG, "Process is bad, attempting recovery. Attempt " + (retry + 1) + " of " + maxRetries);
-            
-            
-            try {
-                
-                scheduleProcessRecovery(retry, maxRetries);
-                
-            } catch (Exception e) {
-                Slog.w(TAG, "Process recovery failed: " + e.getMessage(), e);
-            }
-        } else {
-            Slog.e(TAG, "Process recovery failed after " + maxRetries + " attempts");
-            
-            tryAlternativeStartupMethods();
-        }
-    }
-    
-    
-    private void scheduleProcessRecovery(int retry, int maxRetries) {
-        try {
-            int delayMs = 2000; 
-            Slog.d(TAG, "Scheduling process recovery in " + delayMs + "ms");
-            
-            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Slog.d(TAG, "Executing process recovery");
-                        
-                        refreshProcessContext();
-                        
-                        
-                        if (isMainProcess() && !isServerRunning()) {
-                            startServerProcess();
-                        }
-                        
-                    } catch (Exception e) {
-                        Slog.w(TAG, "Process recovery execution failed: " + e.getMessage(), e);
-                    }
-                }
-            }, delayMs);
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule process recovery: " + e.getMessage(), e);
-        }
-    }
-    
-    
-    private void tryAlternativeStartupMethods() {
-        Slog.w(TAG, "Trying alternative startup methods...");
-        
-        try {
-            
-            Context alternativeContext = getAlternativeContext();
-            if (alternativeContext != null) {
-                Intent intent = new Intent();
-                intent.setClass(alternativeContext, DaemonService.class);
-                alternativeContext.startService(intent);
-                Slog.d(TAG, "Alternative context startup successful");
-                return;
-            }
-        } catch (Exception e) {
-            Slog.w(TAG, "Alternative context startup failed: " + e.getMessage(), e);
-        }
-        
-        try {
-            
-            Context appContext = getContext().getApplicationContext();
-            if (appContext != null && appContext != getContext()) {
-                Intent intent = new Intent();
-                intent.setClass(appContext, DaemonService.class);
-                appContext.startService(intent);
-                Slog.d(TAG, "Application context startup successful");
-                return;
-            }
-        } catch (Exception e) {
-            Slog.w(TAG, "Application context startup failed: " + e.getMessage(), e);
-        }
-        
-        Slog.e(TAG, "All alternative startup methods failed");
-    }
-    
-    
-    private Context getAlternativeContext() {
-        try {
-            
-            Context appContext = getContext().getApplicationContext();
-            if (appContext != null) {
-                return appContext;
-            }
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to get application context: " + e.getMessage(), e);
-        }
-        
-        return null;
-    }
-    
-    
-    private void refreshProcessContext() {
-        try {
-            
-            
-            Slog.d(TAG, "Attempting to refresh process context");
-            
-            
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Context refresh failed: " + e.getMessage(), e);
-        }
-    }
-    
-    
-    private void scheduleDelayedServiceStart() {
-        try {
-            
-            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    Slog.d(TAG, "Executing delayed service start");
-                    if (isMainProcess() && !isServerRunning()) {
-                        startServerProcess();
-                    }
-                }
-            }, 5000); 
-            
-            Slog.d(TAG, "Scheduled delayed service start in 5 seconds");
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule delayed service start: " + e.getMessage(), e);
-        }
-    }
-    
-    
+    /** Compatibility entry point: startup is requested, never slept on by the host Application. */
     public void ensureServerInitialized() {
-        if (isMainProcess() && !isServerRunning()) {
-            Slog.w(TAG, "Ensuring container service is initialized...");
-            startServerProcess();
-            
-            
-            int maxRetries = 5;
-            int retryCount = 0;
-            while (retryCount < maxRetries && !isServerRunning()) {
-                try {
-                    Thread.sleep(500);
-                    retryCount++;
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-            
-            if (isServerRunning()) {
-                Slog.d(TAG, "Container service initialized successfully");
+        requestServiceInitialization();
+    }
+
+    private void requestDaemonService() {
+        if (!isServerProcess() || !mClientConfiguration.isEnableDaemonService()
+                || !mDaemonStartRequested.compareAndSet(false, true)) return;
+        mServiceScheduler.execute(() -> startDaemonService(0));
+    }
+
+    private void startDaemonService(int attempt) {
+        try {
+            Intent intent = new Intent(getContext(), DaemonService.class);
+            getContext().startForegroundService(intent);
+        } catch (Exception failure) {
+            if (attempt < 2) {
+                mServiceScheduler.schedule(
+                        () -> startDaemonService(attempt + 1),
+                        (attempt + 1) * 1_000L, TimeUnit.MILLISECONDS);
             } else {
-                Slog.w(TAG, "Container service failed to initialize, using fallback services");
+                Slog.w(TAG, "Optional daemon startup failed; provider connection is independent", failure);
             }
         }
     }
@@ -847,14 +389,8 @@ public class NexBoxCore extends ClientConfiguration {
                 Slog.i(TAG, "Main process: skipped native nexbox resource/hideapi hooks");
             }
 
-            try {
-                Class<?> windowManagerClass = Class.forName("android.view.WindowManager");
-                Field ignoreLeaksField = windowManagerClass.getDeclaredField("mIgnoreWindowLeaks");
-                ignoreLeaksField.setAccessible(true);
-
-            } catch (Exception e) {
-                Slog.w(TAG, "Could not access WindowManager leak field: " + e.getMessage(), e);
-            }
+            // WindowManager is an interface and has no mIgnoreWindowLeaks field. The old
+            // probe never changed state and only produced an exception on Google startup.
 
         } catch (Exception e) {
             Slog.w(TAG, "Failed to set essential properties: " + e.getMessage(), e);
@@ -864,144 +400,36 @@ public class NexBoxCore extends ClientConfiguration {
         initNotificationManager();
         if (NexBoxCore.get().isGuestProcess()) {
             BEnvironment.load();
-            if (processName.endsWith("p0")) {
-
-            }
-
         }
-        if (isServerProcess()) {
-            if (clientConfiguration.isEnableDaemonService()) {
-                try {
-                    
-                    if (!isValidProcessState()) {
-                        Slog.w(TAG, "Server process state is invalid, delaying service start");
-                        
-                        scheduleDelayedServerServiceStart();
-                        return;
-                    }
-                    
-                    Intent intent = new Intent();
-                    intent.setClass(getContext(), DaemonService.class);
-                    
-                    
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    
-                    boolean serviceStarted = false;
-                    int maxRetries = 3;
-                    
-                    for (int retry = 0; retry < maxRetries && !serviceStarted; retry++) {
-                        try {
-                            if (retry > 0) {
-                                Slog.d(TAG, "Retry attempt " + (retry + 1) + " for starting DaemonService in server process");
-                                
-                                if (retry == 1) {
-                                    
-                                    Slog.d(TAG, "First retry for server process - continuing immediately");
-                                } else {
-                                    
-                                    scheduleDelayedServerRetry(intent, retry);
-                                    return;
-                                }
-                            }
-                            
-                            getContext().startForegroundService(intent);
-                            Slog.d(TAG, "Started DaemonService as foreground service in server process");
-                            serviceStarted = true;
-                            
-                        } catch (SecurityException e) {
-                            if (e.getMessage() != null && e.getMessage().contains("MissingForegroundServiceTypeException")) {
-                                Slog.w(TAG, "Foreground service type missing in server process, falling back to regular service");
-                                try {
-                                    getContext().startService(intent);
-                                    Slog.d(TAG, "Started DaemonService as regular service in server process (fallback)");
-                                    serviceStarted = true;
-                                } catch (Exception fallbackEx) {
-                                    Slog.e(TAG, "Failed to start DaemonService in server process even as regular service: " + fallbackEx.getMessage(), fallbackEx);
-                                    handleServerServiceStartFailure(retry, maxRetries, fallbackEx);
-                                }
-                            } else if (e.getMessage() != null && e.getMessage().contains("process is bad")) {
-                                Slog.w(TAG, "Server process is bad, attempting to recover and retry");
-                                handleServerProcessBadError(retry, maxRetries);
-                            } else {
-                                Slog.e(TAG, "Security exception starting DaemonService in server process: " + e.getMessage(), e);
-                                handleServerServiceStartFailure(retry, maxRetries, e);
-                            }
-                        } catch (Exception e) {
-                            Slog.e(TAG, "Failed to start DaemonService in server process: " + e.getMessage(), e);
-                            handleServerServiceStartFailure(retry, maxRetries, e);
-                        }
-                    }
-                    
-                    if (!serviceStarted) {
-                        Slog.e(TAG, "Failed to start DaemonService in server process after " + maxRetries + " attempts");
-                        
-                        tryAlternativeServerStartupMethods();
-                    }
-                    
-                } catch (Exception e) {
-                    Slog.e(TAG, "Unexpected error starting DaemonService in server process: " + e.getMessage(), e);
-                    
-                    scheduleDelayedServerServiceStart();
-                }
-            }
-        }
-        
-        
         initVpnService();
-        
+        if (isServerProcess()) {
+            // Receiver registration in constructors must not re-enter a hooked package lookup.
+            ServiceManager.get();
+        }
         HookManager.get().init();
+        requestDaemonService();
     }
 
     public void doCreate() {
-        
         installSystemHooks();
-        
-        
-        long startTime = System.currentTimeMillis();
-        long maxInitTime = 10000; 
-        
+        long startTime = SystemClock.elapsedRealtime();
+        if (isMainProcess()) {
+            requestServiceInitialization();
+            getBPackageManager().resetTransactionThrottler();
+            return;
+        }
         try {
-            
-            ensureServerInitialized();
-            
-            
-            if (System.currentTimeMillis() - startTime > maxInitTime) {
-                Slog.w(TAG, "Initialization timeout exceeded, proceeding with fallback services");
-            }
-            
+            // Guest native setup, service readiness, and ActivityThread hooks keep their order.
             ensureProperInitialization();
-            
-            
             if (isGuestProcess()) {
                 ContentProviderDelegate.init();
-            }
-            if (!isServerProcess()) {
-                
-                try {
-                    ServiceManager.initCoreServiceManager();
-                } catch (Exception e) {
-                    Slog.w(TAG, "Failed to initialize ServiceManager, continuing with fallback: " + e.getMessage(), e);
-                }
-                
-                
                 getBPackageManager().resetTransactionThrottler();
             }
-            
-            long totalTime = System.currentTimeMillis() - startTime;
-            Slog.d(TAG, "NexBox initialization completed in " + totalTime + "ms");
-            
-        } catch (Exception e) {
-            long totalTime = System.currentTimeMillis() - startTime;
-            Slog.e(TAG, "NexBox initialization failed after " + totalTime + "ms", e);
-            
-            
-            try {
-                if (!isServerProcess()) {
-                    ServiceManager.initCoreServiceManager();
-                }
-            } catch (Exception fallbackEx) {
-                Slog.e(TAG, "Fallback initialization also failed", fallbackEx);
-            }
+            Slog.d(TAG, "NexBox initialization completed in "
+                    + (SystemClock.elapsedRealtime() - startTime) + "ms");
+        } catch (Exception failure) {
+            Slog.e(TAG, "NexBox initialization failed after "
+                    + (SystemClock.elapsedRealtime() - startTime) + "ms", failure);
         }
     }
 
@@ -1599,9 +1027,12 @@ public class NexBoxCore extends ClientConfiguration {
 
         // Avoid loading the native "nexbox" library in the host main/UI process.
         // On some devices this can destabilize rendering (Surface/GraphicBuffer/EGL).
-        if (isHostMainProcess) {
+        if (isHostMainProcess || Build.VERSION.SDK_INT >= 35) {
+            // Android 15 ART no longer exposes the private native symbols used by the
+            // legacy path. Use the existing managed bootstrap, without resolving libart ABI.
             try {
-                Reflection.unseal(context);
+                int result = Reflection.unseal(context);
+                if (result != 0) Slog.w(TAG, "Managed hidden API bootstrap unavailable: " + result);
             } catch (Throwable t) {
                 Slog.w(TAG, "Reflection.unseal failed: " + t.getMessage(), t);
             }
@@ -1629,14 +1060,8 @@ public class NexBoxCore extends ClientConfiguration {
             System.setProperty("android.view.WindowManager.SUPPRESS_WINDOW_LEAK_WARNINGS", "true");
             
             
-            try {
-                Class<?> resourcesManagerClass = Class.forName("android.app.ResourcesManager");
-                Field disableOverlayField = resourcesManagerClass.getDeclaredField("mDisableOverlayLoading");
-                disableOverlayField.setAccessible(true);
-                
-            } catch (Exception e) {
-                Slog.w(TAG, "Could not access ResourcesManager overlay field: " + e.getMessage(), e);
-            }
+            // No mDisableOverlayLoading field exists on Android 15. This former read-only
+            // probe did not disable overlays and is not a prerequisite for guest startup.
         } catch (Exception e) {
             Slog.w(TAG, "Failed to set essential properties: " + e.getMessage(), e);
         }
@@ -1717,8 +1142,9 @@ public class NexBoxCore extends ClientConfiguration {
             
             
             try {
-                ServiceManager.initCoreServiceManager();
-                Slog.d(TAG, "ServiceManager initialized successfully");
+                if (!NexBoxCore.get().waitForServicesAvailable(SERVICE_INIT_TIMEOUT_MS)) {
+                    Slog.w(TAG, "Service initialization unavailable after bounded wait");
+                }
             } catch (Exception e) {
                 Slog.w(TAG, "ServiceManager initialization failed: " + e.getMessage(), e);
             }
@@ -1772,62 +1198,63 @@ public class NexBoxCore extends ClientConfiguration {
 
     
     public void addServiceAvailableCallback(Runnable callback) {
+        if (callback == null) return;
         synchronized (mServiceCallbackLock) {
-            if (mServicesInitialized) {
-                
-                callback.run();
-            } else {
-                mServiceAvailableCallbacks.add(callback);
-            }
-        }
-    }
-    
-    
-    public void removeServiceAvailableCallback(Runnable callback) {
-        synchronized (mServiceCallbackLock) {
-            mServiceAvailableCallbacks.remove(callback);
-        }
-    }
-    
-    
-    private void notifyServiceAvailableCallbacks() {
-        synchronized (mServiceCallbackLock) {
-            if (!mServiceAvailableCallbacks.isEmpty()) {
-                Slog.d(TAG, "Notifying " + mServiceAvailableCallbacks.size() + " callbacks that services are available");
-                for (Runnable callback : mServiceAvailableCallbacks) {
+            if (mServiceAvailableCallbacks.containsKey(callback)) return;
+            Runnable delivery = new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (mServiceCallbackLock) {
+                        if (mServiceAvailableCallbacks.get(callback) != this) return;
+                        if (!isServicesAvailable()) return;
+                        mServiceAvailableCallbacks.remove(callback);
+                    }
                     try {
                         callback.run();
-                    } catch (Exception e) {
-                        Slog.e(TAG, "Error in service available callback", e);
+                    } catch (Exception failure) {
+                        Slog.e(TAG, "Error in service available callback", failure);
                     }
                 }
-                mServiceAvailableCallbacks.clear();
-            }
+            };
+            mServiceAvailableCallbacks.put(callback, delivery);
+        }
+        if (isServicesAvailable()) notifyServiceAvailableCallbacks();
+        else requestServiceInitialization();
+    }
+
+    public void removeServiceAvailableCallback(Runnable callback) {
+        Runnable delivery;
+        synchronized (mServiceCallbackLock) {
+            delivery = mServiceAvailableCallbacks.remove(callback);
+        }
+        if (delivery != null) mHandler.removeCallbacks(delivery);
+    }
+
+    private void notifyServiceAvailableCallbacks() {
+        List<Runnable> callbacks;
+        synchronized (mServiceCallbackLock) {
+            callbacks = new ArrayList<>(mServiceAvailableCallbacks.values());
+        }
+        for (Runnable callback : callbacks) {
+            mHandler.removeCallbacks(callback);
+            mHandler.post(callback);
         }
     }
 
-    
+    /** Call from a worker thread; interrupting one waiter does not cancel other callers. */
     public boolean waitForServicesAvailable(long timeoutMs) {
-        if (mServicesInitialized) {
-            return true;
-        }
-        
-        long startTime = System.currentTimeMillis();
-        while (!mServicesInitialized && (System.currentTimeMillis() - startTime) < timeoutMs) {
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        }
-        
-        return mServicesInitialized;
+        if (sContext == null) return false;
+        if (isServicesAvailable()) return true;
+        boolean ready = mServiceReadiness.await(timeoutMs) && isServicesAvailable();
+        if (ready) notifyServiceAvailableCallbacks();
+        return ready;
     }
-    
-    
+
     public boolean isServicesAvailable() {
-        return mServicesInitialized;
+        if (mServiceReadiness.getState() != ServiceReadiness.State.READY) return false;
+        if (areRequiredServicesCached()) return true;
+        mServiceReadiness.invalidate();
+        return false;
     }
 
     
@@ -1857,179 +1284,6 @@ public class NexBoxCore extends ClientConfiguration {
     }
     
     
-    private void handleServerServiceStartFailure(int retry, int maxRetries, Exception e) {
-        if (retry < maxRetries - 1) {
-            Slog.w(TAG, "Server service start failed, will retry. Attempt " + (retry + 1) + " of " + maxRetries);
-        } else {
-            Slog.e(TAG, "Server service start failed after " + maxRetries + " attempts: " + e.getMessage(), e);
-            
-            tryAlternativeServerStartupMethods();
-        }
-    }
-    
-    
-    private void handleServerProcessBadError(int retry, int maxRetries) {
-        if (retry < maxRetries - 1) {
-            Slog.w(TAG, "Server process is bad, attempting recovery. Attempt " + (retry + 1) + " of " + maxRetries);
-            
-            
-            try {
-                
-                scheduleServerProcessRecovery(retry, maxRetries);
-                
-            } catch (Exception e) {
-                Slog.w(TAG, "Server process recovery failed: " + e.getMessage(), e);
-            }
-        } else {
-            Slog.e(TAG, "Server process recovery failed after " + maxRetries + " attempts");
-            
-            tryAlternativeServerStartupMethods();
-        }
-    }
-    
-    
-    private void scheduleServerProcessRecovery(int retry, int maxRetries) {
-        try {
-            int delayMs = 2000; 
-            Slog.d(TAG, "Scheduling server process recovery in " + delayMs + "ms");
-            
-            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Slog.d(TAG, "Executing server process recovery");
-                        
-                        refreshServerProcessContext();
-                        
-                        
-                        if (isServerProcess() && mClientConfiguration.isEnableDaemonService()) {
-                            Intent intent = new Intent();
-                            intent.setClass(getContext(), DaemonService.class);
-                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            
-                            getContext().startForegroundService(intent);
-                        }
-                        
-                    } catch (Exception e) {
-                        Slog.w(TAG, "Server process recovery execution failed: " + e.getMessage(), e);
-                    }
-                }
-            }, delayMs);
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule server process recovery: " + e.getMessage(), e);
-        }
-    }
-    
-    
-    private void tryAlternativeServerStartupMethods() {
-        Slog.w(TAG, "Trying alternative startup methods for server process...");
-        
-        try {
-            
-            Context alternativeContext = getAlternativeContext();
-            if (alternativeContext != null) {
-                Intent intent = new Intent();
-                intent.setClass(alternativeContext, DaemonService.class);
-                alternativeContext.startService(intent);
-                Slog.d(TAG, "Alternative context startup successful for server process");
-                return;
-            }
-        } catch (Exception e) {
-            Slog.w(TAG, "Alternative context startup failed for server process: " + e.getMessage(), e);
-        }
-        
-        try {
-            
-            Context appContext = getContext().getApplicationContext();
-            if (appContext != null && appContext != getContext()) {
-                Intent intent = new Intent();
-                intent.setClass(appContext, DaemonService.class);
-                appContext.startService(intent);
-                Slog.d(TAG, "Application context startup successful for server process");
-                return;
-            }
-        } catch (Exception e) {
-            Slog.w(TAG, "Application context startup failed for server process: " + e.getMessage(), e);
-        }
-        
-        Slog.e(TAG, "All alternative startup methods failed for server process");
-    }
-    
-    
-    private void refreshServerProcessContext() {
-        try {
-            
-            
-            Slog.d(TAG, "Attempting to refresh server process context");
-            
-            
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Server process context refresh failed: " + e.getMessage(), e);
-        }
-    }
-    
-    
-    private void scheduleDelayedServerServiceStart() {
-        try {
-            
-            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    Slog.d(TAG, "Executing delayed server service start");
-                    if (isServerProcess() && mClientConfiguration.isEnableDaemonService()) {
-                        
-                        try {
-                            Intent intent = new Intent();
-                            intent.setClass(getContext(), DaemonService.class);
-                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            
-                            getContext().startForegroundService(intent);
-                            Slog.d(TAG, "Delayed server service start successful");
-                        } catch (Exception e) {
-                            Slog.e(TAG, "Delayed server service start failed: " + e.getMessage(), e);
-                        }
-                    }
-                }
-            }, 5000); 
-            
-            Slog.d(TAG, "Scheduled delayed server service start in 5 seconds");
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule delayed server service start: " + e.getMessage(), e);
-        }
-    }
-    
-    
-    private void scheduleDelayedServerRetry(Intent intent, int retry) {
-        try {
-            int delayMs = 1000 * retry;
-            Slog.d(TAG, "Scheduling delayed server retry in " + delayMs + "ms");
-            
-            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
-            handler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Slog.d(TAG, "Executing delayed server retry for DaemonService");
-                        getContext().startForegroundService(intent);
-                        Slog.d(TAG, "Delayed server retry successful");
-                    } catch (Exception e) {
-                        Slog.e(TAG, "Delayed server retry failed: " + e.getMessage(), e);
-                        
-                        tryAlternativeServerStartupMethods();
-                    }
-                }
-            }, delayMs);
-            
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to schedule delayed server retry: " + e.getMessage(), e);
-            
-            tryAlternativeServerStartupMethods();
-        }
-    }
     public interface LogSendListener {
         void onSuccess();
         void onFailure(String error);

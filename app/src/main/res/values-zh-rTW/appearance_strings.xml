@@ -11,8 +11,7 @@
     <string name="appearance_theme_system">跟隨系統</string>
     <string name="appearance_theme_light">淺色</string>
     <string name="appearance_theme_dark">深色</string>
-    <string name="appearance_liquid_glass">液態玻璃</string>
-    <string name="appearance_liquid_glass_summary">拖動底欄切換%1$s與%2$s</string>
-    <string name="appearance_liquid_glass_compat_summary">拖動導覽列切換%1$s與%2$s；此版本僅有模糊與高光</string>
+    <string name="appearance_liquid_glass">懸浮底欄</string>
+    <string name="appearance_predictive_back">預測性返回動畫</string>
     <string name="appearance_open_source_licenses">開源授權</string>
 </resources>

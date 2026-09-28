@@ -39,7 +39,7 @@ public class ContentServiceStub extends BinderInvocationStub {
     public static class RegisterContentObserver extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (!rewriteMediaUris(args)) return 0;
+            if (!rewriteObserverUris(args)) return 0;
             if (args.length > 3 && args[3] instanceof Integer) args[3] = NexBoxCore.getHostUserId();
             MethodParameterUtils.replaceFirstAppPkg(args);
             return method.invoke(who, args);
@@ -50,36 +50,45 @@ public class ContentServiceStub extends BinderInvocationStub {
     public static class NotifyChange extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (!rewriteMediaUris(args)) return 0;
+            if (!rewriteObserverUris(args)) return 0;
             if (args.length > 4 && args[4] instanceof Integer) args[4] = NexBoxCore.getHostUserId();
             MethodParameterUtils.replaceFirstAppPkg(args);
             return method.invoke(who, args);
         }
     }
 
-    private static boolean rewriteMediaUris(Object[] args) {
+    private static boolean rewriteObserverUris(Object[] args) {
         if (args == null) return false;
         for (int i = 0; i < args.length; i++) {
             if (args[i] instanceof Uri) {
-                Uri uri = (Uri) args[i];
-                if (!isMediaUri(uri)) return false;
-                args[i] = NexBoxMediaContract.toPrivateUri(uri, NexBoxMediaContract.SHARED_USER_ID);
+                Uri uri = routeObserverUri((Uri) args[i]);
+                if (uri == null) return false;
+                args[i] = uri;
                 return true;
             }
             if (args[i] instanceof Uri[]) {
-                ArrayList<Uri> media = new ArrayList<>();
-                for (Uri uri : (Uri[]) args[i]) if (isMediaUri(uri)) {
-                    media.add(NexBoxMediaContract.toPrivateUri(uri, NexBoxMediaContract.SHARED_USER_ID));
+                ArrayList<Uri> allowed = new ArrayList<>();
+                for (Uri uri : (Uri[]) args[i]) {
+                    Uri routed = routeObserverUri(uri);
+                    if (routed != null) allowed.add(routed);
                 }
-                args[i] = media.toArray(new Uri[0]);
-                return !media.isEmpty();
+                args[i] = allowed.toArray(new Uri[0]);
+                return !allowed.isEmpty();
             }
         }
         return false;
     }
 
-    private static boolean isMediaUri(Uri uri) {
-        return uri != null && (NexBoxMediaContract.PUBLIC_AUTHORITY.equals(uri.getAuthority())
-                || NexBoxMediaContract.getPrivateAuthority().equals(uri.getAuthority()));
+    private static Uri routeObserverUri(Uri uri) {
+        if (uri == null) return null;
+        switch (ContentObserverRouting.destination(uri.getScheme(), uri.getAuthority(), NexBoxCore.getHostPkg(),
+                NexBoxMediaContract.PUBLIC_AUTHORITY, NexBoxMediaContract.getPrivateAuthority())) {
+            case DIAGNOSTICS:
+                return uri;
+            case MEDIA:
+                return NexBoxMediaContract.toPrivateUri(uri, NexBoxMediaContract.SHARED_USER_ID);
+            default:
+                return null;
+        }
     }
 }

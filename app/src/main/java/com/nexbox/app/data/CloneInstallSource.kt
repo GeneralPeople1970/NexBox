@@ -1,12 +1,15 @@
 package com.nexbox.app.data
 
 import android.net.Uri
+import android.os.Build
 import com.nexbox.app.app.App
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.LogPrivacy
 import java.io.File
-import java.util.zip.ZipFile
+import java.io.IOException
 import com.nexbox.core.NexBoxCore
+import com.nexbox.core.core.system.pm.ApkBundle
+import com.nexbox.core.core.system.pm.ApkSourcePolicy
 
 /** Owns an immutable staged document until the request is accepted, cancelled, or cleared. */
 data class CloneInstallSource(
@@ -26,8 +29,8 @@ fun prepareCloneSource(source: String): CloneInstallSource = NexLog.trace("Insta
     val context = App.getContext()
     val normalized = source.trim()
     val uri = Uri.parse(normalized)
-    if (uri.scheme == null && !normalized.contains('/') && !normalized.endsWith(".apk", true) &&
-        !normalized.endsWith(".apks", true)) {
+    if (uri.scheme == null && !normalized.contains('/') && !normalized.contains('\\') &&
+        !ApkSourcePolicy.isArchiveFileName(normalized)) {
         val info = context.packageManager.getPackageInfo(normalized, 0)
         require(info.packageName != NexBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
         operation.step("hostPackageValidated", "package=${info.packageName}")
@@ -43,10 +46,29 @@ fun prepareCloneSource(source: String): CloneInstallSource = NexLog.trace("Insta
             null -> File(normalized).inputStream()
             else -> error("Unsupported APK source")
         }
-        input.use { from -> staged.outputStream().use { to -> from.copyTo(to) } }
+        input.use { from ->
+            staged.outputStream().use { to ->
+                val buffer = ByteArray(64 * 1024)
+                var bytes = 0L
+                while (true) {
+                    val read = from.read(buffer)
+                    if (read == -1) break
+                    bytes += read
+                    require(bytes <= ApkBundle.MAX_DOCUMENT_BYTES) { "The APK document exceeds the 4 GiB import limit" }
+                    to.write(buffer, 0, read)
+                }
+            }
+        }
         operation.step("documentStaged", "bytes=${staged.length()}")
-        val directPackage = context.packageManager.getPackageArchiveInfo(staged.path, 0)?.packageName
-        if (directPackage != null) {
+        val isBundle = try {
+            ApkSourcePolicy.isApksBundle(staged)
+        } catch (error: IOException) {
+            throw IllegalArgumentException("[sourceInspect] Unreadable APK/ZIP archive. Corrupt or encrypted APKM files are not supported.", error)
+        }
+        if (!isBundle) {
+            val directPackage = requireNotNull(context.packageManager.getPackageArchiveInfo(staged.path, 0)?.packageName) {
+                "[apkValidate] Cannot read this APK. For a split application, import the complete APKS/APKM/XAPK bundle."
+            }
             require(directPackage != NexBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
             operation.step("apkValidated", "package=$directPackage")
             return@trace CloneInstallSource(staged.path, directPackage, staged)
@@ -56,28 +78,14 @@ fun prepareCloneSource(source: String): CloneInstallSource = NexLog.trace("Insta
         val bundle = File(staged.parentFile, staged.nameWithoutExtension + ".apks")
         check(staged.renameTo(bundle)) { "Could not stage APK bundle" }
         try {
-            val packageNames = linkedSetOf<String>()
-            ZipFile(bundle).use { zip ->
-                val entries = zip.entries().asSequence()
-                    .filter { !it.isDirectory && it.name.endsWith(".apk", true) }.toList()
-                require(entries.isNotEmpty() && entries.size <= 256) { "Invalid APK bundle" }
-                operation.step("bundleInspected", "apkCount=${entries.size}")
-                for (entry in entries) {
-                    // Never use archive entry paths as extraction destinations.
-                    val apk = File.createTempFile("clone-part-", ".apk", context.cacheDir)
-                    try {
-                        zip.getInputStream(entry).use { input -> apk.outputStream().use { input.copyTo(it) } }
-                        val info = requireNotNull(context.packageManager.getPackageArchiveInfo(apk.path, 0)) {
-                            "Cannot read APK bundle entry"
-                        }
-                        packageNames += info.packageName
-                    } finally { apk.delete() }
-                }
+            val abis = if (NexBoxCore.is64Bit()) Build.SUPPORTED_64_BIT_ABIS else Build.SUPPORTED_32_BIT_ABIS
+            val packageName = ApkBundle.prepare(bundle, context.cacheDir, abis) { stage, details ->
+                operation.step(stage, details)
+            }.use { prepared ->
+                require(prepared.packageName != NexBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
+                operation.step("bundleValidated", "package=${prepared.packageName} splits=${prepared.splitCount} toc=${prepared.hasToc}")
+                prepared.packageName
             }
-            require(packageNames.size == 1) { "APK bundle contains different applications" }
-            val packageName = packageNames.single()
-            require(packageName != NexBoxCore.getHostPkg()) { "Cannot clone NexBox itself" }
-            operation.step("bundleValidated", "package=$packageName")
             return@trace CloneInstallSource(bundle.path, packageName, bundle)
         } catch (e: Exception) { bundle.delete(); throw e }
     } catch (e: Exception) { staged.delete(); throw e }

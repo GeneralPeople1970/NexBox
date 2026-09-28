@@ -15,9 +15,9 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import black.android.location.BRILocationListenerStub;
 import com.nexbox.core.NexBoxCore;
@@ -34,6 +34,8 @@ import com.nexbox.core.utils.compat.LocationListenerCompat;
 import com.nexbox.core.utils.CloseUtils;
 import com.nexbox.core.utils.BzFileUtils;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.ActiveSubscriptions;
+import com.nexbox.core.utils.IdleScheduler;
 
 
 public class BLocationManagerService extends IBLocationManagerService.Stub implements ISystemService {
@@ -42,8 +44,12 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     private static final BLocationManagerService sService = new BLocationManagerService();
     private final SparseArray<HashMap<String, BLocationConfig>> mLocationConfigs = new SparseArray<>();
     private BLocationConfig mGlobalConfig = new BLocationConfig();
-    private final Map<IBinder, LocationRecord> mLocationListeners = new ConcurrentHashMap<>();
-    private final Executor mThreadPool = Executors.newCachedThreadPool();
+    private final ScheduledThreadPoolExecutor mLocationScheduler = IdleScheduler.create("nexbox-location");
+    private final ActiveSubscriptions<IBinder, Subscription> mLocationListeners =
+            new ActiveSubscriptions<>(() -> {
+                var task = mLocationScheduler.scheduleWithFixedDelay(this::dispatchLocations, 0, 1, TimeUnit.SECONDS);
+                return () -> task.cancel(false);
+            });
     private boolean mConfigLoaded;
     private RuntimeException mConfigLoadError;
 
@@ -259,7 +265,9 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                     return false;
                 }
             }
-            mLocationListeners.entrySet().removeIf(entry -> entry.getValue().userId == userId);
+            for (Subscription subscription : mLocationListeners.removeMatching(value -> value.userId == userId)) {
+                subscription.unlink();
+            }
             return true;
         }
     }
@@ -282,62 +290,113 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public void requestLocationUpdates(IBinder listener, String packageName, int userId) throws RemoteException {
-        if (listener == null || !listener.pingBinder()) {
-            return;
-        }
-        if (mLocationListeners.containsKey(listener))
-            return;
-        listener.linkToDeath(new DeathRecipient() {
-            @Override
-            public void binderDied() {
-                listener.unlinkToDeath(this, 0);
-                mLocationListeners.remove(listener);
+        if (listener == null || packageName == null || !listener.isBinderAlive()) return;
+        synchronized (BUserManagerService.get().mUserLock) {
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null) return;
+            Subscription subscription = new Subscription(listener, packageName, userId, user.createTime);
+            listener.linkToDeath(subscription, 0);
+            if (!mLocationListeners.add(listener, subscription)) {
+                subscription.unlink();
+            } else if (subscription.dead || !listener.isBinderAlive()) {
+                subscription.binderDied();
             }
-        }, 0);
-        LocationRecord record = new LocationRecord(packageName, userId);
-        mLocationListeners.put(listener, record);
-        addTask(listener);
+        }
     }
 
     @Override
     public void removeUpdates(IBinder listener) throws RemoteException {
-        if (listener == null || !listener.pingBinder()) {
-            return;
-        }
-        mLocationListeners.remove(listener);
+        if (listener == null) return;
+        Subscription subscription = mLocationListeners.remove(listener);
+        if (subscription != null) subscription.unlink();
     }
 
-    private void addTask(IBinder locationListener) {
-        mThreadPool.execute(() -> {
-            BLocation lastLocation = null;
-            long l = System.currentTimeMillis();
-            while (locationListener.pingBinder()) {
-                IInterface iInterface = BRILocationListenerStub.get().asInterface(locationListener);
-                LocationRecord locationRecord = mLocationListeners.get(locationListener);
-                if (locationRecord == null) {
-                    return;
+    private final class Subscription implements IBinder.DeathRecipient {
+        final IBinder binder;
+        final IInterface callback;
+        final String packageName;
+        final int userId;
+        final long userCreateTime;
+        final AtomicBoolean deliveryPending = new AtomicBoolean();
+        volatile boolean dead;
+        BLocation lastLocation;
+        long lastSentAt;
+
+        Subscription(IBinder binder, String packageName, int userId, long userCreateTime) {
+            this.binder = binder;
+            this.callback = BRILocationListenerStub.get().asInterface(binder);
+            this.packageName = packageName;
+            this.userId = userId;
+            this.userCreateTime = userCreateTime;
+        }
+
+        @Override public void binderDied() {
+            dead = true;
+            mLocationListeners.remove(binder, this);
+            unlink();
+        }
+
+        void unlink() {
+            dead = true;
+            try { binder.unlinkToDeath(this, 0); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private void dispatchLocations() {
+        Map<String, BLocation> locations = new HashMap<>();
+        long now = System.nanoTime() / 1_000_000L;
+        for (Map.Entry<IBinder, Subscription> entry : mLocationListeners.snapshot()) {
+            Subscription subscription = entry.getValue();
+            try {
+                if (subscription.dead || !subscription.binder.isBinderAlive()) {
+                    subscription.binderDied();
+                    continue;
                 }
-                BLocation location = getLocation(locationRecord.userId, locationRecord.packageName);
+                BLocation location;
+                synchronized (BUserManagerService.get().mUserLock) {
+                    BUserInfo user = BUserManagerService.get().getUserInfo(subscription.userId);
+                    if (user == null || user.createTime != subscription.userCreateTime) {
+                        subscription.binderDied();
+                        continue;
+                    }
+                    String key = subscription.userId + ":" + subscription.packageName;
+                    if (!locations.containsKey(key)) {
+                        locations.put(key, getLocation(subscription.userId, subscription.packageName));
+                    }
+                    location = locations.get(key);
+                }
                 if (location == null) {
-                    try {
-                        Thread.sleep(250);
-                    } catch (InterruptedException ignored) {
-                    }
+                    subscription.lastLocation = null;
                     continue;
                 }
-                if (location.equals(lastLocation) && (System.currentTimeMillis() - l) < 3000) {
+                if (location == subscription.lastLocation && now - subscription.lastSentAt < 3000) continue;
+                if (!subscription.deliveryPending.compareAndSet(false, true)) continue;
+                subscription.lastLocation = location;
+                subscription.lastSentAt = now;
+                boolean posted = NexBoxCore.get().getHandler().post(() -> {
                     try {
-                        Thread.sleep(1000);
-                    } catch (InterruptedException ignored) {
+                        // Cancellation/re-registration and a new position invalidate already queued callbacks.
+                        if (isDeliveryCurrent(subscription, location)) {
+                            LocationListenerCompat.dispatchLocationChanged(subscription.callback, location.convert2SystemLocation());
+                        }
+                    } finally {
+                        subscription.deliveryPending.set(false);
                     }
-                    continue;
-                }
-                lastLocation = location;
-                l = System.currentTimeMillis();
-                final Object listener = iInterface;
-                NexBoxCore.get().getHandler().post(() -> LocationListenerCompat.dispatchLocationChanged(listener, location.convert2SystemLocation()));
+                });
+                if (!posted) subscription.deliveryPending.set(false);
+            } catch (RuntimeException error) {
+                Slog.w(TAG, "Location dispatch failed", error);
             }
-        });
+        }
+    }
+
+    private boolean isDeliveryCurrent(Subscription subscription, BLocation location) {
+        synchronized (BUserManagerService.get().mUserLock) {
+            BUserInfo user = BUserManagerService.get().getUserInfo(subscription.userId);
+            return !subscription.dead && user != null && user.createTime == subscription.userCreateTime
+                    && mLocationListeners.isCurrent(subscription.binder, subscription)
+                    && getLocation(subscription.userId, subscription.packageName) == location;
+        }
     }
 
     public boolean save() {
@@ -416,8 +475,5 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     @Override
     public void systemReady() {
         loadConfig();
-        for (IBinder iBinder : mLocationListeners.keySet()) {
-            addTask(iBinder);
-        }
     }
 }

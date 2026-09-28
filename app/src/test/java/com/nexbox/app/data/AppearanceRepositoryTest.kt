@@ -104,6 +104,37 @@ class AppearanceRepositoryTest {
     }
 
     @Test
+    fun predictiveBackChoicePersistsIndependentlyOfTheThemeAndExistingGlassKey() {
+        val preferences = MemoryPreferences(mapOf(GLASS to true, "unrelated" to "kept"))
+        val repository = AppearanceRepository(preferences)
+        assertFalse(repository.settings.value.predictiveBackEnabled)
+
+        repository.setPredictiveBackEnabled(true)
+        repository.setUiStyle(UiStyle.MIUIX)
+        repository.setThemeMode(ThemeMode.DARK)
+
+        val restored = AppearanceRepository(preferences)
+        assertEquals(AppearanceSettings(UiStyle.MIUIX, ThemeMode.DARK, true, true), restored.settings.value)
+        assertEquals("kept", preferences.all["unrelated"])
+        restored.setPredictiveBackEnabled(false)
+        assertEquals(AppearanceSettings(UiStyle.MIUIX, ThemeMode.DARK, true, false), repository.settings.value)
+    }
+
+    @Test
+    fun invalidPredictiveBackPreferenceFallsBackAndExternalUpdatesAreObserved() {
+        val key = AppearanceRepository.KEY_PREDICTIVE_BACK
+        val preferences = MemoryPreferences(mapOf(key to "true", GLASS to true))
+        val repository = AppearanceRepository(preferences)
+        assertFalse(repository.settings.value.predictiveBackEnabled)
+        assertTrue(repository.settings.value.liquidGlassEnabled)
+
+        preferences.edit().putBoolean(key, true).apply()
+        assertTrue(repository.settings.value.predictiveBackEnabled)
+        preferences.edit().remove(key).apply()
+        assertFalse(repository.settings.value.predictiveBackEnabled)
+    }
+
+    @Test
     fun styleAndGlassRemainIndependentAndNeverClearUnrelatedSettings() {
         val preferences = MemoryPreferences(mapOf("other_setting" to 73))
         val repository = AppearanceRepository(preferences)

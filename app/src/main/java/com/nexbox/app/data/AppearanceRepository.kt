@@ -29,7 +29,8 @@ enum class ThemeMode(val storedValue: String) {
 data class AppearanceSettings(
     val uiStyle: UiStyle = UiStyle.MATERIAL3,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val liquidGlassEnabled: Boolean = false
+    val liquidGlassEnabled: Boolean = false,
+    val predictiveBackEnabled: Boolean = false
 )
 
 /**
@@ -91,6 +92,13 @@ class AppearanceRepository internal constructor(private val preferences: SharedP
         )
     }
 
+    fun setPredictiveBackEnabled(enabled: Boolean) {
+        writePreference(
+            edit = { putBoolean(KEY_PREDICTIVE_BACK, enabled) },
+            update = { it.copy(predictiveBackEnabled = enabled) }
+        )
+    }
+
     private fun writePreference(
         edit: SharedPreferences.Editor.() -> Unit,
         update: (AppearanceSettings) -> AppearanceSettings
@@ -124,7 +132,8 @@ class AppearanceRepository internal constructor(private val preferences: SharedP
     private fun Map<String, *>.toAppearanceSettings() = AppearanceSettings(
         uiStyle = UiStyle.fromStoredValue(this[KEY_UI_STYLE] as? String),
         themeMode = legacyThemeMode() ?: ThemeMode.fromStoredValue(this[KEY_THEME_MODE] as? String),
-        liquidGlassEnabled = this[KEY_LIQUID_GLASS] as? Boolean ?: false
+        liquidGlassEnabled = this[KEY_LIQUID_GLASS] as? Boolean ?: false,
+        predictiveBackEnabled = this[KEY_PREDICTIVE_BACK] as? Boolean ?: false
     )
 
     private fun Map<String, *>.legacyThemeMode(): ThemeMode? {
@@ -141,8 +150,10 @@ class AppearanceRepository internal constructor(private val preferences: SharedP
         const val KEY_UI_STYLE = "appearance_ui_style"
         const val KEY_THEME_MODE = "appearance_theme_mode"
         const val KEY_LIQUID_GLASS = "appearance_liquid_glass"
+        const val KEY_PREDICTIVE_BACK = "appearance_predictive_back"
         const val LEGACY_DARK_MODE = "dark_mode"
-        private val APPEARANCE_KEYS = setOf(KEY_UI_STYLE, KEY_THEME_MODE, KEY_LIQUID_GLASS, LEGACY_DARK_MODE)
+        private val APPEARANCE_KEYS = setOf(KEY_UI_STYLE, KEY_THEME_MODE, KEY_LIQUID_GLASS,
+            KEY_PREDICTIVE_BACK, LEGACY_DARK_MODE)
 
         @Volatile private var instance: AppearanceRepository? = null
 

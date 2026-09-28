@@ -24,5 +24,10 @@
     <string name="sim_slot_title">SIM %1$d</string>
     <string name="sim_home_carrier">Operator</string>
     <string name="sim_phone">Phone number</string>
-    <string name="sim_profile_invalid">Invalid SIM configuration or phone number</string>
+    <string name="sim_profile_invalid">Invalid SIM configuration, phone number or identifiers</string>
+    <string name="sim_random_requires_card">Please choose single or dual SIM</string>
+    <string name="sim_random_field">Randomize %1$s</string>
+    <string name="sim_phone_invalid">Use an international number with this region\'s calling code</string>
+    <string name="sim_imsi_invalid">IMSI must have 14–15 digits and match the selected operator</string>
+    <string name="sim_iccid_invalid">ICCID must have 19–20 digits, match the region, and have a valid check digit</string>
 </resources>

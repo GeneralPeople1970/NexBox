@@ -8,15 +8,12 @@
 #include "ArtMethod.h"
 
 static struct {
-    int api_level;
     unsigned int art_field_size;
     int art_field_flags_offset;
 
     unsigned int art_method_size;
     int art_method_flags_offset;
     int art_method_native_offset;
-
-    int class_flags_offset;
 
     jclass method_utils_class;
     jmethodID get_method_desc_id;
@@ -74,39 +71,18 @@ inline static bool HasAccessFlag(char *art_method, uint32_t flag) {
 }
 
 
-inline static bool IsNativeMethod(char *art_method) {
-    try {
-        return HasAccessFlag(art_method, kAccNative);
-    } catch (...) {
-        ALOGD("NativeCore: Error checking native method flag, assuming not native");
-        return false;
-    }
-}
-
-inline static bool ClearFastNativeFlag(char *art_method) {
-    
-    return HookEnv.api_level < __ANDROID_API_P__ && ClearAccessFlag(art_method, kAccFastNative);
-}
-
+// All callers run on Android 12+, independently of the cloned app's targetSdk.
 static void *GetArtMethod(JNIEnv *env, jclass clazz, jmethodID methodId) {
-    if (HookEnv.api_level >= __ANDROID_API_Q__) {
-        jclass executable = env->FindClass("java/lang/reflect/Executable");
-        jfieldID artId = env->GetFieldID(executable, "artMethod", "J");
-        jobject method = env->ToReflectedMethod(clazz, methodId, true);
-        return reinterpret_cast<void *>(env->GetLongField(method, artId));
-    } else {
-        return methodId;
-    }
+    jclass executable = env->FindClass("java/lang/reflect/Executable");
+    jfieldID artId = env->GetFieldID(executable, "artMethod", "J");
+    jobject method = env->ToReflectedMethod(clazz, methodId, true);
+    return reinterpret_cast<void *>(env->GetLongField(method, artId));
 }
 
 static void *GetFieldMethod(JNIEnv *env, jobject field) {
-    if (HookEnv.api_level >= __ANDROID_API_Q__) {
-        jclass fieldClass = env->FindClass("java/lang/reflect/Field");
-        jmethodID getArtField = env->GetMethodID(fieldClass, "getArtField", "()J");
-        return reinterpret_cast<void *>(env->CallLongMethod(field, getArtField));
-    } else {
-        return env->FromReflectedField(field);
-    }
+    jclass fieldClass = env->FindClass("java/lang/reflect/Field");
+    jmethodID getArtField = env->GetMethodID(fieldClass, "getArtField", "()J");
+    return reinterpret_cast<void *>(env->CallLongMethod(field, getArtField));
 }
 
 bool CheckFlags(void *artMethod) {
@@ -118,7 +94,6 @@ bool CheckFlags(void *artMethod) {
             ALOGD("Method is not native, skipping hook");
             return false;
         }
-        ClearFastNativeFlag(method);
         return true;
     } catch (...) {
         ALOGD("Error checking method flags, assuming not native");
@@ -171,10 +146,6 @@ JniHook::HookJniFun(JNIEnv *env, const char *class_name, const char *method_name
         ALOGE("jni hook error. class：%s, method：%s", class_name, method_name);
         return;
     }
-    
-    if (HookEnv.api_level == __ANDROID_API_O__ || HookEnv.api_level == __ANDROID_API_O_MR1__) {
-        AddAccessFlag((char *) artMethod, kAccFastNative);
-    }
     ALOGD("register class：%s, method：%s success!", class_name, method_name);
 }
 
@@ -191,18 +162,14 @@ __attribute__((section (".mytext")))  JNICALL void set_method_accessible
     jmethodID methodId = env->FromReflectedMethod(method);
     char *art_method = static_cast<char *>(GetArtMethod(env, clazz, methodId));
     AddAccessFlag(art_method, kAccPublic);
-    if (HookEnv.api_level >= __ANDROID_API_Q__) {
-        AddAccessFlag(art_method, kAccPublicApi);
-    }
+    AddAccessFlag(art_method, kAccPublicApi);
 }
 
 __attribute__((section (".mytext")))  JNICALL void set_field_accessible
         (JNIEnv *env, jclass obj, jclass clazz, jobject field) {
     char *artField = static_cast<char *>(GetFieldMethod(env, field));
     AddAccessFlag(artField, kAccPublic);
-    if (HookEnv.api_level >= __ANDROID_API_Q__) {
-        AddAccessFlag(artField, kAccPublicApi);
-    }
+    AddAccessFlag(artField, kAccPublicApi);
     ClearAccessFlag(artField, kAccFinal);
 }
 
@@ -219,9 +186,8 @@ void registerNative(JNIEnv *env) {
     }
 }
 
-void JniHook::InitJniHook(JNIEnv *env, int api_level) {
+void JniHook::InitJniHook(JNIEnv *env) {
     registerNative(env);
-    HookEnv.api_level = api_level;
 
     jclass clazz = env->FindClass("com/nexbox/core/jnihook/jni/JniHook");
     jmethodID nativeOffsetId = env->GetStaticMethodID(clazz, "nativeOffset", "()V");
@@ -254,17 +220,8 @@ void JniHook::InitJniHook(JNIEnv *env, int api_level) {
         return;
     }
 
-    uint32_t flags = 0x0;
-    flags = flags | kAccPublic;
-    flags = flags | kAccStatic;
-    flags = flags | kAccNative;
-    flags = flags | kAccFinal;
-    if (api_level >= __ANDROID_API_Q__) {
-        flags = flags | kAccPublicApi;
-    }
-    if (api_level >= __ANDROID_API_S__) {
-        flags = flags | kAccNterpInvokeFastPathFlag;
-    }
+    uint32_t flags = kAccPublic | kAccStatic | kAccNative | kAccFinal
+                     | kAccPublicApi | kAccNterpInvokeFastPathFlag;
 
     char *start = reinterpret_cast<char *>(artMethod);
     for (i = 1; i < HookEnv.art_method_size; ++i) {
@@ -280,13 +237,7 @@ void JniHook::InitJniHook(JNIEnv *env, int api_level) {
         return;
     }
 
-    flags = 0x0;
-    flags = flags | kAccPublic;
-    flags = flags | kAccStatic;
-    flags = flags | kAccFinal;
-    if (api_level >= __ANDROID_API_Q__) {
-        flags = flags | kAccPublicApi;
-    }
+    flags = kAccPublic | kAccStatic | kAccFinal | kAccPublicApi;
     char *fieldStart = reinterpret_cast<char *>(nativeOffsetField);
     for (i = 1; i < HookEnv.art_field_size; ++i) {
         auto value = *(int32_t *) (fieldStart + i * sizeof(int32_t));
@@ -309,4 +260,3 @@ void JniHook::InitJniHook(JNIEnv *env, int api_level) {
     HookEnv.get_method_name_id = env->GetStaticMethodID(HookEnv.method_utils_class, "getMethodName",
                                                         "(Ljava/lang/reflect/Method;)Ljava/lang/String;");
 }
-

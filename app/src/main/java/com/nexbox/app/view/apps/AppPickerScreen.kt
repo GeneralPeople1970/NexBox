@@ -1,6 +1,6 @@
 package com.nexbox.app.view.apps
 
-import android.graphics.drawable.Drawable
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,7 +40,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -52,7 +51,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nexbox.app.R
@@ -338,7 +336,7 @@ internal fun AppPickerRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     enabled: Boolean = true,
-    loadIcon: (suspend () -> Drawable?)? = null
+    loadIcon: (suspend () -> Bitmap?)? = null
 ) {
     ListItem(
         headlineContent = {
@@ -375,12 +373,8 @@ internal fun AppPickerRow(
  * 解码失败时静默降级为不显示图标（不阻断列表）。
  */
 @Composable
-private fun AppIcon(bean: InstalledAppBean, enabled: Boolean, loadIcon: (suspend () -> Drawable?)?) {
-    val drawable by produceState(bean.icon, bean.packageName, bean.sourceDir, bean.lastUpdateTime, bean.icon, enabled) {
-        if (bean.icon != null) value = bean.icon
-        else if (enabled && loadIcon != null) value = loadIcon()
-    }
-    val bitmap = remember(drawable) { runCatching { drawable?.toBitmap(width = 96, height = 96) }.getOrNull() }
+private fun AppIcon(bean: InstalledAppBean, enabled: Boolean, loadIcon: (suspend () -> Bitmap?)?) {
+    val bitmap = rememberAppBitmap(bean.iconKey, bean.icon, enabled, loadIcon)
     Box(Modifier.size(NexBoxSpacing.listIcon).clip(RoundedCornerShape(NexBoxSpacing.sm)),
         contentAlignment = Alignment.Center) {
         if (bitmap != null) Image(bitmap.asImageBitmap(), bean.name, Modifier.fillMaxSize())

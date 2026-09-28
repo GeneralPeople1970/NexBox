@@ -16,12 +16,14 @@ import com.nexbox.core.utils.compat.BundleCompat;
 
 public class SystemCallProvider extends ContentProvider {
     public static final String TAG = "SystemCallProvider";
+    private volatile boolean mSystemReady;
 
     @Override
     public boolean onCreate() {
         try {
             Slog.d(TAG, "SystemCallProvider onCreate called");
-            return initSystem();
+            mSystemReady = initSystem();
+            return mSystemReady;
         } catch (Exception e) {
             Slog.e(TAG, "Error in SystemCallProvider onCreate", e);
             return false;
@@ -46,6 +48,7 @@ public class SystemCallProvider extends ContentProvider {
         try {
             Slog.d(TAG, "call: " + method + ", " + extras);
             if ("VM".equals(method)) {
+                if (!mSystemReady) return null;
                 Bundle bundle = new Bundle();
                 if (extras != null) {
                     String name = extras.getString("_B_|_server_name_");

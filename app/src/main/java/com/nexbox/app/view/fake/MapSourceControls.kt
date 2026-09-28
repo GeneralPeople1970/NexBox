@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -17,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -30,7 +32,7 @@ import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.OutlinedTextField
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
-import com.nexbox.app.ui.components.NexBoxChoiceRow
+import com.nexbox.app.ui.components.ListItem
 import com.nexbox.app.ui.components.usesMiuix
 import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.MapTileIndex
@@ -68,8 +70,16 @@ internal fun MapSourceDialog(
                         MapTileProvider.OPEN_STREET_MAP -> R.string.map_source_osm
                         MapTileProvider.CUSTOM -> R.string.map_source_custom
                     })
-                    if (usesMiuix()) NexBoxChoiceRow(label, choice == provider,
-                        onClick = { provider = choice; invalid = false }, enabled = !saving)
+                    if (usesMiuix()) ListItem(
+                        headlineContent = {
+                            Text(label, color = if (choice == provider) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface)
+                        },
+                        modifier = Modifier.fillMaxWidth().selectable(
+                            selected = choice == provider, enabled = !saving, role = Role.RadioButton,
+                            onClick = { provider = choice; invalid = false }
+                        )
+                    )
                     else TextButton(
                         onClick = { provider = choice; invalid = false }, enabled = !saving,
                         modifier = Modifier.fillMaxWidth().semantics { selected = choice == provider }

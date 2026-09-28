@@ -23,7 +23,9 @@ public final class ApkSourcePolicy {
             // root manifest identifies the installable APK; embedded modules are NOT splits.
             ZipEntry manifest = archive.getEntry("AndroidManifest.xml");
             if (manifest != null && !manifest.isDirectory()) return false;
-            if (source.getName().toLowerCase(Locale.ROOT).endsWith(".apks")) return true;
+            String fileName = source.getName().toLowerCase(Locale.ROOT);
+            if (fileName.endsWith(".apks") || fileName.endsWith(".xapk") || fileName.endsWith(".apkm")) return true;
+            if (archive.getEntry("toc.pb") != null) return true;
             // Document providers can strip the bundle extension. Without a root manifest,
             // one or more nested APKs can form a bundle (including a universal APK bundle).
             Enumeration<? extends ZipEntry> entries = archive.entries();
@@ -33,5 +35,11 @@ public final class ApkSourcePolicy {
             }
             return false;
         }
+    }
+
+    public static boolean isArchiveFileName(String source) {
+        String name = source.toLowerCase(Locale.ROOT);
+        return name.endsWith(".apk") || name.endsWith(".apks")
+                || name.endsWith(".xapk") || name.endsWith(".apkm");
     }
 }

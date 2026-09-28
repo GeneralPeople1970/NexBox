@@ -7,8 +7,7 @@
 
 #include <jni.h>
 
-#include <list>
-#include <iostream>
+#include <string>
 #include "BoxCore.h"
 
 using namespace std;
@@ -18,8 +17,8 @@ public:
     static void init(JNIEnv *env);
 
     struct RelocateInfo {
-        const char *targetPath;
-        const char *relocatePath;
+        std::string targetPath;
+        std::string relocatePath;
     };
 
     static void addRule(const char *targetPath, const char *relocatePath);
@@ -28,7 +27,7 @@ public:
 
     static jobject redirectPath(JNIEnv *env, jobject path);
 
-    static const char *redirectPath(const char *__path);
+    static std::string redirectPath(const char *__path);
 };
 
 

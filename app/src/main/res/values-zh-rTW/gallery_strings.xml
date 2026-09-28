@@ -3,6 +3,8 @@
     <string name="gallery_add_media">新增照片或影片</string>
     <string name="gallery_empty_hint">尚無照片或影片</string>
     <string name="gallery_load_failed">相簿載入失敗</string>
+    <string name="gallery_preview_failed">無法預覽此媒體檔案</string>
+    <string name="gallery_video_failed">無法播放此影片</string>
     <string name="gallery_selected_count">已選 %1$d 項</string>
     <string name="gallery_select_all">全選</string>
     <string name="gallery_clear_selection">取消全選</string>

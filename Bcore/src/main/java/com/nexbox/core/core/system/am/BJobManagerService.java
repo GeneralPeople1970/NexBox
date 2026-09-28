@@ -19,6 +19,7 @@ import java.util.Objects;
 
 import black.android.app.job.BRJobInfo;
 import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.core.system.ISystemService;
 import com.nexbox.core.core.system.ProcessRecord;
@@ -54,10 +55,11 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         }
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(serviceInfo.packageName, serviceInfo.processName, userId);
-        if (processRecord == null) {
+        if (processRecord == null || GmsCompat.isCorePackage(serviceInfo.packageName)) {
             processRecord = BProcessManagerService.get().
                     startProcessLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingPid());
             if (processRecord == null) {
+                if (GmsCompat.isCorePackage(serviceInfo.packageName)) return null;
                 throw new RuntimeException(
                         "Unable to create Process " + serviceInfo.processName);
             }
@@ -86,6 +88,9 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         // Parcel-copy all constraints and the PersistableBundle, rather than mutating the
         // application's extras or rebuilding a JobInfo and losing newer OS constraints.
         JobInfo proxyInfo = copyJobInfo(info);
+        if (GmsCompat.isCorePackage(serviceInfo.packageName) && proxyInfo.getId() != info.getId()) {
+            throw new IllegalStateException("Google JobInfo parcel copy changed the job ID");
+        }
         PersistableBundle ownedExtras = proxyInfo.getExtras();
         ownedExtras.putString(EXTRA_JOB_OWNER, NexBoxCore.getHostPkg());
         ownedExtras.putInt(EXTRA_JOB_USER_ID, user.id);

@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Handler;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.Message;
 
@@ -29,6 +30,7 @@ import black.android.app.servertransaction.LaunchActivityItemContext;
 import black.android.os.BRHandler;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.fake.hook.IInjectHook;
 import com.nexbox.core.proxy.ProxyManifest;
 import com.nexbox.core.proxy.record.ProxyActivityRecord;
@@ -94,12 +96,12 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
         List<Object> mActivityCallbacks = BRClientTransaction.get(clientTransaction).mActivityCallbacks();
 
         if (mActivityCallbacks == null) {
-            Slog.e(TAG, "mActivityCallbacks is null for clientTransaction: " + clientTransaction);
+            // Lifecycle-only transactions legitimately have no activity callbacks.
             return null;
         }
 
         for (Object obj : mActivityCallbacks) {
-            if (BRLaunchActivityItem.getRealClass().getName().equals(obj.getClass().getCanonicalName())) {
+            if (obj != null && BRLaunchActivityItem.getRealClass().isInstance(obj)) {
                 return obj;
             }
         }
@@ -107,16 +109,35 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
     }
 
     private boolean handleLaunchActivity(Object client) {
-        Object r;
-
-        r = getLaunchActivityItem(client);
+        if (Build.VERSION.SDK_INT >= 35) {
+            List<?> items = GoogleClientTransactionCompat.items(client);
+            if (items != null && !items.isEmpty()) {
+                boolean google = GmsCompat.isCorePackage(BActivityThread.getAppPackageName());
+                for (Object item : items) {
+                    if (item == null || !BRLaunchActivityItem.getRealClass().isInstance(item)) continue;
+                    Intent intent = BRLaunchActivityItem.get(item).mIntent();
+                    if (intent == null) continue;
+                    ActivityInfo info = ProxyActivityRecord.create(intent).mActivityInfo;
+                    if (info == null || !GmsCompat.isCorePackage(info.packageName)) continue;
+                    google = true;
+                    // A modern transaction may carry launches for more than one activity.
+                    if (handleLaunchActivity(client, item, true)) return true;
+                }
+                if (google) return false;
+            }
+        }
+        Object r = getLaunchActivityItem(client);
         if (r == null)
             return false;
+        return handleLaunchActivity(client, r, false);
+    }
 
+    private boolean handleLaunchActivity(Object client, Object r, boolean modernGoogle) {
         Intent intent;
         IBinder token;
         intent = BRLaunchActivityItem.get(r).mIntent();
-        token = BRClientTransaction.get(client).mActivityToken();
+        token = modernGoogle ? GoogleClientTransactionCompat.activityToken(r) : null;
+        if (token == null) token = BRClientTransaction.get(client).mActivityToken();
 
         if (intent == null)
             return false;
@@ -126,6 +147,13 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
         if (activityInfo != null) {
             if (BActivityThread.getAppConfig() == null) {
                 NexBoxCore.getBActivityManager().restartProcess(activityInfo.packageName, activityInfo.processName, stubRecord.mUserId);
+                if (GmsCompat.isCorePackage(activityInfo.packageName) && BActivityThread.getAppConfig() == null) {
+                    // Leave an inert host proxy activity to finish. Otherwise ProxyActivity
+                    // would immediately relaunch this target while its crash circuit is open.
+                    LaunchActivityItemContext rejected = BRLaunchActivityItem.get(r);
+                    rejected._set_mIntent(new Intent().setComponent(intent.getComponent()));
+                    return false;
+                }
 
                 Intent launchIntentForPackage = NexBoxCore.getBPackageManager().getLaunchIntentForPackage(activityInfo.packageName, stubRecord.mUserId);
                 intent.setExtrasClassLoader(this.getClass().getClassLoader());
@@ -145,7 +173,9 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
             int taskId = BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).getTaskForActivity(token, false);
             NexBoxCore.getBActivityManager().onActivityCreated(taskId, token, stubRecord.mActivityRecord);
 
-            if(BuildCompat.isTiramisu()){
+            // Android 12/12L create the record in preExecute(), before this Handler callback.
+            // Android 13+ create it in execute(), so update the launch item instead.
+            if (BuildCompat.isTiramisu()) {
                 LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
                 launchActivityItemContext._set_mIntent(stubRecord.mTarget);
                 launchActivityItemContext._set_mInfo(activityInfo);

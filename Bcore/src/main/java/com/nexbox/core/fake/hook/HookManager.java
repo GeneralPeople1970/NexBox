@@ -57,7 +57,6 @@ import com.nexbox.core.fake.service.MediaRecorderClassProxy;
 import com.nexbox.core.fake.service.SQLiteDatabaseProxy;
 import com.nexbox.core.fake.service.ClassLoaderProxy;
 import com.nexbox.core.fake.service.FileSystemProxy;
-import com.nexbox.core.fake.service.GmsProxy;
 import com.nexbox.core.fake.service.LevelDbProxy;
 import com.nexbox.core.fake.service.DeviceIdProxy;
 import com.nexbox.core.fake.service.GoogleAccountManagerProxy;
@@ -96,7 +95,6 @@ import com.nexbox.core.fake.service.libcore.OsStub;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.fake.service.ISettingsProviderProxy;
 import com.nexbox.core.fake.service.FeatureFlagUtilsProxy;
-import com.nexbox.core.fake.service.WorkManagerProxy;
 
 
 
@@ -138,7 +136,6 @@ public class HookManager {
             addInjector(new ReLinkerProxy());
             addInjector(new WebViewProxy());
             addInjector(new WebViewFactoryProxy());
-            addInjector(new WorkManagerProxy());
             addInjector(new MediaRecorderProxy());
             addInjector(new AudioRecordProxy());
             addInjector(new IMiuiSecurityManagerProxy());
@@ -148,7 +145,8 @@ public class HookManager {
             addInjector(new SQLiteDatabaseProxy());
             addInjector(new ClassLoaderProxy());
             addInjector(new FileSystemProxy());
-            addInjector(new GmsProxy());
+            // GMS brokers arrive through bindService/ServiceConnectionDelegate, not a
+            // ServiceManager entry named "gms". Preserve their actual Binder protocol.
             addInjector(new LevelDbProxy());
             addInjector(new DeviceIdProxy());
             addInjector(new GoogleAccountManagerProxy());

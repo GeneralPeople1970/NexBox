@@ -132,6 +132,28 @@ public class ContentProviderDelegate {
         update(holder, authority, ContentProviderStub.Route.GUEST, callerPackage);
     }
 
+    /** Close the cache window before the next provider's onCreate can call this local provider. */
+    public static void onGuestProviderInstalled(Object holder, ProviderInfo expected) {
+        if (holder == null || expected == null) return;
+        ProviderInfo installed = BRContentProviderHolderOreo.get(holder).info();
+        if (!sameProvider(expected, installed)) return;
+        IInterface original = BRContentProviderHolderOreo.get(holder).provider();
+        if (original == null) return;
+        String[] authorities = TextUtils.isEmpty(expected.authority) ? new String[0] : expected.authority.split(";");
+        String authority = authorities.length == 0 ? "" : authorities[0];
+        IInterface wrapped = wrapProvider(original, authority, ContentProviderStub.Route.GUEST, resolveCallerPackage());
+        IBinder binder = original.asBinder();
+        BRContentProviderHolderOreo.get(holder)._set_provider(wrapped);
+        for (Object record : providerRecords()) {
+            if (record == null) continue;
+            IInterface cached = BRActivityThreadProviderClientRecordP.get(record).mProvider();
+            if (cached == null || cached.asBinder() != binder) continue;
+            BRActivityThreadProviderClientRecordP.get(record)._set_mProvider(wrapped);
+            Object cachedHolder = BRActivityThreadProviderClientRecordJB.get(record).mHolder();
+            if (cachedHolder != null) BRContentProviderHolderOreo.get(cachedHolder)._set_provider(wrapped);
+        }
+    }
+
     private static void update(Object holder, String authority, ContentProviderStub.Route route,
             String callerPackage) {
         if (holder == null) return;

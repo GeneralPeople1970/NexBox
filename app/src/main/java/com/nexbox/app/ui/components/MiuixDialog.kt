@@ -217,8 +217,18 @@ private fun ConfigureMiuixDialogWindow(dark: Boolean) {
             // The content consumes WindowInsets.ime; a second resize policy would race it.
             it.setBackgroundDrawableResource(android.R.color.transparent)
             it.decorView.elevation = 0f
+            // A floating Dialog does not inherit the Activity's edge-to-edge/cutout policy.
+            // Clearing only its bar colors leaves ROM contrast scrims or an inset status-bar
+            // strip, notably on save-confirmation dialogs in light mode.
+            it.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            it.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+            it.attributes = it.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
             it.statusBarColor = android.graphics.Color.TRANSPARENT
             it.navigationBarColor = android.graphics.Color.TRANSPARENT
+            it.isStatusBarContrastEnforced = false
             it.isNavigationBarContrastEnforced = false
             WindowCompat.getInsetsController(it, view).apply {
                 isAppearanceLightStatusBars = !dark

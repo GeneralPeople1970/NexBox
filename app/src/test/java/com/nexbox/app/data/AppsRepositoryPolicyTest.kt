@@ -1,5 +1,6 @@
 package com.nexbox.app.data
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -53,29 +54,34 @@ class AppsRepositoryPolicyTest {
     }
 
     @Test
-    fun deferredIconsAreRetriedWithoutReloadingAlreadyCachedIcons() {
-        val entries = mutableListOf(Entry("cached", "existing"), Entry("deferred"))
+    fun deferredIconsAreRetriedWithoutReloadingAlreadyCachedIcons() = runBlocking {
+        val entries = listOf(Entry("cached", "existing"), Entry("deferred"))
+        val cache = BoundedIconCache<String, Entry>(8) { 1L }
+        cache.getOrLoad("cached") { entries.first() }
         var underPressure = true
         var attempts = 0
-        fun refresh() = retryMissingEntries(entries, canRetry = { !underPressure },
-            isMissing = { it.icon == null }, retry = { attempts++; it.copy(icon = "decoded") })
+        suspend fun refresh() = entries.map { entry ->
+            cache.getOrLoad(checkNotNull(entry.packageName)) {
+                if (underPressure) null else { attempts++; entry.copy(icon = "decoded") }
+            } ?: entry
+        }
 
         refresh()
         assertEquals(0, attempts)
         underPressure = false
         refresh()
-        refresh()
+        val refreshed = refresh()
 
         assertEquals(1, attempts)
-        assertEquals(listOf(Entry("cached", "existing"), Entry("deferred", "decoded")), entries)
+        assertEquals(listOf(Entry("cached", "existing"), Entry("deferred", "decoded")), refreshed)
     }
 
     @Test
-    fun aFailedIconAttemptRemainsRetryableOnTheNextLoad() {
-        val entries = mutableListOf(Entry("com.example.app"))
-        retryMissingEntries(entries, { true }, { it.icon == null }, { it })
-        retryMissingEntries(entries, { true }, { it.icon == null }, { it.copy(icon = "recovered") })
-        assertEquals("recovered", entries.single().icon)
+    fun aFailedIconAttemptRemainsRetryableOnTheNextLoad() = runBlocking {
+        val cache = BoundedIconCache<String, Entry>(8) { 1L }
+        cache.getOrLoad("com.example.app") { null }
+        val recovered = cache.getOrLoad("com.example.app") { Entry("com.example.app", "recovered") }
+        assertEquals("recovered", recovered?.icon)
     }
 
     @Test

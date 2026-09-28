@@ -24,5 +24,10 @@
     <string name="sim_slot_title">卡槽 %1$d</string>
     <string name="sim_home_carrier">業者</string>
     <string name="sim_phone">手機號碼</string>
-    <string name="sim_profile_invalid">SIM 設定或手機號碼無效</string>
+    <string name="sim_profile_invalid">SIM 設定、手機號碼或識別碼無效</string>
+    <string name="sim_random_requires_card">請選擇單卡或雙卡</string>
+    <string name="sim_random_field">隨機產生%1$s</string>
+    <string name="sim_phone_invalid">請輸入含有目前地區區碼的國際號碼</string>
+    <string name="sim_imsi_invalid">IMSI 須為 14–15 位數字，且與所選業者相符</string>
+    <string name="sim_iccid_invalid">ICCID 須為 19–20 位數字，地區與檢查碼須正確</string>
 </resources>

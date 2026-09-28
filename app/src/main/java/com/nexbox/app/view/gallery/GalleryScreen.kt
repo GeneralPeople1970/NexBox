@@ -56,7 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -76,6 +76,7 @@ import com.nexbox.app.ui.components.TextButton
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.NexLog
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.nexbox.core.media.NexBoxMediaContract
@@ -85,21 +86,27 @@ import com.nexbox.core.media.NexBoxMediaEntry
 @Composable
 fun GalleryScreen(onBack: () -> Unit = {}) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val refreshLifecycle = rememberPageRefreshLifecycle()
     val model: GalleryViewModel = viewModel()
     val state by model.state.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     var confirmDelete by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf<List<NexBoxMediaEntry>>(emptyList()) }
-    val preview = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { model.refresh() }
+    val preview = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        NexLog.i("Gallery", "action=previewResult resultCode=${it.resultCode}")
+        model.refresh()
+    }
     // Android Photo Picker, OEM system fallback, then ACTION_OPEN_DOCUMENT on older systems.
     // This never enumerates the real gallery or asks for broad storage access.
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { model.importMedia(it) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) {
+        NexLog.i("Gallery", "action=systemPickerResult count=${it.size} cancelled=${it.isEmpty()}")
+        model.importMedia(it)
+    }
 
     BackHandler(enabled = state.busy || state.selecting) { if (!state.busy) model.endSelection() }
-    DisposableEffect(lifecycleOwner, model) {
+    DisposableEffect(refreshLifecycle, model) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) model.refresh() }
-        lifecycleOwner.lifecycle.addObserver(observer)
+        refreshLifecycle.addObserver(observer)
         val contentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) = model.refresh()
         }
@@ -107,7 +114,7 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
             NexBoxMediaContract.buildPrivateCollectionUri(MediaStore.Files.FileColumns.MEDIA_TYPE_NONE, NexBoxMediaContract.SHARED_USER_ID),
             true, contentObserver)
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            refreshLifecycle.removeObserver(observer)
             context.contentResolver.unregisterContentObserver(contentObserver)
         }
     }
@@ -133,9 +140,13 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
         floatingActionButton = {
             if (!state.selecting && !state.busy) {
                 FloatingActionButton(onClick = {
-                    try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                    val operation = NexLog.operation("Gallery", "openSystemPicker")
+                    try {
+                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        operation.finish(detail = "pickerLaunched=true")
+                    }
                     catch (failure: Exception) {
-                        NexLog.e("Gallery", "action=openSystemPicker", failure)
+                        operation.fail(failure)
                         Toast.makeText(context, R.string.nexbox_gallery_import_failed, Toast.LENGTH_SHORT).show()
                     }
                 }) { Icon(Icons.Default.Add, stringResource(R.string.gallery_add_media)) }
@@ -184,7 +195,16 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
                         onLongClick = { model.toggleSelection(entry.id) },
                         onClick = {
                             if (state.selecting) model.toggleSelection(entry.id)
-                            else preview.launch(NexBoxGalleryPreviewActivity.intentFor(context, entry.id))
+                            else {
+                                val operation = NexLog.operation("Gallery", "openPreview", "mediaId=${entry.id}")
+                                try {
+                                    preview.launch(NexBoxGalleryPreviewActivity.intentFor(context, entry.id))
+                                    operation.finish(detail = "previewLaunched=true")
+                                } catch (failure: Exception) {
+                                    operation.fail(failure)
+                                    Toast.makeText(context, R.string.gallery_preview_failed, Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
                     )) {
                         Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceContainer)) {
@@ -219,15 +239,28 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
 @Composable
 private fun GalleryThumbnail(entry: NexBoxMediaEntry, modifier: Modifier) {
     if (!entry.isVideo) {
-        AsyncImage(model = File(entry.filePath), contentDescription = entry.displayName, modifier = modifier, contentScale = ContentScale.Crop)
+        var failureReported by remember(entry.id, entry.filePath, entry.dateModified, entry.size) { mutableStateOf(false) }
+        AsyncImage(model = File(entry.filePath), contentDescription = entry.displayName, modifier = modifier,
+            contentScale = ContentScale.Crop, onError = {
+                if (!failureReported) {
+                    failureReported = true
+                    NexLog.w("Gallery", "action=thumbnail mediaId=${entry.id} kind=image reason=${it.result.throwable.javaClass.simpleName}")
+                }
+            })
         return
     }
     val thumbnail by produceState<Bitmap?>(null, entry.filePath, entry.dateModified, entry.size) {
         value = withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 @Suppress("DEPRECATION")
                 ThumbnailUtils.createVideoThumbnail(entry.filePath, MediaStore.Images.Thumbnails.MINI_KIND)
-            }.onFailure { NexLog.w("Gallery", "action=thumbnail mediaId=${entry.id}", it) }.getOrNull()
+                    .also { if (it == null) NexLog.w("Gallery", "action=thumbnail mediaId=${entry.id} kind=video reason=unavailable") }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                NexLog.w("Gallery", "action=thumbnail mediaId=${entry.id} kind=video reason=${failure.javaClass.simpleName}")
+                null
+            }
         }
     }
     thumbnail?.let { Image(it.asImageBitmap(), entry.displayName, modifier = modifier, contentScale = ContentScale.Crop) }

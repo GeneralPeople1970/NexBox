@@ -17,6 +17,7 @@ public class ProviderCallPolicyTest {
     private static final String URI = "android.net.Uri";
     private static final String BUNDLE = "android.os.Bundle";
     private static final String CANCELLATION = "android.os.ICancellationSignal";
+    private static final String CALLBACK = "android.os.RemoteCallback";
 
     private static final class Head {
         final String packageName;
@@ -135,5 +136,48 @@ public class ProviderCallPolicyTest {
         } catch (IllegalStateException actual) {
             assertSame(expected, actual);
         }
+    }
+
+    @Test public void allPlatformAsyncShapesUseTheAuthenticatedTransport() {
+        assertTrue(ProviderCallPolicy.isOneway("getTypeAsync", new String[]{URI, CALLBACK}));
+        assertTrue(ProviderCallPolicy.isLegacyGetTypeAsync("getTypeAsync", new String[]{URI, CALLBACK}));
+        for (String name : new String[]{"getTypeAsync", "canonicalizeAsync", "uncanonicalizeAsync"}) {
+            assertTrue(name, ProviderCallPolicy.isOneway(name, new String[]{SOURCE, URI, CALLBACK}));
+            assertFalse(name, ProviderCallPolicy.isLegacyGetTypeAsync(name,
+                    new String[]{SOURCE, URI, CALLBACK}));
+        }
+        assertTrue(ProviderCallPolicy.isOneway("getTypeAnonymousAsync", new String[]{URI, CALLBACK}));
+        assertFalse(ProviderCallPolicy.isOneway("getType", new String[]{SOURCE, URI}));
+        assertFalse(ProviderCallPolicy.isOneway("canonicalize", new String[]{SOURCE, URI}));
+        assertFalse(ProviderCallPolicy.isOneway("vendorAsync", new String[]{SOURCE, URI, CALLBACK}));
+        assertFalse(ProviderCallPolicy.isOneway("getTypeAsync", new String[]{SOURCE, STRING, CALLBACK}));
+    }
+
+    @Test public void asyncMappingPreservesTheUriAndOriginalCallbackObject() {
+        for (String name : new String[]{"getTypeAsync", "canonicalizeAsync", "uncanonicalizeAsync"}) {
+            Head source = new Head("previous.hop", 21001);
+            Object uri = new Object();
+            Object callback = new Object();
+            Object[] original = {source, uri, callback};
+            Object[] mapped = ProviderCallPolicy.rewriteGuest(name,
+                    new String[]{SOURCE, URI, CALLBACK}, original, "current.guest", 22001,
+                    (head, packageName, uid) -> new Head(packageName, uid));
+            assertEquals("current.guest", ((Head) mapped[0]).packageName);
+            assertEquals(22001, ((Head) mapped[0]).uid);
+            assertSame(source, original[0]);
+            assertSame(uri, mapped[1]);
+            assertSame(callback, mapped[2]);
+        }
+    }
+
+    @Test public void legacyMimeAsyncHasNoInventedIdentityField() {
+        Object uri = new Object();
+        Object callback = new Object();
+        Object[] original = {uri, callback};
+        Object[] mapped = ProviderCallPolicy.rewriteGuest("getTypeAsync",
+                new String[]{URI, CALLBACK}, original, "current.guest", 22001,
+                (head, packageName, uid) -> { throw new AssertionError("Legacy wire has no source"); });
+        assertNotSame(original, mapped);
+        assertArrayEquals(original, mapped);
     }
 }

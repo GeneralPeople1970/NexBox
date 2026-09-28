@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nexbox.app.R
 import com.nexbox.app.ui.theme.NexBoxAppearanceHost
+import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.toast
 import com.nexbox.app.view.base.NexBoxImportKind
 import com.nexbox.app.view.base.NexBoxImportScreen
@@ -23,7 +24,15 @@ class NexBoxGalleryImportActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val uris = extractSharedUris(intent)
+        val operation = NexLog.operation("Gallery", "receiveSharedMedia")
+        val uris = try {
+            extractSharedUris(intent).also { operation.finish(it.isNotEmpty(), "count=${it.size}") }
+        } catch (failure: Exception) {
+            operation.fail(failure)
+            toast(R.string.nexbox_gallery_import_failed)
+            finish()
+            return
+        }
         if (uris.isEmpty()) {
             toast(R.string.nexbox_gallery_import_empty)
             finish()
@@ -39,7 +48,14 @@ class NexBoxGalleryImportActivity : ComponentActivity() {
                 if (result.successful < state.uris.size) {
                     toast(if (result.successful > 0) R.string.gallery_import_partial else R.string.nexbox_gallery_import_failed)
                 }
-                if (result.successful > 0) NexBoxGalleryActivity.start(this@NexBoxGalleryImportActivity)
+                if (result.successful > 0) {
+                    try {
+                        NexBoxGalleryActivity.start(this@NexBoxGalleryImportActivity)
+                    } catch (failure: Exception) {
+                        NexLog.e("Gallery", "action=openGalleryFromImport imported=${result.successful}", failure)
+                        toast(R.string.gallery_load_failed)
+                    }
+                }
                 finish()
             }
             NexBoxAppearanceHost {

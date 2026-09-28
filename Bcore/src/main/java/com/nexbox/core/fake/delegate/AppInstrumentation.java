@@ -28,6 +28,7 @@ import black.android.app.BRContextImpl;
 import black.android.app.BRContextImplKitkat;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.fake.hook.HookManager;
 import com.nexbox.core.fake.hook.IInjectHook;
 import com.nexbox.core.fake.service.HCallbackProxy;
@@ -264,6 +265,11 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        if (GmsCompat.isCorePackage(BActivityThread.getAppPackageName())) {
+            ContextCompat.fix(context);
+            // Preserve the real Google Application/context and propagate its original error.
+            return super.newApplication(cl, className, context);
+        }
         Context safeContext = ensureNonNullApplicationContext(context);
         ContextCompat.fix(safeContext);
         String packageName = resolvePackageName(safeContext);

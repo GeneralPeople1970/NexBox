@@ -47,6 +47,7 @@ public class IJobServiceProxy extends BinderInvocationStub {
     public static class Schedule extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (GoogleJobCompat.isGoogleGuest()) return GoogleJobCompat.schedule(who, method, args, findJobInfoArgIndex(args));
             try {
                 if (args == null || args.length == 0) {
                     Slog.w(TAG, "Schedule: No arguments provided, returning RESULT_FAILURE");
@@ -118,6 +119,7 @@ public class IJobServiceProxy extends BinderInvocationStub {
     public static class Cancel extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (GoogleJobCompat.isGoogleGuest()) return GoogleJobCompat.cancel(who, method, args);
             try {
                 Integer jobId = (Integer) args[0];
                 if (jobId == null) {
@@ -153,6 +155,7 @@ public class IJobServiceProxy extends BinderInvocationStub {
     public static class Enqueue extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (GoogleJobCompat.isGoogleGuest()) return GoogleJobCompat.schedule(who, method, args, findJobInfoArgIndex(args));
             try {
                 if (args == null || args.length == 0) {
                     Slog.w(TAG, "Enqueue: No arguments provided, returning RESULT_FAILURE");

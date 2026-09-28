@@ -7,7 +7,6 @@
     <string name="user_delete_warning">Delete %1$s? Apps, accounts and settings in this group will be permanently deleted. The shared gallery is kept.</string>
     <string name="user_action_failed">Operation failed</string>
     <string name="clone_new_user_title">Create a new group?</string>
-    <string name="clone_new_user_message">This app is already cloned in the current group. Create another clone in a new group?</string>
     <string name="clone_create">Create clone</string>
     <string name="clone_user_changed">Group changed</string>
     <string name="apk_clone_import_complete">APK import complete</string>

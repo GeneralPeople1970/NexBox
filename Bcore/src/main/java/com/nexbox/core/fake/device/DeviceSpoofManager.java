@@ -324,7 +324,7 @@ public final class DeviceSpoofManager {
         DeviceCatalog.Entry entry = DeviceCatalog.get(NexBoxCore.getContext())
                 .randomEntry(false, base.manufacturer, base.model);
         return randomizeIdentifiers(selectCatalogEntry(base, entry))
-                .withSimProfile(SimProfile.randomized());
+                .withSimProfile(base.simProfile.randomizedCards());
     }
 
     public static void saveUserProfile(int userId, String manufacturer, String model, String androidId) {

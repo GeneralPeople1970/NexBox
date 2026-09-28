@@ -3,6 +3,7 @@ package com.nexbox.core.utils;
 import com.nexbox.core.utils.Slog;
 
 import android.os.Build;
+import android.os.Process;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -26,11 +27,21 @@ public class NativeUtils {
             nativeLibDir.mkdirs();
         }
         try (ZipFile zipfile = new ZipFile(apk.getAbsolutePath())) {
-            if (findAndCopyNativeLib(zipfile, Build.CPU_ABI, nativeLibDir)) {
-                return;
+            boolean containsNativeCode = false;
+            for (Enumeration<? extends ZipEntry> entries = zipfile.entries(); entries.hasMoreElements();) {
+                ZipEntry entry = entries.nextElement();
+                if (!entry.isDirectory() && entry.getName().startsWith("lib/") && entry.getName().endsWith(".so")) {
+                    containsNativeCode = true;
+                    break;
+                }
             }
-
-            findAndCopyNativeLib(zipfile, "armeabi", nativeLibDir);
+            if (!containsNativeCode) return;
+            // CPU_ABI describes the device, not necessarily this (32-bit) container process.
+            String[] abis = Process.is64Bit() ? Build.SUPPORTED_64_BIT_ABIS : Build.SUPPORTED_32_BIT_ABIS;
+            for (String abi : abis) {
+                if (findAndCopyNativeLib(zipfile, abi, nativeLibDir)) return;
+            }
+            throw new IOException("APK native code is incompatible with the container CPU architecture");
         } finally {
             Slog.d(TAG, "Done! +" + (System.currentTimeMillis() - startTime) + "ms");
         }

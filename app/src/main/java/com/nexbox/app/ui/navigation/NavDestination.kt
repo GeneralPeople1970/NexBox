@@ -1,5 +1,6 @@
 package com.nexbox.app.ui.navigation
 
+import android.net.Uri
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
@@ -58,6 +59,10 @@ object SubRoutes {
     const val FAKE_LOCATION_SCOPE = "settings/fake_location/{userId}/scope"
     fun fakeLocationScope(userId: Int) = "settings/fake_location/$userId/scope"
 
+    const val FAKE_LOCATION_APP = "settings/fake_location/{userId}/scope/{packageName}/{generation}?label={appLabel}"
+    fun fakeLocationApp(userId: Int, packageName: String, appLabel: String, generation: Long) =
+        "settings/fake_location/$userId/scope/${Uri.encode(packageName)}/$generation?label=${Uri.encode(appLabel)}"
+
     const val DEVICE_SPOOFING = "settings/device_spoofing/{userId}"
     fun deviceSpoofing(userId: Int) = "settings/device_spoofing/$userId"
 
@@ -79,6 +84,9 @@ object SubRoutes {
     const val LOGS = "settings/logs"
 
     const val ARG_USER_ID = "userId"
+    const val ARG_PACKAGE_NAME = "packageName"
+    const val ARG_APP_LABEL = "appLabel"
+    const val ARG_GENERATION = "generation"
 }
 
 /**
@@ -88,7 +96,7 @@ object SubRoutes {
  * 导航栏是 `content()` 的兄弟节点，仅靠页面内的 CompositionLocal 覆盖不到它，所以规则
  * 放在路由表里，由外壳统一应用一次。
  */
-private val GLASS_UNFRIENDLY_ROUTES = setOf(SubRoutes.FAKE_LOCATION)
+private val GLASS_UNFRIENDLY_ROUTES = setOf(SubRoutes.FAKE_LOCATION, SubRoutes.FAKE_LOCATION_APP)
 
 /** 当前路由是否允许玻璃采样。 */
 fun routeAllowsGlass(route: String?): Boolean = route !in GLASS_UNFRIENDLY_ROUTES

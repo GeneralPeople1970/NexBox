@@ -9,8 +9,9 @@ import com.nexbox.core.fake.frameworks.BLocationManager
 import com.nexbox.core.fake.frameworks.BPackageManager
 
 /**
- * Applies one coordinate to this profile's selected packages using OWN_MODE. The service's GLOBAL_MODE is
- * process-wide and must not be used for per-profile UI choices. All calls belong on an IO thread.
+ * Applies group defaults and independent app locations to selected packages using OWN_MODE. The
+ * service's GLOBAL_MODE is process-wide and must not be used for per-profile UI choices. All calls
+ * belong on an IO thread. App edits only touch that package; group edits preserve app overrides.
  *
  * A batch succeeds only after every package write/read-back and preference commit succeeds.
  * Failure is explicit; touched packages are restored best-effort and preferences keep the old state.
@@ -35,6 +36,11 @@ class FakeLocationRepository internal constructor(
     fun clearGlobalLocation(userId: Int, expectedCreateTime: Long? = null): Boolean =
         userId >= 0 && updateUser(userId, point = null, enabled = false, expectedIdentity = expectedCreateTime) >= 0
 
+    /** Restores both inherited and independent saved locations without changing either setting. */
+    fun reconcileLocations(userId: Int, createTime: Long): Boolean =
+        userId >= 0 && createTime > 0L && updateUser(userId, point = null, enabled = null,
+            expectedIdentity = createTime) >= 0
+
     /** A snapshot is tied to the actual user generation, not just its recyclable numeric id. */
     fun loadScope(userId: Int): FakeLocationScopeSnapshot = synchronized(userLock(userId)) {
         require(userId >= 0)
@@ -49,9 +55,52 @@ class FakeLocationRepository internal constructor(
             apps = apps,
             selectedPackages = (saved.scopePackages ?: available).intersect(available),
             enabled = saved.enabled,
-            point = saved.point?.let { it.latitude to it.longitude }
+            point = saved.point?.let { it.latitude to it.longitude },
+            independentPackages = saved.appLocations.keys.intersect(available)
         )
     }
+
+    fun loadAppLocation(userId: Int, packageName: String, createTime: Long): FakeLocationAppSnapshot =
+        synchronized(userLock(userId)) {
+            require(userId >= 0 && packageName.isNotBlank() && createTime > 0L)
+            val identity = backend.userIdentity(userId)
+            check(identity == createTime) { "Location user changed" }
+            backend.checkAvailable()
+            val app = checkNotNull(backend.scopeApps(userId).firstOrNull { it.packageName == packageName }) {
+                "Location app is no longer available"
+            }
+            val saved = preferences.read(userId, identity)
+            val location = saved.appLocations[packageName] ?: SavedAppFakeLocation(saved.enabled, saved.point)
+            check(backend.userIdentity(userId) == identity) { "Location user changed" }
+            FakeLocationAppSnapshot(
+                createTime = identity,
+                app = app,
+                selected = saved.scopePackages?.contains(packageName) != false,
+                independent = packageName in saved.appLocations,
+                enabled = location.enabled,
+                point = location.point?.let { it.latitude to it.longitude }
+            )
+        }
+
+    /** Saving an app never silently changes its scope selection, matching device-profile editing. */
+    fun applyAppLocation(userId: Int, packageName: String, createTime: Long,
+                         latitude: Double, longitude: Double): Boolean {
+        val point = FakeLocationPoint(latitude, longitude)
+        if (userId < 0 || packageName.isBlank() || createTime <= 0L || !point.isValid) return false
+        return updateUser(userId, point = null, enabled = null, expectedIdentity = createTime,
+            appUpdate = AppLocationUpdate(packageName, point, enabled = true)) >= 0
+    }
+
+    /** Keep the coordinate and an explicit disabled override instead of falling back to the group. */
+    fun clearAppLocation(userId: Int, packageName: String, createTime: Long): Boolean =
+        userId >= 0 && packageName.isNotBlank() && createTime > 0L &&
+            updateUser(userId, point = null, enabled = null, expectedIdentity = createTime,
+                appUpdate = AppLocationUpdate(packageName, enabled = false)) >= 0
+
+    fun resetAppLocation(userId: Int, packageName: String, createTime: Long): Boolean =
+        userId >= 0 && packageName.isNotBlank() && createTime > 0L &&
+            updateUser(userId, point = null, enabled = null, expectedIdentity = createTime,
+                appUpdate = AppLocationUpdate(packageName, inherit = true)) >= 0
 
     /** Scope changes also reconcile running simulation; a removed target receives CLOSE_MODE. */
     fun saveScope(userId: Int, createTime: Long, selectedPackages: Set<String>): Boolean =
@@ -81,7 +130,8 @@ class FakeLocationRepository internal constructor(
         point: FakeLocationPoint?,
         enabled: Boolean?,
         scopePackages: Set<String>? = null,
-        expectedIdentity: Long? = null
+        expectedIdentity: Long? = null,
+        appUpdate: AppLocationUpdate? = null
     ): Int = synchronized(userLock(userId)) {
         val operation = NexLog.operation("Location", "applyProfile", "userId=$userId enabled=$enabled")
         var identity: Long? = null
@@ -101,18 +151,39 @@ class FakeLocationRepository internal constructor(
             // Preserve existing selections on upgrades. Once first applied/saved, the explicit
             // whitelist does not silently opt newly cloned apps into location simulation.
             val selected = (scopePackages ?: previous.scopePackages ?: eligible).intersect(eligible)
-            val nextEnabled = (enabled ?: previous.enabled) && selected.isNotEmpty()
+            // Scope only gates application. Deselecting the final app must not erase the saved
+            // group switch, so reselecting an app restores its inherited setting as well.
+            val nextEnabled = enabled ?: previous.enabled
             val nextPoint = point ?: previous.point
             check(!nextEnabled || nextPoint?.isValid == true) { "No valid simulation location" }
+            val appLocations = previous.appLocations.toMutableMap()
+            if (appUpdate != null) {
+                check(appUpdate.packageName in eligible) { "Location app is no longer available" }
+                if (appUpdate.inherit) {
+                    appLocations.remove(appUpdate.packageName)
+                } else {
+                    val previousApp = appLocations[appUpdate.packageName] ?:
+                        SavedAppFakeLocation(previous.enabled, previous.point)
+                    appLocations[appUpdate.packageName] = previousApp.copy(
+                        enabled = appUpdate.enabled ?: previousApp.enabled,
+                        point = appUpdate.point ?: previousApp.point
+                    ).also { check(it.isValid) { "No valid app simulation location" } }
+                }
+            }
             val nextPreference = previous.copy(enabled = nextEnabled, point = nextPoint,
-                scopePackages = selected)
+                scopePackages = selected, appLocations = appLocations.toMap())
             // Complete the snapshot before touching any package: a failed enumeration/read is not
             // an empty, successfully disabled profile.
-            packages.forEach { snapshots[it] = backend.read(userId, it) }
-            for (pkg in packages) {
+            val affectedPackages = appUpdate?.let { listOf(it.packageName) } ?: packages
+            affectedPackages.forEach { snapshots[it] = backend.read(userId, it) }
+            for (pkg in affectedPackages) {
                 val previous = snapshots.getValue(pkg)
-                val desired = if (nextEnabled && pkg in selected) PackageFakeLocation(BLocationManager.OWN_MODE, nextPoint)
-                    else previous.copy(pattern = BLocationManager.CLOSE_MODE)
+                val location = appLocations[pkg] ?: SavedAppFakeLocation(nextEnabled, nextPoint)
+                val desired = if (pkg in selected && location.enabled) {
+                    check(location.point?.isValid == true) { "No valid simulation location" }
+                    PackageFakeLocation(BLocationManager.OWN_MODE, location.point)
+                } else previous.copy(pattern = BLocationManager.CLOSE_MODE)
+                if (desired == previous) continue
                 // Include the failing package: a remote call may apply its mutation before dying.
                 touched += pkg
                 backend.write(userId, identity, pkg, desired)
@@ -120,11 +191,14 @@ class FakeLocationRepository internal constructor(
                 operation.step("packageConfirmed", "package=$pkg generation=$identity")
             }
             check(backend.userIdentity(userId) == identity) { "Location user changed" }
+            if (appUpdate != null) {
+                check(appUpdate.packageName in backend.eligiblePackages(userId)) { "Location app is no longer available" }
+            }
             preferenceAttempted = true
             check(preferences.save(userId, identity, nextPreference)) { "Could not save location preferences" }
             check(backend.userIdentity(userId) == identity) { "Location user changed" }
-            val applied = if (nextEnabled) selected.size else 0
-            operation.finish(detail = "generation=$identity confirmedPackages=${packages.size} appliedPackages=$applied")
+            val applied = selected.count { pkg -> appLocations[pkg]?.enabled ?: nextEnabled }
+            operation.finish(detail = "generation=$identity confirmedPackages=${affectedPackages.size} appliedPackages=$applied")
             applied
         } catch (failure: Exception) {
             var cancellation = failure as? CancellationException
@@ -164,6 +238,13 @@ class FakeLocationRepository internal constructor(
         }
     }
 
+    private data class AppLocationUpdate(
+        val packageName: String,
+        val point: FakeLocationPoint? = null,
+        val enabled: Boolean? = null,
+        val inherit: Boolean = false
+    )
+
     companion object {
         private val userLocks = ConcurrentHashMap<Int, Any>()
         private fun userLock(userId: Int) = userLocks.getOrPut(userId) { Any() }
@@ -174,6 +255,16 @@ data class FakeLocationScopeSnapshot(
     val createTime: Long,
     val apps: List<ScopeApp>,
     val selectedPackages: Set<String>,
+    val enabled: Boolean,
+    val point: Pair<Double, Double>?,
+    val independentPackages: Set<String> = emptySet()
+)
+
+data class FakeLocationAppSnapshot(
+    val createTime: Long,
+    val app: ScopeApp,
+    val selected: Boolean,
+    val independent: Boolean,
     val enabled: Boolean,
     val point: Pair<Double, Double>?
 )

@@ -223,7 +223,7 @@ class Verification:
         return phase
 
     def snapshot_sources(self) -> None:
-        # Separate ALL outputs, including hard-coded gallery paths and CMake staging.
+        # Separate all build outputs, including CMake staging.
         # Copying only tracked/non-ignored source avoids caches, APKs and signing keys.
         names = capture(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
         destination = Path(tempfile.mkdtemp(prefix=".tmp_debug_", dir=ROOT))

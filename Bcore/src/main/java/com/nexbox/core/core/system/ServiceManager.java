@@ -18,7 +18,7 @@ import com.nexbox.core.core.system.xposed.BXposedManagerService;
 
 
 public class ServiceManager {
-    private static ServiceManager sServiceManager = null;
+    private static volatile ServiceManager sServiceManager = null;
     public static final String ACTIVITY_MANAGER = "activity_manager";
     public static final String JOB_MANAGER = "job_manager";
     public static final String PACKAGE_MANAGER = "package_manager";
@@ -65,15 +65,6 @@ public class ServiceManager {
     }
 
     public static void initCoreServiceManager() {
-        NexBoxCore.get().getService(ACTIVITY_MANAGER);
-        NexBoxCore.get().getService(JOB_MANAGER);
-        NexBoxCore.get().getService(PACKAGE_MANAGER);
-        NexBoxCore.get().getService(STORAGE_MANAGER);
-        NexBoxCore.get().getService(USER_MANAGER);
-
-        NexBoxCore.get().getService(ACCOUNT_MANAGER);
-        NexBoxCore.get().getService(LOCATION_MANAGER);
-        NexBoxCore.get().getService(NOTIFICATION_MANAGER);
-        NexBoxCore.get().getService(XPOSED_MANAGER);
+        NexBoxCore.get().waitForServicesAvailable(10_000L);
     }
 }

@@ -1,0 +1,227 @@
+package com.nexbox.app.data
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.nexbox.core.fake.frameworks.BLocationManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+
+/** No Binder/guest mutations: the runtime boundary is represented by a checked in-memory backend. */
+@RunWith(AndroidJUnit4::class)
+class FakeLocationAppRepositoryTest {
+    @Test fun appSaveWritesOnlyItsPackageAndKeepsTheGroupPoint() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        fixture.backend.writes.clear()
+
+        assertTrue(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+
+        assertEquals(listOf(FIRST), fixture.backend.writes)
+        assertEquals(GROUP_POINT, fixture.store.read(USER, GENERATION).point)
+        assertEquals(own(APP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(own(GROUP_POINT), fixture.backend.read(USER, SECOND))
+        assertEquals(setOf(FIRST), fixture.repository.loadScope(USER).independentPackages)
+        val restored = FakeLocationRepository(fixture.backend, fixture.store)
+            .loadAppLocation(USER, FIRST, GENERATION)
+        assertTrue(restored.independent)
+        assertEquals(22.3 to 114.2, restored.point)
+    }
+
+    @Test fun changingOrDisablingTheGroupPreservesIndependentApps() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        assertTrue(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+
+        assertEquals(2, fixture.repository.applyGlobalLocation(USER, 31.2, 121.5, GENERATION))
+        assertEquals(own(APP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(own(FakeLocationPoint(31.2, 121.5)), fixture.backend.read(USER, SECOND))
+        assertTrue(fixture.repository.clearGlobalLocation(USER, GENERATION))
+        assertEquals(own(APP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, SECOND).pattern)
+    }
+
+    @Test fun anIndependentDisabledAppDoesNotFallBackToTheEnabledGroup() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        assertTrue(fixture.repository.clearAppLocation(USER, FIRST, GENERATION))
+
+        assertEquals(1, fixture.repository.applyGlobalLocation(USER, 31.2, 121.5, GENERATION))
+
+        val app = fixture.repository.loadAppLocation(USER, FIRST, GENERATION)
+        assertTrue(app.independent)
+        assertFalse(app.enabled)
+        assertEquals(39.9 to 116.4, app.point)
+        assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, FIRST).pattern)
+        assertEquals(BLocationManager.OWN_MODE, fixture.backend.read(USER, SECOND).pattern)
+    }
+
+    @Test fun scopeSelectionGatesApplicationWithoutDiscardingTheAppOverride() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        assertTrue(fixture.repository.saveScope(USER, GENERATION, setOf(SECOND)))
+
+        assertTrue(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+        val excluded = fixture.repository.loadAppLocation(USER, FIRST, GENERATION)
+        assertFalse(excluded.selected)
+        assertTrue(excluded.enabled)
+        assertTrue(excluded.independent)
+        assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, FIRST).pattern)
+        assertEquals(setOf(SECOND), fixture.store.read(USER, GENERATION).scopePackages)
+
+        assertTrue(fixture.repository.saveScope(USER, GENERATION, setOf(FIRST, SECOND)))
+        assertEquals(own(APP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(own(GROUP_POINT), fixture.backend.read(USER, SECOND))
+    }
+
+    @Test fun restoringGroupInheritanceRemovesOnlyTheRequestedOverride() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        assertTrue(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+        assertTrue(fixture.repository.clearAppLocation(USER, SECOND, GENERATION))
+        fixture.backend.writes.clear()
+
+        assertTrue(fixture.repository.resetAppLocation(USER, FIRST, GENERATION))
+
+        assertEquals(listOf(FIRST), fixture.backend.writes)
+        assertEquals(own(GROUP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, SECOND).pattern)
+        assertEquals(setOf(SECOND), fixture.store.read(USER, GENERATION).appLocations.keys)
+        assertFalse(fixture.repository.loadAppLocation(USER, FIRST, GENERATION).independent)
+    }
+
+    @Test fun aRecycledUserIdRejectsTheOldEditorWithoutWritingEitherGeneration() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        val original = fixture.store.read(USER, GENERATION)
+        fixture.backend.generation++
+        fixture.backend.writes.clear()
+
+        assertFalse(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+
+        assertTrue(fixture.backend.writes.isEmpty())
+        assertEquals(original, fixture.store.read(USER, GENERATION))
+        assertEquals(SavedFakeLocation(), fixture.store.read(USER, GENERATION + 1))
+    }
+
+    @Test fun anAppRemovedWhileItsEditorIsOpenCannotSaveAnOverride() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        val original = fixture.store.read(USER, GENERATION)
+        fixture.backend.packages.remove(FIRST)
+        fixture.backend.writes.clear()
+
+        assertFalse(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+
+        assertTrue(fixture.backend.writes.isEmpty())
+        assertEquals(original, fixture.store.read(USER, GENERATION))
+    }
+
+    @Test fun aFailureAfterTheRuntimeWriteRestoresThePreviousPackageAndPreferences() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        val original = fixture.store.read(USER, GENERATION)
+        fixture.backend.failNextWriteAfterMutation = true
+
+        assertFalse(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+
+        assertEquals(own(GROUP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(own(GROUP_POINT), fixture.backend.read(USER, SECOND))
+        assertEquals(original, fixture.store.read(USER, GENERATION))
+    }
+
+    @Test fun aFailedPreferenceCommitRollsBackTheAppliedRuntimeLocation() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        val original = fixture.store.read(USER, GENERATION)
+        fixture.store.failNextSaveAfterMutation = true
+
+        assertFalse(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+
+        assertEquals(own(GROUP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(original, fixture.store.read(USER, GENERATION))
+    }
+
+    @Test fun preferencesPersistOverridesByPackageAndUserGeneration() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "location-app-test-${UUID.randomUUID()}"
+        val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        try {
+            val saved = SavedFakeLocation(enabled = true, point = GROUP_POINT,
+                scopePackages = setOf(FIRST, SECOND), appLocations = mapOf(
+                    FIRST to SavedAppFakeLocation(true, APP_POINT),
+                    SECOND to SavedAppFakeLocation(false, GROUP_POINT)))
+            assertTrue(FakeLocationPreferenceStore(preferences).save(USER, GENERATION, saved))
+
+            val restored = FakeLocationPreferenceStore(preferences)
+            assertEquals(saved, restored.read(USER, GENERATION))
+            assertEquals(SavedFakeLocation(), restored.read(USER, GENERATION + 1))
+            assertEquals(SavedFakeLocation(), restored.read(USER + 1, GENERATION))
+            assertTrue(restored.save(USER, GENERATION + 1, saved.copy(appLocations = emptyMap())))
+            assertTrue(restored.clearUser(USER, GENERATION))
+            assertEquals(SavedFakeLocation(), restored.read(USER, GENERATION))
+            assertEquals(saved.copy(appLocations = emptyMap()), restored.read(USER, GENERATION + 1))
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    private class Fixture {
+        val backend = MemoryBackend()
+        val store = MemoryStore()
+        val repository = FakeLocationRepository(backend, store)
+        fun enableGroup() {
+            assertEquals(2, repository.applyGlobalLocation(USER, 39.9, 116.4, GENERATION))
+        }
+    }
+
+    private class MemoryStore : FakeLocationStateStore {
+        private val states = mutableMapOf<Pair<Int, Long>, SavedFakeLocation>()
+        var failNextSaveAfterMutation = false
+        override fun read(userId: Int, createTime: Long) = states[userId to createTime] ?: SavedFakeLocation()
+        override fun save(userId: Int, createTime: Long, state: SavedFakeLocation): Boolean {
+            states[userId to createTime] = state
+            if (failNextSaveAfterMutation) {
+                failNextSaveAfterMutation = false
+                return false
+            }
+            return true
+        }
+    }
+
+    private class MemoryBackend : FakeLocationBackend {
+        var generation = GENERATION
+        val packages = linkedSetOf(FIRST, SECOND)
+        val writes = mutableListOf<String>()
+        private val states = mutableMapOf<String, PackageFakeLocation>()
+        var failNextWriteAfterMutation = false
+        override fun userIdentity(userId: Int): Long = generation
+        override fun checkAvailable() = Unit
+        override fun installedPackages(userId: Int): List<String> = packages.toList()
+        override fun read(userId: Int, packageName: String): PackageFakeLocation =
+            states[packageName] ?: PackageFakeLocation(BLocationManager.CLOSE_MODE, null)
+        override fun write(userId: Int, createTime: Long, packageName: String, state: PackageFakeLocation) {
+            check(createTime == generation)
+            writes += packageName
+            states[packageName] = state
+            if (failNextWriteAfterMutation) {
+                failNextWriteAfterMutation = false
+                error("Simulated disconnect after applying the location")
+            }
+        }
+    }
+
+    companion object {
+        private const val USER = 7
+        private const val GENERATION = 123L
+        private const val FIRST = "fixture.first"
+        private const val SECOND = "fixture.second"
+        private val GROUP_POINT = FakeLocationPoint(39.9, 116.4)
+        private val APP_POINT = FakeLocationPoint(22.3, 114.2)
+        private fun own(point: FakeLocationPoint) = PackageFakeLocation(BLocationManager.OWN_MODE, point)
+    }
+}

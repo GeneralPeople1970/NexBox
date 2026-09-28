@@ -27,6 +27,17 @@ public class ApkSourcePolicyTest {
         assertTrue(ApkSourcePolicy.isApksBundle(archive("universal.bin", "universal.apk")));
     }
 
+    @Test public void xapkApkmAndTocOnlyArchivesAreNotTreatedAsInstalledPackageNames() throws Exception {
+        assertTrue(ApkSourcePolicy.isApksBundle(archive("download.xapk", "manifest.json", "base.apk")));
+        assertTrue(ApkSourcePolicy.isApksBundle(archive("download.apkm", "info.json", "base.apk")));
+        assertTrue(ApkSourcePolicy.isApksBundle(archive("metadata.bin", "toc.pb")));
+        assertTrue(ApkSourcePolicy.isArchiveFileName("IMPORT.XAPK"));
+        assertTrue(ApkSourcePolicy.isArchiveFileName("IMPORT.APKM"));
+        assertTrue(ApkSourcePolicy.isArchiveFileName("IMPORT.APKS"));
+        assertTrue(ApkSourcePolicy.isArchiveFileName("IMPORT.APK"));
+        assertFalse(ApkSourcePolicy.isArchiveFileName("com.example.application"));
+    }
+
     @Test public void installedSourceAndExternalSourceCannotBeCombined() {
         assertNull(ApkSourcePolicy.sourceError(true, false, false));
         assertNull(ApkSourcePolicy.sourceError(false, true, false));

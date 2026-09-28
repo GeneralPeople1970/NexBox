@@ -2,7 +2,7 @@ package com.nexbox.app.view.list
 
 import com.nexbox.app.util.NexLog
 
-import android.graphics.drawable.Drawable
+import android.graphics.Bitmap
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import com.nexbox.app.bean.InstalledAppBean
@@ -19,6 +19,8 @@ import com.nexbox.app.R
 import com.nexbox.app.util.getString
 import com.nexbox.app.util.HostAppListAccessException
 import com.nexbox.app.util.AppListPermission
+import com.nexbox.app.util.awaitNexBoxServices
+import com.nexbox.app.util.requireNexBoxServices
 import com.nexbox.app.view.base.BaseViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -27,6 +29,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,7 +42,10 @@ import kotlinx.coroutines.withContext
  */
 class ListViewModel(
     private val repo: AppsRepository,
-    private val captureDocumentTarget: (Int) -> CloneTarget = CloneInstallCoordinator::captureTarget
+    private val captureDocumentTarget: (Int) -> CloneTarget = {
+        requireNexBoxServices()
+        CloneInstallCoordinator.captureTarget(it)
+    }
 ) : BaseViewModel() {
 
     val pendingClone = MutableLiveData<PendingCloneRequest?>()
@@ -91,6 +97,7 @@ class ListViewModel(
         loadJob = viewModelScope.launch {
             try {
                 val (target, apps) = withContext(Dispatchers.IO) {
+                    awaitNexBoxServices()
                     val target = CloneInstallCoordinator.captureTarget(userId)
                     ensureHostPreviewLoaded(request.forceHostRefresh)
                     currentCoroutineContext().ensureActive()
@@ -125,9 +132,9 @@ class ListViewModel(
     /** Refresh target identity after an install without rescanning host metadata. */
     fun reloadForUser(userId: Int) = loadForUser(userId, forceRefreshHost = false)
 
-    suspend fun loadHostIcon(app: InstalledAppBean): Drawable? = withContext(Dispatchers.IO) {
+    suspend fun loadHostIcon(app: InstalledAppBean): Bitmap? = withContext(Dispatchers.IO) {
         try {
-            repo.loadHostAppIcon(app.packageName, app.sourceDir)
+            repo.loadAppIcon(app.iconKey)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -168,7 +175,7 @@ class ListViewModel(
         preparingDocument = true
         return try {
             // DocumentsUI is independent of host enumeration, including on permission denial.
-            val target = withContext(Dispatchers.IO) { captureDocumentTarget(userId) }
+            val target = runInterruptible(Dispatchers.IO) { captureDocumentTarget(userId) }
             if (installing.value == true || pendingClone.value != null) return false
             documentTarget = target
             true

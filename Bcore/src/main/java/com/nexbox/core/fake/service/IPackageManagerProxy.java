@@ -45,6 +45,7 @@ import com.nexbox.core.utils.compat.ParceledListSliceCompat;
 
 public class IPackageManagerProxy extends BinderInvocationStub {
     public static final String TAG = "PackageManagerStub";
+    private static final String CLONE_INSTALLER_PACKAGE = "com.android.vending";
 
     private static final String PKG_SAMSUNG_HEALTH = "com.sec.android.app.shealth";
     private static final String PKG_SAMSUNG_ACCOUNT = "com.osp.app.signin";
@@ -209,7 +210,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
             int userId = NexBoxCore.getUserId();
             if (NexBoxCore.get().isInstalled(packageName, userId)) {
-                Object info = createFakeInstallSourceInfo();
+                Object info = createCloneInstallSourceInfo();
                 if (info != null) {
                     return info;
                 }
@@ -225,38 +226,37 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             throw new PackageManager.NameNotFoundException(packageName);
         }
 
-        private Object createFakeInstallSourceInfo() {
-            // Privacy-first: never leak host installer / store identity. Return an object with null fields.
+        private Object createCloneInstallSourceInfo() {
+            // Local imports and host clones share one virtual installer. Do not copy the
+            // host installer, and do not invent an initiating signature or update owner.
             try {
                 Class<?> cls = Class.forName("android.content.pm.InstallSourceInfo");
-                Constructor<?>[] ctors = cls.getDeclaredConstructors();
-                if (ctors == null || ctors.length == 0) {
-                    return null;
-                }
-                for (Constructor<?> ctor : ctors) {
+                Class<?> signingInfo = Class.forName("android.content.pm.SigningInfo");
+                Class<?>[][] signatures = {
+                        {String.class, signingInfo, String.class, String.class, String.class, int.class},
+                        {String.class, signingInfo, String.class, String.class, int.class},
+                        {String.class, signingInfo, String.class, String.class}
+                };
+                Object[][] arguments = {
+                        {CLONE_INSTALLER_PACKAGE, null, null, CLONE_INSTALLER_PACKAGE, null,
+                                android.content.pm.PackageInstaller.PACKAGE_SOURCE_STORE},
+                        {CLONE_INSTALLER_PACKAGE, null, null, CLONE_INSTALLER_PACKAGE,
+                                android.content.pm.PackageInstaller.PACKAGE_SOURCE_STORE},
+                        {CLONE_INSTALLER_PACKAGE, null, null, CLONE_INSTALLER_PACKAGE}
+                };
+                // Prefer the newest shape so Android 13+ also reports PACKAGE_SOURCE_STORE.
+                for (int index = 0; index < signatures.length; index++) {
                     try {
+                        Constructor<?> ctor = cls.getDeclaredConstructor(signatures[index]);
                         ctor.setAccessible(true);
-                        Class<?>[] types = ctor.getParameterTypes();
-                        Object[] params = new Object[types.length];
-                        for (int i = 0; i < types.length; i++) {
-                            Class<?> t = types[i];
-                            if (t == String.class) {
-                                params[i] = null;
-                            } else if (t == int.class || t == Integer.class) {
-                                params[i] = 0;
-                            } else if (t == boolean.class || t == Boolean.class) {
-                                params[i] = false;
-                            } else {
-                                // SigningInfo / other parcelables: null
-                                params[i] = null;
-                            }
-                        }
-                        return ctor.newInstance(params);
+                        return ctor.newInstance(arguments[index]);
                     } catch (Throwable ignored) {
                     }
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable error) {
+                Slog.w(TAG, "action=getInstallSourceInfo success=false", error);
             }
+            Slog.w(TAG, "action=getInstallSourceInfo reason=unsupported_framework_constructor");
             return null;
         }
     }
@@ -696,7 +696,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             
-            return "com.android.vending";
+            return CLONE_INSTALLER_PACKAGE;
         }
     }
 

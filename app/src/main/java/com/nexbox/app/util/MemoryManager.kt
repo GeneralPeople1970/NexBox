@@ -1,7 +1,5 @@
 package com.nexbox.app.util
 
-import com.nexbox.app.util.NexLog
-
 import android.app.ActivityManager
 import android.content.Context
 import com.nexbox.app.app.App
@@ -24,40 +22,9 @@ object MemoryManager {
     private var cachedInfo: ActivityManager.MemoryInfo? = null
     private var cachedAt = 0L
 
-    fun getAvailableMemory(context: Context): Long {
-        return readMemoryInfo(context)?.availMem ?: 0L
-    }
-
-    /** 当前内存占用百分比（0-100）。无法读取时返回 0，即「不认为有压力」。 */
-    fun getMemoryUsagePercentage(context: Context? = null): Int {
-        val mi = readMemoryInfo(context ?: App.getContext()) ?: return 0
-        val total = mi.totalMem
-        if (total <= 0L) return 0
-        val usedRatio = (total - mi.availMem).toDouble() / total.toDouble()
-        return (usedRatio * 100).toInt().coerceIn(0, 100)
-    }
-
     /** 暂缓解码；调用方必须保留对缺失图标的重试机会。 */
     fun shouldSkipIconLoading(context: Context? = null): Boolean {
         return readPressure(context ?: App.getContext()).skipIconLoading
-    }
-
-    /** 不因可回收的系统页缓存而反复强制 GC。 */
-    fun isMemoryCritical(context: Context? = null): Boolean {
-        return readPressure(context ?: App.getContext()).critical
-    }
-
-    fun forceGarbageCollectionIfNeeded() {
-        System.gc()
-    }
-
-    fun getMemoryInfo(context: Context? = null): String {
-        val mi = readMemoryInfo(context ?: App.getContext())
-            ?: return "Memory status unavailable"
-        val usedMb = (mi.totalMem - mi.availMem) / (1024 * 1024)
-        val totalMb = mi.totalMem / (1024 * 1024)
-        val flag = if (mi.lowMemory) ", low memory" else ""
-        return "Memory $usedMb/$totalMb MB (${getMemoryUsagePercentage(context)}%)$flag"
     }
 
     private fun readPressure(context: Context): MemoryPressureSnapshot {
@@ -65,7 +32,7 @@ object MemoryManager {
         val runtime = Runtime.getRuntime()
         return MemoryPressureSnapshot(
             systemLowMemory = info?.lowMemory == true,
-            availableBytes = getAvailableMemory(context),
+            availableBytes = info?.availMem ?: 0L,
             thresholdBytes = info?.threshold ?: 0L,
             heapUsedBytes = runtime.totalMemory() - runtime.freeMemory(),
             heapMaxBytes = runtime.maxMemory()

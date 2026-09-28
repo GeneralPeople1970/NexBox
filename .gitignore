@@ -1,23 +1,14 @@
-# ============================================================
-# NexBox .gitignore
-# Git 只维护源码、自测代码、必要资源/依赖、构建工具、许可证和根目录 README。
-# 项目指导文档、个人笔记、测试报告、构建产物及本地环境文件仅保存在本地。
-# ============================================================
-
-# ---------- Gradle ----------
 .gradle/
 .kotlin/
 build/
 **/build/
 
-# ---------- 本地环境 ----------
 local.properties
 
 # 签名密钥库（正式密钥建议放在仓库之外，这里是纵深防御）
 *.jks
 *.keystore
 
-# ---------- IDE / 编辑器 ----------
 .idea/
 *.iml
 *.iws
@@ -26,7 +17,6 @@ local.properties
 captures/
 *.hprof
 
-# ---------- Android 构建产物 ----------
 *.apk
 *.aab
 *.ap_
@@ -35,28 +25,22 @@ captures/
 output.json
 app/release/
 
-# ---------- 原生层构建产物 ----------
 .cxx/
 **/.cxx/
 .externalNativeBuild/
 **/.externalNativeBuild/
 
-# ---------- 日志与临时文件 ----------
 *.log
 *.logcat
 logs/
 
-# ---------- 操作系统 ----------
 .DS_Store
 Thumbs.db
 
-# ---------- Claude Code 本地会话状态 ----------
 .claude/
 
-# MCP 配置（由工具自动生成，不入库）
 .mcp.json
 
-# ---------- 可重建的工具依赖与缓存 ----------
 node_modules/
 __pycache__/
 *.pyc

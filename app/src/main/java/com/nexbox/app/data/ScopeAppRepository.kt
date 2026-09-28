@@ -66,7 +66,7 @@ class ScopeAppRepository(private val context: Context = App.getContext()) {
             }
         }.filter { info ->
             info.packageName != context.packageName &&
-                // This automatically installed picker is infrastructure, not a user clone.
+                // Legacy hosts installed this infrastructure package; upgrades must not treat it as a user clone.
                 info.packageName != "com.nexbox.gallery"
         }.distinctBy { it.packageName }
     }

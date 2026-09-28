@@ -1,17 +1,25 @@
 package com.nexbox.core.core;
 
 
+import android.os.Binder;
 import android.os.Process;
+import android.os.SystemClock;
 
 import androidx.annotation.Keep;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import dalvik.system.DexFile;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.core.system.am.IBActivityManagerService;
+import com.nexbox.core.entity.AppConfig;
+import com.nexbox.core.fake.frameworks.BActivityManager;
+import com.nexbox.core.utils.LocalProviderIdentity;
+import com.nexbox.core.utils.GuestProviderIdentity;
 import com.nexbox.core.utils.compat.DexFileCompat;
 
 import com.nexbox.core.core.system.JarManager;
@@ -22,6 +30,8 @@ import java.nio.charset.StandardCharsets;
 
 public class NativeCore {
     public static final String TAG = "NativeCore";
+    private static final ThreadLocal<Boolean> RESOLVING_CALLER = new ThreadLocal<>();
+    private static final AtomicLong LAST_CALLER_LOOKUP_WARNING = new AtomicLong(-10000L);
 
     static {
 
@@ -71,66 +81,55 @@ public class NativeCore {
     @Keep
     public static int getCallingUid(int origCallingUid) {
         try {
-            
-            if (origCallingUid > 0 && origCallingUid < Process.FIRST_APPLICATION_UID)
+            // System services and non-guest container processes keep their real Binder caller.
+            // Do not reject multi-user host UIDs by comparing the full UID with an app-id range.
+            if (origCallingUid != NexBoxCore.getHostUid() || !NexBoxCore.get().isGuestProcess()) {
                 return origCallingUid;
-            
-            if (origCallingUid > Process.LAST_APPLICATION_UID)
-                return origCallingUid;
-
-            if (origCallingUid == NexBoxCore.getHostUid()) {
-                
-                String appPackageName = NexBoxCore.getAppPackageName();
-                if (appPackageName != null && appPackageName.equals("com.google.android.gms")){
-                    
-                }
-                
-                
-                
-                if (appPackageName != null && appPackageName.equals("com.google.android.webview")){
-                    return Process.myUid();
-                }
-                
-                
-                try {
-                    int callingBUid = NexBoxCore.getCallingBUid();
-                    if (callingBUid > 0 && callingBUid < Process.LAST_APPLICATION_UID) {
-                        return callingBUid;
-                    }
-                } catch (Exception e) {
-                    Slog.w(TAG, "Error getting calling BUid: " + e.getMessage(), e);
-                }
-                
-                
-                try {
-                    StackTraceElement[] stackTrace = Thread.currentThread().getStackTrace();
-                    for (StackTraceElement element : stackTrace) {
-                        String className = element.getClassName();
-                        String methodName = element.getMethodName();
-                        
-                        
-                        if ((className.contains("Settings") || className.contains("FeatureFlag")) &&
-                            (methodName.contains("getString") || methodName.contains("getInt") || 
-                             methodName.contains("getLong") || methodName.contains("getFloat"))) {
-                            
-                            Slog.d(TAG, "System settings access detected, using system UID to prevent mismatch");
-                            
-                            return Process.SYSTEM_UID; 
-                        }
-                    }
-                } catch (Exception e) {
-                    Slog.w(TAG, "Error analyzing stack trace for UID resolution: " + e.getMessage(), e);
-                }
-                
-                
-                return NexBoxCore.getHostUid();
             }
+            AppConfig config = BActivityThread.getAppConfig();
+            if (config == null || config.buid < Process.FIRST_APPLICATION_UID) return origCallingUid;
+            int callerPid = Binder.getCallingPid();
+            int asyncUid = GuestProviderIdentity.getUid();
+            // Only a receiver-authenticated oneway boundary may supply a UID without a PID.
+            // Clearing Binder identity or making a local/outgoing hop must not inherit it.
+            if (callerPid == 0 && asyncUid >= Process.FIRST_APPLICATION_UID) return asyncUid;
+            return CallingUidPolicy.resolve(origCallingUid, NexBoxCore.getHostUid(),
+                    callerPid, Process.myPid(), config.buid,
+                    LocalProviderIdentity.isSystemProvider(), NativeCore::resolveGuestCallerUid);
+        } catch (RuntimeException failure) {
+            // Never replace an unknown caller with SYSTEM_UID, this app, or the process launcher.
+            logCallerLookupFailure(-1, failure.getClass().getSimpleName());
             return origCallingUid;
-        } catch (Exception e) {
-            Slog.e(TAG, "Error in getCallingUid: " + e.getMessage(), e);
-            
-            return Process.myUid();
         }
+    }
+
+    private static int resolveGuestCallerUid(int callerPid) {
+        if (Boolean.TRUE.equals(RESOLVING_CALLER.get())) return -1;
+        RESOLVING_CALLER.set(true);
+        try {
+            IBActivityManagerService service = BActivityManager.get().getService();
+            if (service == null) {
+                logCallerLookupFailure(callerPid, "service_unavailable");
+                return -1;
+            }
+            // Read the live registry for each call: caching a PID after process death can map a
+            // new caller to the old guest. The server never takes a process-start lock here.
+            return service.resolveCallingUid(callerPid);
+        } catch (android.os.RemoteException | RuntimeException failure) {
+            logCallerLookupFailure(callerPid, failure.getClass().getSimpleName());
+            return -1;
+        } finally {
+            RESOLVING_CALLER.remove();
+        }
+    }
+
+    private static void logCallerLookupFailure(int callerPid, String error) {
+        try {
+            long now = SystemClock.uptimeMillis();
+            long previous = LAST_CALLER_LOOKUP_WARNING.get();
+            if (now - previous < 10000L || !LAST_CALLER_LOOKUP_WARNING.compareAndSet(previous, now)) return;
+            Slog.w(TAG, "stage=resolveCallingUid callerPid=" + callerPid + " fallback=realBinderUid error=" + error);
+        } catch (RuntimeException ignored) { }
     }
 
     @Keep

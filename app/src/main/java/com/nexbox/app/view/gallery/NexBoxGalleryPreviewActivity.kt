@@ -133,6 +133,7 @@ class NexBoxGalleryPreviewActivity : ComponentActivity() {
 private fun GalleryPreviewContent(entry: NexBoxMediaEntry?, busy: Boolean, onBack: () -> Unit, onDelete: () -> Unit) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var sharing by rememberSaveable { mutableStateOf(false) }
+    var imageFailed by remember(entry?.id, entry?.filePath, entry?.dateModified, entry?.size) { mutableStateOf(false) }
     BackHandler(enabled = busy) { }
     Scaffold(
         topBar = { NexBoxTopAppBar(title = stringResource(R.string.nexbox_gallery_title), onBack = if (busy) null else onBack) },
@@ -159,7 +160,14 @@ private fun GalleryPreviewContent(entry: NexBoxMediaEntry?, busy: Boolean, onBac
                 if (entry.isVideo) GalleryVideo(entry, Modifier.fillMaxSize().padding(padding))
                 else {
                     AsyncImage(File(entry.filePath), null, Modifier.fillMaxSize().alpha(NexBoxAlpha.mediaBackdrop), contentScale = ContentScale.Crop)
-                    AsyncImage(File(entry.filePath), entry.displayName, Modifier.fillMaxSize().padding(padding), contentScale = ContentScale.Fit)
+                    AsyncImage(File(entry.filePath), entry.displayName, Modifier.fillMaxSize().padding(padding),
+                        contentScale = ContentScale.Fit, onSuccess = { imageFailed = false }, onError = {
+                            if (!imageFailed) {
+                                imageFailed = true
+                                NexLog.w("Gallery", "action=previewImage mediaId=${entry.id} reason=${it.result.throwable.javaClass.simpleName}")
+                            }
+                        })
+                    if (imageFailed) Text(stringResource(R.string.gallery_preview_failed), Modifier.padding(padding))
                 }
             }
             if (busy) CircularProgressIndicator()
@@ -179,24 +187,57 @@ private fun GalleryVideo(entry: NexBoxMediaEntry, modifier: Modifier) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var position by rememberSaveable(entry.id) { mutableIntStateOf(0) }
     var playWhenReady by rememberSaveable(entry.id) { mutableStateOf(true) }
-    val videoView = remember(entry.filePath) {
+    var playbackFailed by remember(entry.id, entry.filePath, entry.dateModified, entry.size) { mutableStateOf(false) }
+    fun reportPlaybackFailure(reason: String) {
+        if (!playbackFailed) NexLog.w("Gallery", "action=playVideo mediaId=${entry.id} $reason")
+        playbackFailed = true
+        playWhenReady = false
+    }
+    val videoView = remember(context, entry.id, entry.filePath, entry.dateModified, entry.size) {
         VideoView(context).apply {
             setMediaController(MediaController(context).also { it.setAnchorView(this) })
-            setOnPreparedListener { if (position > 0) seekTo(position); if (playWhenReady) start() }
-            setOnCompletionListener { position = 0; playWhenReady = false }
-            setVideoURI(Uri.fromFile(File(entry.filePath)))
+            setOnPreparedListener {
+                NexLog.i("Gallery", "action=playVideo mediaId=${entry.id} stage=prepared")
+                if (position > 0) seekTo(position)
+                if (playWhenReady && !playbackFailed) start()
+            }
+            setOnCompletionListener {
+                position = 0
+                playWhenReady = false
+                NexLog.i("Gallery", "action=playVideo mediaId=${entry.id} stage=completed")
+            }
+            setOnErrorListener { _, what, extra ->
+                reportPlaybackFailure("stage=failed what=$what extra=$extra")
+                true
+            }
+            try {
+                setVideoURI(Uri.fromFile(File(entry.filePath)))
+            } catch (failure: Exception) {
+                reportPlaybackFailure("stage=failed reason=${failure.javaClass.simpleName}")
+            }
         }
     }
     DisposableEffect(videoView, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> { position = videoView.currentPosition; playWhenReady = videoView.isPlaying; videoView.pause() }
-                Lifecycle.Event.ON_RESUME -> if (playWhenReady) videoView.start()
+                Lifecycle.Event.ON_PAUSE -> if (!playbackFailed) {
+                    position = videoView.currentPosition; playWhenReady = videoView.isPlaying; videoView.pause()
+                }
+                Lifecycle.Event.ON_RESUME -> if (playWhenReady && !playbackFailed) videoView.start()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    AndroidView(factory = { videoView }, modifier = modifier, onRelease = { it.setMediaController(null); it.stopPlayback() })
+    Box(modifier, contentAlignment = Alignment.Center) {
+        AndroidView(factory = { videoView }, modifier = Modifier.fillMaxSize(), onRelease = {
+            it.setOnPreparedListener(null)
+            it.setOnCompletionListener(null)
+            it.setOnErrorListener(null)
+            it.setMediaController(null)
+            it.stopPlayback()
+        })
+        if (playbackFailed) Text(stringResource(R.string.gallery_video_failed), Modifier.padding(NexBoxSpacing.screenPadding))
+    }
 }

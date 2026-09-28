@@ -12,7 +12,6 @@
 #include <Hook/FileSystemHook.h>
 #include <Hook/BinderHook.h>
 #include <Hook/DexFileHook.h>
-#include <Hook/RuntimeHook.h>
 #include "Utils/HexDump.h"
 #include "Utils/VirtualSpoof.h"
 #include "hidden_api.h"
@@ -21,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cerrno>
+#include <exception>
 #include <fcntl.h>
 #include <string>
 #include <sys/syscall.h>
@@ -218,14 +218,30 @@ void init(JNIEnv *env, jobject clazz, jint api_level) {
     VMEnv.loadEmptyDex = env->GetStaticMethodID(VMEnv.NativeCoreClass, "loadEmptyDex",
                                                 "()[J");
 
-    JniHook::InitJniHook(env, api_level);
+    JniHook::InitJniHook(env);
 }
 
 void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
                jstring relocate_path) {
     ALOGD("set addIORule");
-    IO::addRule(env->GetStringUTFChars(target_path, JNI_FALSE),
-                env->GetStringUTFChars(relocate_path, JNI_FALSE));
+    if (target_path == nullptr || relocate_path == nullptr) return;
+    const char *target = env->GetStringUTFChars(target_path, nullptr);
+    if (target == nullptr) return;
+    const char *relocate = env->GetStringUTFChars(relocate_path, nullptr);
+    if (relocate != nullptr) {
+        try {
+            // The rule owns its copies; JNI buffers must not remain pinned for process lifetime.
+            IO::addRule(target, relocate);
+        } catch (const std::exception &) {
+            jclass error = env->FindClass("java/lang/OutOfMemoryError");
+            if (error != nullptr) {
+                env->ThrowNew(error, "Could not allocate an IO redirect rule");
+                env->DeleteLocalRef(error);
+            }
+        }
+        env->ReleaseStringUTFChars(relocate_path, relocate);
+    }
+    env->ReleaseStringUTFChars(target_path, target);
 }
 
 void enableIO(JNIEnv *env, jclass clazz) {

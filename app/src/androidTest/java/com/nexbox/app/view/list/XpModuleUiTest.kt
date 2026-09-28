@@ -9,6 +9,7 @@ import com.nexbox.app.R
 import com.nexbox.app.bean.XpModuleBean
 import com.nexbox.app.data.AppearanceSettings
 import com.nexbox.app.data.UiStyle
+import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.data.XpModuleDataSource
 import com.nexbox.app.data.XpModuleRepository
 import com.nexbox.app.ui.theme.NexBoxTheme
@@ -67,8 +68,11 @@ class XpModuleUiTest {
         compose.setContent { NexBoxTheme { XpModulesScreen(repository = source) } }
         waitForModule()
         compose.onNodeWithText(module.name).performClick()
-        compose.onNodeWithText(context.getString(R.string.xp_user_group, 0)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.xp_user_group, 3)).assertIsDisplayed()
+        val groupNames = listOf(0, 3).map(UsersRepository::displayName)
+        compose.waitUntil(5_000) {
+            groupNames.all { compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
+        }
+        groupNames.forEach { compose.onNodeWithText(it).assertIsDisplayed() }
         compose.onNodeWithText("Personal app").performClick()
         compose.waitUntil(5_000) { source.modules[0]?.isEnabled == true }
         compose.runOnIdle {
@@ -103,8 +107,9 @@ class XpModuleUiTest {
             compose.onAllNodesWithText(text(R.string.xp_installed_empty)).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onAllNodesWithText(text(R.string.xp_installed_empty)).assertCountEquals(1)
-        compose.onNodeWithText(text(R.string.xp_import_host)).assertDoesNotExist()
-        compose.onNodeWithText(text(R.string.xp_add_module)).assertDoesNotExist()
+        // Historical controls are fixtures, not unused strings shipped in the host APK.
+        listOf("From device", "从手机导入", "從手機匯入", "Add module", "添加模块", "新增模組")
+            .forEach { compose.onNodeWithText(it).assertDoesNotExist() }
     }
 
     @Test fun bothLevelsRefreshWithPullGesture() {
@@ -120,7 +125,8 @@ class XpModuleUiTest {
         val detailCount = source.loadCount
         compose.onNodeWithTag("xp-scope-list").performTouchInput { swipeDown() }
         compose.waitUntil(5_000) { source.loadCount > detailCount }
-        compose.onNodeWithText(text(R.string.xp_scope_edit)).assertDoesNotExist()
+        listOf("Scope", "作用域", "作用範圍")
+            .forEach { compose.onNodeWithText(it).assertDoesNotExist() }
     }
 
     private fun waitForModule() {

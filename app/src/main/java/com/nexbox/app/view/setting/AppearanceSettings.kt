@@ -2,16 +2,14 @@ package com.nexbox.app.view.setting
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.nexbox.app.R
@@ -23,7 +21,6 @@ import com.nexbox.app.ui.components.NexBoxNavRow
 import com.nexbox.app.ui.components.NexBoxPickerRow
 import com.nexbox.app.ui.components.Switch
 import com.nexbox.app.ui.theme.LocalAppearance
-import com.nexbox.app.ui.theme.NexBoxSpacing
 
 /** Reusable settings group; the parent owns scrolling and navigation. */
 @Composable
@@ -65,6 +62,14 @@ fun AppearanceSettings() {
                 trailing = {
                     Switch(checked = appearance.liquidGlassEnabled,
                         onCheckedChange = appearanceRepository::setLiquidGlassEnabled)
+                }
+            )
+            NexBoxNavRow(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                title = stringResource(R.string.appearance_predictive_back),
+                trailing = {
+                    Switch(checked = appearance.predictiveBackEnabled,
+                        onCheckedChange = appearanceRepository::setPredictiveBackEnabled)
                 },
                 showDivider = false
             )

@@ -29,21 +29,22 @@ public final class SimProfile {
     public static SimProfile disabled() { return new SimProfile(false, Collections.emptyList(), -1, -1, -1); }
     public static SimProfile noSim() { return new SimProfile(true, Collections.emptyList(), -1, -1, -1); }
 
-    /** A coherent synthetic snapshot, never copied from the host's real subscriptions. */
+    /** A new single-card snapshot. Editor randomization must use randomizedCards(). */
     public static SimProfile randomized() {
+        return noSim().withCount(1).randomizedCards();
+    }
+
+    /** Randomize values only; never change the user's SIM switch, slot count or defaults. */
+    public SimProfile randomizedCards() {
+        if (!enabled || cards.isEmpty()) return this;
         List<Card> cards = new ArrayList<>();
-        Set<Integer> ids = new HashSet<>();
-        int count = 1 + RANDOM.nextInt(2);
-        for (int slot = 0; slot < count; slot++) {
+        for (Card previous : this.cards) {
             SimCarrier home = SimCarrier.PRESETS.get(RANDOM.nextInt(SimCarrier.PRESETS.size()));
-            int subscriptionId;
-            do { subscriptionId = 1000 + RANDOM.nextInt(900000); } while (!ids.add(subscriptionId));
             String seed = UUID.randomUUID().toString();
-            String phone = "+" + home.dialCode + " 9" + Card.digits(seed + "/phone", 9);
-            cards.add(new Card(slot, subscriptionId, home, home, false, phone, seed));
+            cards.add(new Card(previous.slotIndex, previous.subscriptionId, home, home, false,
+                    Card.randomPhone(home, seed), seed));
         }
-        int defaultId = cards.get(0).subscriptionId;
-        return new SimProfile(true, cards, defaultId, defaultId, defaultId);
+        return new SimProfile(enabled, cards, defaultVoiceSubId, defaultDataSubId, defaultSmsSubId);
     }
     public SimProfile withEnabled(boolean value) {
         return new SimProfile(value, cards, defaultVoiceSubId, defaultDataSubId, defaultSmsSubId);
@@ -95,12 +96,9 @@ public final class SimProfile {
             if (card.slotIndex < 0 || card.slotIndex > 1 || card.subscriptionId <= 0
                     || !slots.add(card.slotIndex) || !ids.add(card.subscriptionId)) return "Invalid SIM slot/subscription mapping";
             if (!card.home.isValid() || !card.network.isValid()) return "Invalid SIM country/operator";
-            if (card.seed == null || card.seed.isEmpty() || !card.imsi.matches("[0-9]{15}") || !card.iccid.matches("[0-9]{19}")
+            if (card.seed == null || card.seed.isEmpty() || !card.isValidImsi() || !card.isValidIccid()
                     || !imsis.add(card.imsi) || !iccids.add(card.iccid)) return "Invalid or duplicate virtual SIM identifiers";
-            String number = card.e164PhoneNumber();
-            if (!number.isEmpty() && (!number.matches("\\+[1-9][0-9]{3,14}")
-                    || !number.startsWith("+" + card.home.dialCode)
-                    || number.length() <= card.home.dialCode.length() + 1)) {
+            if (!card.isValidPhoneNumber()) {
                 return "Phone number must use the SIM country calling code and E.164 format";
             }
         }
@@ -164,6 +162,11 @@ public final class SimProfile {
 
         public Card(int slotIndex, int subscriptionId, SimCarrier home, SimCarrier network,
                 boolean roaming, String phoneNumber, String seed) {
+            this(slotIndex, subscriptionId, home, network, roaming, phoneNumber, seed, null, null);
+        }
+
+        private Card(int slotIndex, int subscriptionId, SimCarrier home, SimCarrier network,
+                boolean roaming, String phoneNumber, String seed, String imsi, String iccid) {
             this.slotIndex = slotIndex;
             this.subscriptionId = subscriptionId;
             this.home = home;
@@ -175,19 +178,47 @@ public final class SimProfile {
             // every keystroke, and runtime APIs obtain the canonical E.164 representation.
             this.phoneNumber = phoneNumber == null ? "" : phoneNumber;
             this.seed = seed;
-            this.imsi = home.numeric() + digits(seed + "/imsi/" + home.numeric(), 15 - home.numeric().length());
+            this.imsi = imsi != null ? imsi : generatedImsi(home, seed);
+            this.iccid = iccid != null ? iccid : generatedIccid(home, seed);
+        }
+
+        private static String generatedImsi(SimCarrier home, String seed) {
+            return home.numeric() + digits(seed + "/imsi/" + home.numeric(), 15 - home.numeric().length());
+        }
+
+        private static String generatedIccid(SimCarrier home, String seed) {
             // Synthetic issuer 99, NOT an allocated carrier ICCID. Country prefix follows E.118.
             String prefix = "89" + home.dialCode + "99";
             String base = prefix + digits(seed + "/iccid/" + home.dialCode, 18 - prefix.length());
-            this.iccid = base + checkDigit(base);
+            return base + checkDigit(base);
         }
         public Card withHome(SimCarrier carrier) {
+            if (home.numeric().equals(carrier.numeric()) && home.dialCode.equals(carrier.dialCode)) return this;
             return new Card(slotIndex, subscriptionId, carrier, network, roaming,
                     phoneNumber.startsWith("+" + carrier.dialCode) ? phoneNumber : "", seed);
         }
-        public Card withNetwork(SimCarrier carrier) { return new Card(slotIndex, subscriptionId, home, carrier, true, phoneNumber, seed); }
-        public Card withRoaming(boolean value) { return new Card(slotIndex, subscriptionId, home, network, value, phoneNumber, seed); }
-        public Card withPhoneNumber(String value) { return new Card(slotIndex, subscriptionId, home, network, roaming, value, seed); }
+        public Card withNetwork(SimCarrier carrier) { return new Card(slotIndex, subscriptionId, home, carrier, true, phoneNumber, seed, imsi, iccid); }
+        public Card withRoaming(boolean value) { return new Card(slotIndex, subscriptionId, home, network, value, phoneNumber, seed, imsi, iccid); }
+        public Card withPhoneNumber(String value) { return new Card(slotIndex, subscriptionId, home, network, roaming, value, seed, imsi, iccid); }
+        public Card withImsi(String value) { return new Card(slotIndex, subscriptionId, home, network, roaming, phoneNumber, seed, value, iccid); }
+        public Card withIccid(String value) { return new Card(slotIndex, subscriptionId, home, network, roaming, phoneNumber, seed, imsi, value); }
+        public Card withRandomPhoneNumber() { return withPhoneNumber(randomPhone(home, UUID.randomUUID().toString())); }
+        public Card withRandomImsi() { return withImsi(generatedImsi(home, UUID.randomUUID().toString())); }
+        public Card withRandomIccid() { return withIccid(generatedIccid(home, UUID.randomUUID().toString())); }
+
+        public boolean isValidImsi() {
+            return imsi != null && imsi.matches("[0-9]{14,15}") && imsi.startsWith(home.numeric());
+        }
+        public boolean isValidIccid() {
+            return iccid != null && iccid.matches("[0-9]{19,20}") && iccid.startsWith("89" + home.dialCode)
+                    && iccid.charAt(iccid.length() - 1) - '0' == checkDigit(iccid.substring(0, iccid.length() - 1));
+        }
+        public boolean isValidPhoneNumber() {
+            String number = e164PhoneNumber();
+            return number.isEmpty() || (number.matches("\\+[1-9][0-9]{3,14}")
+                    && number.startsWith("+" + home.dialCode)
+                    && number.length() > home.dialCode.length() + 1);
+        }
         public String e164PhoneNumber() { return phoneNumber.replaceAll("\\s", ""); }
         public String formattedPhoneNumber() {
             String number = e164PhoneNumber();
@@ -197,14 +228,48 @@ public final class SimProfile {
             return prefix + " " + number.substring(prefix.length());
         }
         public Card randomized() { return new Card(slotIndex, subscriptionId, home, network, roaming, phoneNumber, UUID.randomUUID().toString()); }
+        private static String randomPhone(SimCarrier home, String seed) {
+            // Synthetic display values only; no real subscriber data or SMS capability.
+            String prefix;
+            int length;
+            switch (home.countryIso) {
+                case "cn": prefix = "138"; length = 11; break;
+                case "hk": case "mo": prefix = "6"; length = 8; break;
+                case "tw": prefix = "9"; length = 9; break;
+                case "jp": prefix = "90"; length = 10; break;
+                case "kr": prefix = "10"; length = 10; break;
+                case "gb": prefix = "7"; length = 10; break;
+                case "us": prefix = "202"; length = 10; break;
+                case "ca": prefix = "416"; length = 10; break;
+                case "sg": prefix = "9"; length = 8; break;
+                case "au": prefix = "4"; length = 9; break;
+                case "nz": prefix = "21"; length = 9; break;
+                case "th": case "vn": prefix = "9"; length = 9; break;
+                case "my": prefix = "12"; length = 9; break;
+                case "id": prefix = "812"; length = 11; break;
+                case "ph": prefix = "917"; length = 10; break;
+                case "in": prefix = "98"; length = 10; break;
+                case "de": prefix = "151"; length = 11; break;
+                case "fr": prefix = "6"; length = 9; break;
+                case "it": prefix = "347"; length = 10; break;
+                case "es": prefix = "6"; length = 9; break;
+                case "ae": case "sa": prefix = "5"; length = 9; break;
+                case "tr": prefix = "532"; length = 10; break;
+                default: prefix = "9"; length = 10; break;
+            }
+            return "+" + home.dialCode + " " + prefix + digits(seed + "/phone", length - prefix.length());
+        }
         JSONObject toJson() throws JSONException {
             return new JSONObject().put("slot", slotIndex).put("subId", subscriptionId).put("home", home.toJson())
-                    .put("network", network.toJson()).put("roaming", roaming).put("phone", phoneNumber).put("seed", seed);
+                    .put("network", network.toJson()).put("roaming", roaming).put("phone", phoneNumber).put("seed", seed)
+                    .put("imsi", imsi).put("iccid", iccid);
         }
         static Card fromJson(JSONObject value) throws JSONException {
             SimCarrier home = SimCarrier.fromJson(value.getJSONObject("home"));
             return new Card(value.getInt("slot"), value.getInt("subId"), home,
-                    home, false, value.optString("phone"), value.getString("seed"));
+                    home, false, value.optString("phone"), value.getString("seed"),
+                    value.has("imsi") ? value.getString("imsi") : null,
+                    value.has("iccid") ? value.getString("iccid") : null);
         }
         private static String digits(String seed, int count) {
             if (count < 0 || count > 16) return "";

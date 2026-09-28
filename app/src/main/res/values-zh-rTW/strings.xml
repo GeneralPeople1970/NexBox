@@ -13,45 +13,28 @@
     <!-- 應用程式清單 -->
     <string name="search_apps_hint">搜尋名稱</string>
     <string name="user_prefix">使用者群組 %d</string>
-    <string name="launch_app">啟動應用程式</string>
     <!-- 虛擬定位 -->
     <string name="fake_location">虛擬定位</string>
     <string name="fake_location_pick">選擇虛擬定位地點</string>
-    <string name="set_location">設定虛擬定位成功：%1$s - %2$s</string>
-    <string name="close_fake_location">關閉虛擬定位</string>
     <!-- 裝置偽裝 -->
     <string name="device_spoofing">裝置偽裝</string>
-    <string name="device_spoofing_summary">克隆應用程式的裝置資訊</string>
-    <string name="device_spoofing_manufacturer">裝置廠商</string>
-    <string name="device_spoofing_model">裝置型號</string>
     <string name="device_spoofing_android_id">Android ID</string>
     <string name="device_spoofing_accept_change">儲存變更</string>
     <string name="device_spoofing_reset_to_default">還原預設</string>
-    <string name="device_spoofing_saved">已儲存</string>
-    <string name="device_spoofing_reset">已還原預設</string>
     <string name="device_spoofing_esim">eSIM 支援</string>
     <string name="device_spoofing_esim_summary">偽裝成支援 eSIM 的裝置</string>
     <string name="device_spoofing_invalid_android_id">Android ID 必須為 16 位十六進位字元</string>
     <string name="device_spoofing_fill_required">請填寫裝置廠商與型號</string>
-    <string name="device_spoofing_app_custom">單獨設定裝置參數</string>
-    <string name="device_spoofing_app_random">隨機裝置參數</string>
     <string name="device_spoofing_app_random_success">裝置參數已更新</string>
     <!-- 相簿管理 -->
     <string name="nexbox_gallery_title">相簿管理</string>
-    <string name="nexbox_gallery_choose_user">選擇克隆</string>
     <string name="nexbox_gallery_refresh">重新整理</string>
-    <string name="nexbox_gallery_open_guest">開啟訪客應用程式</string>
     <string name="nexbox_gallery_delete">刪除</string>
-    <string name="nexbox_gallery_empty">尚無相片或影片</string>
     <string name="nexbox_gallery_importing">正在匯入媒體…</string>
     <string name="nexbox_gallery_import_empty">未選擇媒體檔案</string>
     <string name="nexbox_gallery_import_failed">匯入失敗</string>
-    <string name="nexbox_gallery_imported_count">已匯入 %1$d 個媒體檔案</string>
-    <string name="nexbox_gallery_open_guest_failed">無法開啟訪客應用程式</string>
     <string name="nexbox_gallery_item_missing">該媒體檔案已不存在</string>
     <string name="nexbox_gallery_delete_failed">刪除失敗</string>
-    <string name="nexbox_gallery_share_to_app">分享到應用程式</string>
-    <string name="nexbox_gallery_share_no_targets">NexBox 內沒有可接收該媒體的應用程式</string>
     <string name="nexbox_gallery_share_failed">分享失敗</string>
     <string name="nexbox_gallery_share_label">傳送至 NexBox 相簿</string>
     <string name="nexbox_gallery_video_badge">影片</string>
@@ -77,7 +60,6 @@
     <string name="permission_setting">權限設定</string>
     <string name="no_reminders">不再提醒</string>
     <string name="is_stop">%s 已停止運作</string>
-    <string name="app_freeze_now">立即冷凍應用程式</string>
     <string name="app_clear">清除資料</string>
     <string name="app_clear_hint">是否清除 %s 的所有資料？</string>
     <string name="app_remove">解除安裝</string>
@@ -108,14 +90,9 @@
     <string name="installed_badge">已克隆</string>
     <!-- 应用克隆 -->
     <string name="empty_no_profile">尚無克隆應用程式</string>
-    <string name="no_user_profile_title">尚無使用者群組</string>
-    <string name="no_user_profile_message">尚無克隆應用程式</string>
     <string name="load_failed">載入失敗：%s</string>
     <!-- 虛擬定位 -->
     <string name="fake_location_coords">經度：%1$s，緯度：%2$s</string>
-    <string name="fake_location_applied_count">已對 %d 個已克隆應用程式生效</string>
-    <string name="fake_location_no_app">目前群組尚無克隆應用程式</string>
     <!-- Xposed 模組管理 -->
-    <string name="xp_no_modules_found">未安裝 Xposed 模組</string>
     <string name="xp_refresh">重新整理</string>
 </resources>

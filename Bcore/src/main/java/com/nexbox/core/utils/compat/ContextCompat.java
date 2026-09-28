@@ -29,7 +29,8 @@ public class ContextCompat {
             AttributionSourceStateContext attributionSourceStateContext = BRAttributionSourceState.get(mAttributionSourceState);
             attributionSourceStateContext._set_packageName(packageName);
             attributionSourceStateContext._set_uid(uid);
-            fixAttributionSourceState(BRAttributionSource.get(obj).getNext(), packageName, uid);
+            // A next node belongs to another attribution participant, not to this Context.
+            // Provider transport heads are copied/remapped separately for SYSTEM and GUEST.
         }
     }
 

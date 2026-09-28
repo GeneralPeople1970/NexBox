@@ -1,10 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="license_appearance_intro">Interface libraries used by NexBox. License copies are available offline; source links open your browser.</string>
-    <string name="license_xposed_intro">Libraries backing the Xposed module runtime. LSPlant and DexBuilder are LGPL-3.0 and are shipped as a replaceable shared library.</string>
-    <string name="license_source_code">Source code</string>
-    <string name="license_view_text">View license</string>
-    <string name="license_hide_text">Hide license</string>
-    <string name="license_read_failed">Could not read the bundled license. Use the source link to view the upstream license.</string>
     <string name="license_link_failed">No app could open this link.</string>
 </resources>

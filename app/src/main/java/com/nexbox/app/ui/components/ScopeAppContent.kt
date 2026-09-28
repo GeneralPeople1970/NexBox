@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -23,8 +24,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.nexbox.app.R
 import com.nexbox.app.data.ScopeApp
 import com.nexbox.app.ui.theme.NexBoxSpacing
+
+/** Scope emptiness is a status, never an invitation to leave settings and clone an app. */
+@Composable
+fun ScopeAppEmptyState(modifier: Modifier = Modifier) {
+    NexBoxEmptyState(message = stringResource(R.string.scope_apps_empty), modifier = modifier)
+}
 
 /** Shared layout, with buttons/surfaces/feedback supplied by the active theme. */
 @Composable

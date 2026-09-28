@@ -16,7 +16,6 @@
     <string name="device_profile_random_failed">Could not randomize parameters</string>
     <string name="device_profile_retry">Retry</string>
     <string name="device_unsaved_title">Save changes?</string>
-    <string name="device_unsaved_message">Save before leaving, or discard the changes made on this page.</string>
     <string name="device_save_and_leave">Save and return</string>
     <string name="device_discard_changes">Discard changes</string>
 </resources>

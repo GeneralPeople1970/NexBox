@@ -63,6 +63,7 @@ import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.configuration.AppLifecycleCallback;
 import com.nexbox.core.app.dispatcher.AppServiceDispatcher;
 import com.nexbox.core.core.CrashHandler;
+import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.xposed.RuntimeLog;
 import com.nexbox.core.core.IBActivityThread;
 import com.nexbox.core.core.IOCore;
@@ -425,7 +426,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         
         BRLoadedApk.get(loadedApk)._set_mApplicationInfo(applicationInfo);
 
-        if (xposedModules.isEmpty()) {
+        if (xposedModules.isEmpty() && !GmsCompat.isCorePackage(packageName)) {
             try {
                 com.nexbox.core.utils.Reflector.with(loadedApk).field("mClassLoader").set(null);
             } catch (Throwable t) {
@@ -434,6 +435,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
         // With XP, retain the factory-produced loader passed to onPackageReady. Resetting only
         // mClassLoader creates a second custom loader after modules have already hooked the first.
+        // Google also owns its factory/Dynamite loader graph even without XP modules.
 
         try {
             BRLoadedApk.get(loadedApk).getClassLoader();
@@ -513,8 +515,14 @@ public class BActivityThread extends IBActivityThread.Stub {
             try {
                 application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
             } catch (Exception makeAppException) {
+                if (GmsCompat.isCorePackage(packageName)) throw makeAppException;
                 Slog.e(TAG, "Failed to makeApplication, trying fallback approach", makeAppException);
                 application = null;
+            }
+
+            if (application == null && GmsCompat.isCorePackage(packageName)) {
+                // A plain Application cannot supply Play/GMS's process-specific DI graph.
+                throw new IllegalStateException("Google Application initialization failed: " + packageName);
             }
             
             
@@ -1313,6 +1321,24 @@ public class BActivityThread extends IBActivityThread.Stub {
         long origId = Binder.clearCallingIdentity();
         try {
             for (ProviderInfo providerInfo : provider) {
+                if (GmsCompat.isCorePackage(getAppPackageName())) {
+                    if (providerInfo == null || !GmsCompat.providerBelongsInProcess(getAppPackageName(),
+                            processName, providerInfo.packageName, providerInfo.processName, providerInfo.multiprocess)) {
+                        if (providerInfo != null) Slog.d(TAG, "stage=googleProviderSkipped provider="
+                                + providerInfo.name + " declaredProcess=" + providerInfo.processName
+                                + " currentProcess=" + processName);
+                        continue;
+                    }
+                    try {
+                        installProvider(NexBoxCore.mainThread(), context, providerInfo, null);
+                    } catch (Throwable failure) {
+                        // Keep the first initialization error; do not run a partly initialized
+                        // Google process and replace it with unrelated asynchronous cast errors.
+                        throw new IllegalStateException("Google provider initialization failed: "
+                                + providerInfo.name + " in " + processName, failure);
+                    }
+                    continue;
+                }
                 try {
                     if (processName.equals(providerInfo.processName) ||
                             providerInfo.processName.equals(context.getPackageName()) || providerInfo.multiprocess) {
@@ -1335,7 +1361,10 @@ public class BActivityThread extends IBActivityThread.Stub {
         Method installProvider = Reflector.findMethodByFirstName(mainThread.getClass(), "installProvider");
         if (installProvider != null) {
             installProvider.setAccessible(true);
-            installProvider.invoke(mainThread, context, holder, providerInfo, false, true, true);
+            Object installed = installProvider.invoke(mainThread, context, holder, providerInfo, false, true, true);
+            ContentProviderDelegate.onGuestProviderInstalled(installed, providerInfo);
+        } else if (providerInfo != null && GmsCompat.isCorePackage(providerInfo.packageName)) {
+            throw new NoSuchMethodException("ActivityThread.installProvider for " + providerInfo.name);
         }
     }
 
@@ -1368,14 +1397,38 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (!isInit()) {
             bindApplication(BActivityThread.getAppConfig().packageName, BActivityThread.getAppConfig().processName);
         }
+        if (providerInfo != null && GmsCompat.isCorePackage(providerInfo.packageName)) {
+            // mBoundApplication is published before makeApplication. A concurrent Binder
+            // request must not acquire providers against an Application still being created.
+            if (mInitialApplication == null) return null;
+            if (!GmsCompat.providerBelongsInProcess(getAppPackageName(), getAppProcessName(),
+                    providerInfo.packageName, providerInfo.processName, providerInfo.multiprocess)
+                    || TextUtils.isEmpty(providerInfo.authority)) return null;
+            for (String authority : providerInfo.authority.split(";")) {
+                if (authority.isEmpty()) continue;
+                try (ContentProviderClient client = NexBoxCore.getContext().getContentResolver()
+                        .acquireContentProviderClient(authority)) {
+                    if (client == null) continue;
+                    IInterface provider = BRContentProviderClient.get(client).mContentProvider();
+                    IBinder binder = provider == null ? null : provider.asBinder();
+                    if (binder != null && binder.isBinderAlive()) {
+                        return com.nexbox.core.fake.service.context.providers.GuestProviderTransport
+                                .export(binder);
+                    }
+                }
+            }
+            return null;
+        }
         String[] split = providerInfo.authority.split(";");
         for (String auth : split) {
-            ContentProviderClient contentProviderClient = NexBoxCore.getContext()
-                    .getContentResolver().acquireContentProviderClient(auth);
-            IInterface iInterface = BRContentProviderClient.get(contentProviderClient).mContentProvider();
-            if (iInterface == null)
-                continue;
-            return iInterface.asBinder();
+            try (ContentProviderClient client = NexBoxCore.getContext().getContentResolver()
+                    .acquireContentProviderClient(auth)) {
+                if (client == null) continue;
+                IInterface provider = BRContentProviderClient.get(client).mContentProvider();
+                if (provider == null) continue;
+                return com.nexbox.core.fake.service.context.providers.GuestProviderTransport
+                        .export(provider.asBinder());
+            }
         }
         return null;
     }

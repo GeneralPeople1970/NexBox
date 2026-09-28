@@ -14,9 +14,6 @@ import com.nexbox.core.core.system.user.BUserInfo
 
 /** Host mutations share one boundary; the core validates generation and emptiness atomically. */
 object UsersRepository {
-    // CoreServiceManager throttles service creation for 50 ms. After Binder death, allow
-    // that window and asynchronous death notifications to settle before one retry.
-    private const val RECONNECT_DELAY_MS = 100L
     val mutationLock = Any()
     private val mutableChanges = MutableStateFlow(0L)
     val changes = mutableChanges.asStateFlow()
@@ -35,9 +32,8 @@ object UsersRepository {
     fun users(): List<BUserInfo> = readUserServiceWithSingleReconnect(
         read = { checkNotNull(service().users) { "User list unavailable" } },
         invalidate = {
-            NexLog.w("Users", "action=listUsers stage=binderReconnect retry=1 delayMs=$RECONNECT_DELAY_MS")
+            NexLog.w("Users", "action=listUsers stage=binderReconnect retry=1")
             BUserManager.get().clearServiceCache()
-            Thread.sleep(RECONNECT_DELAY_MS)
         }
     ).filterNotNull().sortedBy { it.id }.also { NexLog.d("Users", "action=listUsers count=${it.size}") }
 
@@ -106,6 +102,7 @@ object UsersRepository {
     }
 
     private fun clearHostState(userId: Int, createTime: Long? = null) = NexLog.trace("Users", "clearHostState", "userId=$userId generation=$createTime") { operation ->
+        com.nexbox.app.util.InjectionUtil.invalidateUserIcons(userId, createTime)
         check(FakeLocationPrefs.clearUser(userId, createTime)) { "Could not clear location preferences" }
         operation.step("locationPreferencesCleared")
         // Legacy host keys have no generation. Do not erase metadata already written

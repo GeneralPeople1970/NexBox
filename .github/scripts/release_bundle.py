@@ -65,6 +65,11 @@ def validate_native_abis(apk: Path, abi: str) -> None:
     expected = ARM_ABIS if abi == "universal" else {abi}
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
+    # CI collection must enforce the same host-only boundary as local APK verification.
+    # A retired guest gallery must never be reintroduced as an embedded install payload.
+    nested_apks = [name for name in names if name.lower().endswith(".apk")]
+    if nested_apks:
+        raise ValueError(f"Unexpected nested APK payloads in {apk.name}: {nested_apks}")
     native_abis = {name.split("/")[1] for name in names
                    if name.startswith("lib/") and name.endswith(".so") and len(name.split("/")) == 3}
     if native_abis != expected or any(f"lib/{item}/libnexbox.so" not in names for item in expected):
@@ -111,6 +116,10 @@ def collect(apk_root: Path, output_dir: Path, mapping: Path) -> None:
     version = versions.pop()
     if not mapping.is_file() or mapping.is_symlink() or mapping.stat().st_size == 0:
         raise ValueError("Release obfuscation mapping is missing or empty")
+    with mapping.open(encoding="utf-8") as stream:
+        if any(line.startswith(("com.nexbox.gallery.",
+                                "com.nexbox.app.view.gallery.NexBoxGuestGalleryInstaller")) for line in stream):
+            raise ValueError("Removed guest gallery implementation is still in the release mapping")
     certificate = environment("SIGNING_CERT_SHA256")
     if not re.fullmatch(r"[0-9a-f]{64}", certificate):
         raise ValueError("Missing verified APK signing certificate digest")

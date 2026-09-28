@@ -1,8 +1,7 @@
 package com.nexbox.app.ui
 
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -17,22 +16,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.nexbox.app.ui.navigation.NavDestination
 import com.nexbox.app.ui.navigation.SubRoutes
 import com.nexbox.app.ui.navigation.routeAllowsGlass
+import com.nexbox.app.ui.navigation.nexBoxComposable as composable
+import com.nexbox.app.ui.navigation.primaryNavigationVisible
+import com.nexbox.app.ui.navigation.selectedDestination
 import com.nexbox.app.ui.components.LocalGlassAllowed
 import com.nexbox.app.ui.components.NexBoxNavigationScaffold
 import com.nexbox.app.view.apps.AppPickerScreen
 import com.nexbox.app.view.apps.AppsScreen
 import com.nexbox.app.view.fake.FakeLocationScreen
+import com.nexbox.app.view.fake.FakeLocationAppScreen
 import com.nexbox.app.view.fake.FakeLocationScopeScreen
 import com.nexbox.app.view.gallery.GalleryScreen
 import com.nexbox.app.view.gms.GmsScreen
@@ -62,12 +62,13 @@ fun NexBoxApp() {
 
     // MapView 等原生表面无法被玻璃采样；规则集中在路由表，见 NavDestination.routeAllowsGlass。
     CompositionLocalProvider(LocalGlassAllowed provides routeAllowsGlass(currentRoute)) {
+        Box(Modifier.fillMaxSize()) {
         NexBoxNavHost(
             navController = navController,
             modifier = Modifier.fillMaxSize()
         ) {
             composable(NavDestination.APPS.route) { entry ->
-                NexBoxPrimaryPage(navController, entry, NavDestination.APPS) {
+                NexBoxPrimaryPage(navController, entry, NavDestination.APPS, drawNavigation = false) {
                     AppsScreen(
                         selectedUserId = currentUserId,
                         onSelectedUserChange = { currentUserId = it },
@@ -77,7 +78,7 @@ fun NexBoxApp() {
             }
 
             composable(NavDestination.SETTINGS.route) { entry ->
-                NexBoxPrimaryPage(navController, entry, NavDestination.SETTINGS) {
+                NexBoxPrimaryPage(navController, entry, NavDestination.SETTINGS, drawNavigation = false) {
                     SettingScreen(
                     onNavigateToDeviceSpoofing = { navController.navigateFrom(entry, SubRoutes.deviceSpoofing(currentUserId)) },
                     onNavigateToFakeLocation = { navController.navigateFrom(entry, SubRoutes.fakeLocation(currentUserId)) },
@@ -149,8 +150,7 @@ fun NexBoxApp() {
                 FakeLocationScreen(
                     userId = userId,
                     onBack = { navController.popFrom(entry) },
-                    onOpenScope = { navController.navigateFrom(entry, SubRoutes.fakeLocationScope(userId)) },
-                    onCloneApps = { navController.navigateFrom(entry, SubRoutes.appPicker(userId)) }
+                    onOpenScope = { navController.navigateFrom(entry, SubRoutes.fakeLocationScope(userId)) }
                 )
             }
 
@@ -165,7 +165,27 @@ fun NexBoxApp() {
                 FakeLocationScopeScreen(
                     userId = userId,
                     onBack = { navController.popFrom(entry) },
-                    onCloneApps = { navController.navigateFrom(entry, SubRoutes.appPicker(userId)) }
+                    onOpenApp = { packageName, appLabel, generation ->
+                        navController.navigateFrom(entry, SubRoutes.fakeLocationApp(userId, packageName, appLabel, generation))
+                    }
+                )
+            }
+
+            composable(
+                route = SubRoutes.FAKE_LOCATION_APP,
+                arguments = listOf(
+                    navArgument(SubRoutes.ARG_USER_ID) { type = NavType.IntType },
+                    navArgument(SubRoutes.ARG_PACKAGE_NAME) { type = NavType.StringType },
+                    navArgument(SubRoutes.ARG_GENERATION) { type = NavType.LongType },
+                    navArgument(SubRoutes.ARG_APP_LABEL) { type = NavType.StringType; defaultValue = "" }
+                )
+            ) { entry ->
+                FakeLocationAppScreen(
+                    userId = requireNotNull(entry.arguments).getInt(SubRoutes.ARG_USER_ID),
+                    packageName = requireNotNull(entry.arguments?.getString(SubRoutes.ARG_PACKAGE_NAME)),
+                    appLabel = entry.arguments?.getString(SubRoutes.ARG_APP_LABEL),
+                    expectedGeneration = requireNotNull(entry.arguments).getLong(SubRoutes.ARG_GENERATION),
+                    onBack = { navController.popFrom(entry) }
                 )
             }
 
@@ -188,21 +208,44 @@ fun NexBoxApp() {
                 GalleryScreen(onBack = { navController.popFrom(entry) })
             }
         }
+        // One chrome instance survives primary-tab changes, so a tap animates the same lens
+        // and backdrop instead of disposing it and creating one already at the target tab.
+        // Entry-owned scaffolds below retain stable content insets during push/pop animations.
+        NexBoxNavigationScaffold(
+            selectedDestination = selectedDestination(currentRoute),
+            showNavigation = primaryNavigationVisible(currentRoute),
+            onNavigate = { next ->
+                val source = navController.currentBackStackEntry
+                if (source != null && primaryNavigationVisible(source.destination.route) &&
+                    source.destination.route != next.route) {
+                    focusManager.clearFocus(force = true)
+                    navController.navigate(next.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+            }
+        ) {}
+        }
     }
 }
 
-/** The chrome belongs to its page entry, so it cannot change that page's insets a frame early. */
+/** Insets belong to the page. A covered primary page also paints its non-interactive back preview. */
 @Composable
 internal fun NexBoxPrimaryPage(
     navController: NavHostController,
     source: NavBackStackEntry,
     destination: NavDestination,
+    drawNavigation: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
+    val committedEntry by navController.currentBackStackEntryAsState()
     CompositionLocalProvider(LocalGlassAllowed provides routeAllowsGlass(source.destination.route)) {
         NexBoxNavigationScaffold(
             selectedDestination = destination,
+            drawNavigation = drawNavigation || !primaryNavigationVisible(committedEntry?.destination?.route),
             onNavigate = { next ->
                 if (navController.currentBackStackEntry == source && next != destination) {
                     focusManager.clearFocus(force = true)
@@ -216,25 +259,6 @@ internal fun NexBoxPrimaryPage(
             content = content
         )
     }
-}
-
-/** Each entry owns both its content and its chrome; no exiting target remains hit-testable. */
-@Composable
-internal fun NexBoxNavHost(
-    navController: NavHostController,
-    modifier: Modifier = Modifier,
-    builder: NavGraphBuilder.() -> Unit
-) {
-    NavHost(
-        navController = navController,
-        startDestination = NavDestination.APPS.route,
-        modifier = modifier,
-        enterTransition = { EnterTransition.None },
-        exitTransition = { ExitTransition.None },
-        popEnterTransition = { EnterTransition.None },
-        popExitTransition = { ExitTransition.None },
-        builder = builder
-    )
 }
 
 /** Ignore queued taps from a page whose destination was already replaced. */

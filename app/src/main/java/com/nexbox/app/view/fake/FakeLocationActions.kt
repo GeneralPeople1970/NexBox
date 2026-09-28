@@ -31,9 +31,10 @@ internal fun FakeLocationActions(
     enabled: Boolean,
     onApply: () -> Unit,
     onDisable: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyLabelOverride: String? = null
 ) {
-    val applyLabel = stringResource(
+    val applyLabel = applyLabelOverride ?: stringResource(
         if (simulationEnabled) R.string.location_update_position else R.string.location_enable_simulation
     )
     val disableLabel = stringResource(R.string.location_disable_simulation)

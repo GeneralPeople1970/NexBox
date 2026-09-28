@@ -87,11 +87,14 @@ internal fun GallerySharingDialog(entries: List<NexBoxMediaEntry>, onDismiss: ()
                 item(key = "system-share") {
                     ListItem(headlineContent = { Text(stringResource(R.string.gallery_other_apps)) },
                         modifier = Modifier.clickable {
+                            val operation = NexLog.operation("Gallery", "shareToSystem", "count=${entries.size}")
                             try {
                                 context.startActivity(Intent.createChooser(baseIntent, context.getString(R.string.gallery_share)))
+                                // Launching the chooser does not prove that another app received the media.
+                                operation.finish(detail = "chooserLaunched=true recipientCompletion=unconfirmed")
                                 onDismiss()
                             } catch (failure: Exception) {
-                                NexLog.e("Gallery", "action=shareToSystem count=${entries.size}", failure)
+                                operation.fail(failure)
                                 Toast.makeText(context, R.string.nexbox_gallery_share_failed, Toast.LENGTH_SHORT).show()
                             }
                         })
@@ -117,7 +120,7 @@ internal fun GallerySharingDialog(entries: List<NexBoxMediaEntry>, onDismiss: ()
                                         }
                                         NexBoxCore.get().startActivity(intent, target.userId)
                                     }
-                                    operation.finish()
+                                    operation.finish(detail = "launchRequested=true recipientCompletion=unconfirmed")
                                     onDismiss()
                                 } catch (cancelled: CancellationException) {
                                     operation.fail(cancelled)

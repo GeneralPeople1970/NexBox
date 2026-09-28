@@ -1,7 +1,10 @@
 package com.nexbox.core.fake.service.context.providers;
 
+import android.content.AttributionSource;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.IInterface;
 
 import java.lang.reflect.InvocationTargetException;
@@ -10,7 +13,9 @@ import java.util.Locale;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.fake.hook.ClassInvocationStub;
+import com.nexbox.core.utils.LocalProviderIdentity;
 import com.nexbox.core.utils.Slog;
 
 /** Provider routing and calling identity are separate from provider-owned payloads. */
@@ -21,6 +26,8 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     private static final String SAMSUNG_HEALTH = "com.sec.android.app.shealth";
     private static final String SAMSUNG_ACCOUNT = "com.samsung.android.samsungaccount.accountmanagerprovider";
     private IInterface mBase;
+    private volatile IInterface mOnewayBase;
+    private IBinder mOnewayProcessToken;
     private Route mRoute = Route.GUEST;
     private String mCallerPackage;
     private String mAuthority;
@@ -45,6 +52,8 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     private IInterface wrap(IInterface provider, Route route, String callerPackage, String authority) {
         if (provider == null) throw new IllegalArgumentException("Provider is required");
         mBase = provider;
+        mOnewayBase = null;
+        mOnewayProcessToken = null;
         mRoute = route;
         mCallerPackage = callerPackage;
         mAuthority = authority;
@@ -68,8 +77,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
 
         Object[] mapped;
         try {
-            mapped = mRoute == Route.SYSTEM ? ProviderCallIdentity.forSystemProvider(method, args)
-                    : args == null ? null : args.clone();
+            mapped = mapCallingIdentity(method, args);
         } catch (RuntimeException failure) {
             logFailure("identity", method, args, null, failure);
             throw failure;
@@ -78,7 +86,8 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         boolean samsungCall = isSamsungAccountIsChildCall(method, args);
         final Object result;
         try {
-            result = invokeBase(method, mapped);
+            logMapping(method, args, mapped);
+            result = invokeProvider(method, mapped);
         } catch (Throwable failure) {
             logFailure("dispatch", method, args, mapped, failure);
             // Keep the pre-existing Samsung-only compatibility path separate. Permissions and
@@ -96,9 +105,92 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         return result;
     }
 
-    private Object invokeBase(Method method, Object[] args) throws Throwable {
+    protected Object[] mapCallingIdentity(Method method, Object[] args) {
+        return mRoute == Route.SYSTEM ? ProviderCallIdentity.forSystemProvider(method, args)
+                : ProviderCallIdentity.forGuestProvider(method, args);
+    }
+
+    private boolean needsGuestOnewayChannel(Method method) {
+        return mRoute == Route.GUEST && !(mBase.asBinder() instanceof Binder)
+                && BActivityThread.getAppConfig() != null && ProviderCallIdentity.isOneway(method);
+    }
+
+    private synchronized IInterface getOnewayProvider() throws android.os.RemoteException {
+        AppConfig self = BActivityThread.getAppConfig();
+        if (self == null || self.token == null) {
+            throw new SecurityException("Guest provider channel requires a configured caller");
+        }
+        // A recovered server can issue a new lifetime token to the same package/PID. Never
+        // send with the previous token's channel just because the provider wrapper survived.
+        if (mOnewayBase == null || mOnewayProcessToken != self.token) {
+            mOnewayBase = GuestProviderTransport.connect(mBase, self);
+            mOnewayProcessToken = self.token;
+        }
+        return mOnewayBase;
+    }
+
+    private Object invokeProvider(Method method, Object[] args) throws Throwable {
+        // A local interface performs no Binder hop: it would otherwise inherit an unrelated
+        // incoming caller. Deprecated remote-interface bridges also construct AttributionSource
+        // locally from Binder.getCallingUid(), so clear for both transport shapes. Restore the
+        // route and Binder identity even on failure; remote callbacks have a different PID.
+        boolean guestOneway = needsGuestOnewayChannel(method);
+        long identity = Binder.clearCallingIdentity();
+        try (LocalProviderIdentity ignored = LocalProviderIdentity.enter(mRoute == Route.SYSTEM)) {
+            IInterface target = guestOneway ? getOnewayProvider() : mBase;
+            if (ProviderCallIdentity.isLegacyGetTypeAsync(method)
+                    && args != null && args.length == 2) {
+                // Expand the deprecated bridge with this outgoing hop's identity. Do not let
+                // its getPackagesForUid lookup choose an unrelated package in a shared UID.
+                Method modern;
+                try {
+                    modern = method.getDeclaringClass().getMethod("getTypeAsync",
+                            AttributionSource.class, Uri.class, method.getParameterTypes()[1]);
+                } catch (NoSuchMethodException legacyPlatform) {
+                    // Android 12/12L/13 only have (Uri, RemoteCallback). Their original
+                    // oneway parcel has no AttributionSource and must stay that way.
+                    return invokeTarget(target, method, args);
+                }
+                AppConfig config = mRoute == Route.GUEST ? BActivityThread.getAppConfig() : null;
+                int uid = config == null ? NexBoxCore.getHostUid() : config.buid;
+                String packageName = config == null ? NexBoxCore.getHostPkg() : config.packageName;
+                AttributionSource source = new AttributionSource.Builder(uid)
+                        .setPackageName(packageName).build();
+                // Apply the same route-specific mapping as an explicitly modern call,
+                // including an unspecified PID on remote oneway transports.
+                Object[] modernArgs = mapCallingIdentity(modern, new Object[]{source, args[0], args[1]});
+                return invokeTarget(target, modern, modernArgs);
+            }
+            return invokeTarget(target, method, args);
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    private void logMapping(Method method, Object[] before, Object[] after) {
         try {
-            return method.invoke(mBase, args);
+            if (!Slog.isLoggable(TAG, android.util.Log.DEBUG)) return;
+            String original = ProviderCallIdentity.describeCaller(method, before);
+            String mapped = ProviderCallIdentity.describeCaller(method, after);
+            boolean guestOneway = needsGuestOnewayChannel(method);
+            if (original.equals(mapped) && !guestOneway) return;
+            Slog.d(TAG, "stage=identityMapped route=" + mRoute + " authority=" + mAuthority
+                    + " method=" + method.getName() + " local=" + (mBase.asBinder() instanceof Binder)
+                    + " virtualUser=" + BActivityThread.getUserId() + " callerBefore={" + original
+                    + "} callerAfter={" + mapped + "}"
+                    + (guestOneway ? " transport=authenticatedOneway pid=unspecified" : ""));
+        } catch (Throwable ignored) {
+            // Identity diagnostics must never replace or block the actual provider operation.
+        }
+    }
+
+    private Object invokeBase(Method method, Object[] args) throws Throwable {
+        return invokeTarget(mBase, method, args);
+    }
+
+    private static Object invokeTarget(IInterface target, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
         } catch (InvocationTargetException failure) {
             Throwable cause = failure.getCause();
             throw cause == null ? failure : cause;

@@ -7,10 +7,8 @@ import android.location.Location;
 import android.location.LocationManager;
 
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ThreadFactory;
+import java.util.HashMap;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import com.nexbox.core.NexBoxCore;
@@ -18,6 +16,8 @@ import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.entity.location.BLocation;
 import com.nexbox.core.fake.frameworks.BLocationManager;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.ActiveSubscriptions;
+import com.nexbox.core.utils.IdleScheduler;
 
 public final class FakeLocationPendingIntentDispatcher {
     private static final String TAG = "FakeLocationPI";
@@ -26,16 +26,10 @@ public final class FakeLocationPendingIntentDispatcher {
     private static final long TICK_MS = 1000L;
     private static final long FORCE_RESEND_MS = 3000L;
 
-    private static final Map<PendingIntent, Record> RECORDS = new ConcurrentHashMap<>();
-    private static volatile boolean sStarted = false;
-
-    private static final ScheduledExecutorService EXEC = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
-        @Override
-        public Thread newThread(Runnable r) {
-            Thread t = new Thread(r, "bbox-fake-location-pi");
-            t.setDaemon(true);
-            return t;
-        }
+    private static final ScheduledThreadPoolExecutor EXEC = IdleScheduler.create("nexbox-location-pi");
+    private static final ActiveSubscriptions<PendingIntent, Record> RECORDS = new ActiveSubscriptions<>(() -> {
+        var task = EXEC.scheduleWithFixedDelay(FakeLocationPendingIntentDispatcher::tick, 0, TICK_MS, TimeUnit.MILLISECONDS);
+        return () -> task.cancel(false);
     });
 
     private static final class Record {
@@ -64,8 +58,7 @@ public final class FakeLocationPendingIntentDispatcher {
             return;
         }
         int userId = BActivityThread.getUserId();
-        RECORDS.put(pendingIntent, new Record(userId, pkg));
-        ensureStarted();
+        RECORDS.add(pendingIntent, new Record(userId, pkg));
     }
 
     public static void unregister(PendingIntent pendingIntent) {
@@ -75,29 +68,14 @@ public final class FakeLocationPendingIntentDispatcher {
         RECORDS.remove(pendingIntent);
     }
 
-    private static void ensureStarted() {
-        if (sStarted) {
-            return;
-        }
-        synchronized (FakeLocationPendingIntentDispatcher.class) {
-            if (sStarted) {
-                return;
-            }
-            sStarted = true;
-            EXEC.scheduleAtFixedRate(FakeLocationPendingIntentDispatcher::tick, 0, TICK_MS, TimeUnit.MILLISECONDS);
-        }
-    }
-
     private static void tick() {
-        if (RECORDS.isEmpty()) {
-            return;
-        }
         Context ctx = NexBoxCore.getContext();
         if (ctx == null) {
             return;
         }
 
-        for (Map.Entry<PendingIntent, Record> e : RECORDS.entrySet()) {
+        Map<String, BLocation> locations = new HashMap<>();
+        for (Map.Entry<PendingIntent, Record> e : RECORDS.snapshot()) {
             PendingIntent pi = e.getKey();
             Record r = e.getValue();
             if (pi == null || r == null) {
@@ -106,16 +84,21 @@ public final class FakeLocationPendingIntentDispatcher {
 
             BLocation loc;
             try {
-                loc = BLocationManager.get().getLocation(r.userId, r.packageName);
+                String key = r.userId + ":" + r.packageName;
+                if (!locations.containsKey(key)) {
+                    locations.put(key, BLocationManager.get().getLocation(r.userId, r.packageName));
+                }
+                loc = locations.get(key);
             } catch (Throwable t) {
                 Slog.w(TAG, "getLocation failed: " + t.getMessage(), t);
                 continue;
             }
             if (loc == null) {
+                r.hasLast = false;
                 continue;
             }
 
-            long now = System.currentTimeMillis();
+            long now = System.nanoTime() / 1_000_000L;
             boolean changed = !r.hasLast
                     || Math.abs(loc.getLatitude() - r.lastLat) > 1e-7
                     || Math.abs(loc.getLongitude() - r.lastLng) > 1e-7;
@@ -125,6 +108,7 @@ public final class FakeLocationPendingIntentDispatcher {
             }
 
             try {
+                if (!RECORDS.isCurrent(pi, r)) continue;
                 Location sys = loc.convert2SystemLocation();
                 Intent fillIn = new Intent();
                 fillIn.putExtra(LocationManager.KEY_LOCATION_CHANGED, sys);
@@ -138,7 +122,7 @@ public final class FakeLocationPendingIntentDispatcher {
                 r.lastSentAt = now;
             } catch (PendingIntent.CanceledException ex) {
                 // App unregistered/died; drop it.
-                RECORDS.remove(pi);
+                RECORDS.remove(pi, r);
             } catch (Throwable t) {
                 Slog.w(TAG, "PendingIntent send failed: " + t.getMessage(), t);
             }

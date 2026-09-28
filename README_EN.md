@@ -19,7 +19,6 @@ Android 12+ · ARM 64/32-bit · Source version 1.1, version code 103.
 | `app` | Host UI and application logic |
 | `Bcore` | Virtualization core and system service proxies |
 | `xposed-runtime` | Production Xposed runtime |
-| `nexbox-gallery-stub` | Optional guest gallery built from this repository; the host gallery does not depend on installing it |
 | `nexbox-reflection` / `compiler` | Hidden API reflection and compile-time proxy generation |
 
 NexProbe is a separate acceptance-test project, not a build dependency or an embedded APK.
@@ -34,6 +33,8 @@ All user groups share one NexBox-private gallery, isolated from the real device 
 The add button opens the system Photo Picker and copies selected media into that library.
 Pull-to-refresh, long-press selection, batch sharing and deletion are supported. Legacy galleries are copied without removing
 their original files; deleting a user group keeps the shared gallery.
+The host provides the gallery directly; no standalone gallery APK is built, embedded or automatically installed.
+Previously installed galleries and existing media are not automatically removed.
 
 Randomize all generates a complete model tuple, device identifiers and SIM parameters; eSIM support remains an independent switch.
 The More random parameters page exposes all fields. Randomize and restore-default actions only edit a draft;

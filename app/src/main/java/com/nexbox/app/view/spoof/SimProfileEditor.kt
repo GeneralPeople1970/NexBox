@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,13 +58,41 @@ fun SimProfileEditor(value: SimProfile, enabled: Boolean = true, onChange: (SimP
             enabled = enabled,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
             singleLine = true, label = { Text(stringResource(R.string.sim_phone)) },
+            isError = !card.isValidPhoneNumber(),
+            supportingText = { if (!card.isValidPhoneNumber()) Text(stringResource(R.string.sim_phone_invalid)) },
+            trailingIcon = {
+                IconButton(enabled = enabled, onClick = { updateCard { it.withRandomPhoneNumber() } }) {
+                    Icon(Icons.Default.Shuffle, stringResource(R.string.sim_random_field, stringResource(R.string.sim_phone)))
+                }
+            },
             modifier = Modifier.fillMaxWidth().onFocusChanged { state ->
                 if (phoneFocused && !state.isFocused) {
                     updateCard { latest -> latest.withPhoneNumber(latest.formattedPhoneNumber()) }
                 }
                 phoneFocused = state.isFocused
             })
-        Text("IMSI: " + card.imsi + "\nICCID: " + card.iccid, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(NexBoxSpacing.md))
+        OutlinedTextField(value = card.imsi, onValueChange = { value -> updateCard { it.withImsi(value) } },
+            enabled = enabled, singleLine = true, label = { Text("IMSI") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = !card.isValidImsi(),
+            supportingText = { if (!card.isValidImsi()) Text(stringResource(R.string.sim_imsi_invalid)) },
+            trailingIcon = {
+                IconButton(enabled = enabled, onClick = { updateCard { it.withRandomImsi() } }) {
+                    Icon(Icons.Default.Shuffle, stringResource(R.string.sim_random_field, "IMSI"))
+                }
+            }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(NexBoxSpacing.md))
+        OutlinedTextField(value = card.iccid, onValueChange = { value -> updateCard { it.withIccid(value) } },
+            enabled = enabled, singleLine = true, label = { Text("ICCID") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            isError = !card.isValidIccid(),
+            supportingText = { if (!card.isValidIccid()) Text(stringResource(R.string.sim_iccid_invalid)) },
+            trailingIcon = {
+                IconButton(enabled = enabled, onClick = { updateCard { it.withRandomIccid() } }) {
+                    Icon(Icons.Default.Shuffle, stringResource(R.string.sim_random_field, "ICCID"))
+                }
+            }, modifier = Modifier.fillMaxWidth())
       }
     }
     if (value.validationError() != null) Text(stringResource(R.string.sim_profile_invalid), color = MaterialTheme.colorScheme.error)

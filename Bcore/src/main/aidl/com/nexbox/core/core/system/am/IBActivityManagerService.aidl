@@ -61,4 +61,10 @@ interface IBActivityManagerService {
 
     // Host media-provider gateway only. The pid comes from its incoming Binder call.
     Bundle resolveMediaCreationOwner(int callerPid);
+
+    // Guest Binder identity hook only. Resolves a live caller in the requesting guest's user.
+    int resolveCallingUid(int callerPid);
+
+    // Async provider channels bind the real synchronous caller to its server-issued lifetime token.
+    AppConfig resolveProviderCaller(int callerPid, IBinder expectedProcessToken);
 }

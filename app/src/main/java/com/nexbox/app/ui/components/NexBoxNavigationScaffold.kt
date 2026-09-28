@@ -50,6 +50,7 @@ fun NexBoxNavigationScaffold(
     selectedDestination: NavDestination,
     onNavigate: (NavDestination) -> Unit,
     showNavigation: Boolean = true,
+    drawNavigation: Boolean = true,
     content: @Composable () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -71,7 +72,7 @@ fun NexBoxNavigationScaffold(
         CompositionLocalProvider(LocalNavigationPadding provides contentPadding) {
             Box(Modifier.fillMaxSize().padding(start = if (showRail) NexBoxSpacing.navRailWidth else 0.dp)) { content() }
         }
-        if (showRail) {
+        if (showRail && drawNavigation) {
             // 侧边栏不是「底栏」，不参与液态玻璃——玻璃只作用于底部导航。
             val chromeModifier = Modifier.align(Alignment.CenterStart).fillMaxHeight()
                 .width(NexBoxSpacing.navRailWidth).testTag("nexbox-navigation-rail")
@@ -104,7 +105,7 @@ fun NexBoxNavigationScaffold(
                     }
                 }
             }
-        } else if (showBottomNavigation) {
+        } else if (showBottomNavigation && drawNavigation) {
             // 液态玻璃只作用于底栏。玻璃开启时底栏浮起为胶囊、半透明并采样身后的内容；
             // 关闭时贴边满宽、不透明。两种形态都落在 navBarExtent 之内，内容不会因此移动。
             Box(Modifier.testTag("nexbox-navigation-bar").align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()

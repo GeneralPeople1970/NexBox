@@ -1,37 +1,51 @@
 package com.nexbox.app.data
 
-import com.nexbox.app.util.NexLog
-import com.nexbox.app.util.LogPrivacy
-
+import android.content.ComponentCallbacks2
+import android.content.ContentResolver
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
-import android.content.ContentResolver
+import android.graphics.Bitmap
 import android.net.Uri
-import android.graphics.drawable.Drawable
+import androidx.core.content.pm.PackageInfoCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.MutableLiveData
-import java.io.File
+import com.nexbox.app.R
+import com.nexbox.app.app.App
+import com.nexbox.app.app.AppManager
+import com.nexbox.app.bean.AppInfo
+import com.nexbox.app.bean.InstalledAppBean
+import com.nexbox.app.util.AppListPermission
+import com.nexbox.app.util.HostAppListAccessException
+import com.nexbox.app.util.LogPrivacy
+import com.nexbox.app.util.MemoryManager
+import com.nexbox.app.util.NexLog
+import com.nexbox.app.util.getString
 import com.nexbox.core.NexBoxCore
 import com.nexbox.core.fake.frameworks.BUserManager
 import com.nexbox.core.utils.AbiUtils
-import com.nexbox.app.R
-import com.nexbox.app.app.AppManager
-import com.nexbox.app.app.App
-import com.nexbox.app.bean.AppInfo
-import com.nexbox.app.bean.InstalledAppBean
-import com.nexbox.app.util.MemoryManager
-import com.nexbox.app.util.AppListPermission
-import com.nexbox.app.util.HostAppListAccessException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
-import com.nexbox.app.util.getString
-
 
 class AppsRepository {
-    val TAG: String = "AppsRepository"
-    private val mInstalledList = mutableListOf<InstalledAppBean>()
+    private val tag = "AppsRepository"
+    private val metadataLock = Any()
+    private val hostScanMutex = Mutex()
     private val hostVersion = HostPreviewVersion()
-    private val hostMetadata = mutableMapOf<String, CachedHostApp>()
-    private val requestedHostIcons = mutableSetOf<String>()
-    private var hostLocaleTags = ""
+    private var hostMetadata: Map<String, CachedHostApp> = emptyMap()
+    private var hostPreview: List<InstalledAppBean> = emptyList()
+    private var hostConfiguration = ""
+    private val vmLoadVersion = AtomicLong()
+    private var vmSnapshot: VmSnapshot? = null
+    private val icons = BoundedIconCache<AppIconKey, Bitmap>(
+        appIconCacheBudget(Runtime.getRuntime().maxMemory())
+    ) { it.allocationByteCount.toLong() }
 
     private data class CachedHostApp(
         val revision: HostPackageRevision,
@@ -39,145 +53,144 @@ class AppsRepository {
         val preview: InstalledAppBean?
     )
 
-    /**
-     * 宿主应用列表是否已扫描过。
-     *
-     * 标志位放在仓储而不是 ViewModel：本仓储由 [com.nexbox.app.util.InjectionUtil]
-     * 以进程级单例持有，而 ViewModel 是按导航条目创建的——放在 ViewModel 里会导致
-     * 每次进入应用选择器都重新遍历一遍所有 APK 读 ABI，而列表内容是一样的。
-     */
-    fun isHostPreviewLoaded(): Boolean = hostVersion.isLoaded &&
-        hostLocaleTags == App.getContext().resources.configuration.locales.toLanguageTags()
+    private data class CachedVmApp(val application: ApplicationInfo, val preview: AppInfo)
+    private data class VmSnapshot(
+        val owner: CloneTarget,
+        val changeVersion: Long,
+        val apps: Map<String, CachedVmApp>
+    )
 
-    fun isHostPreviewEmpty(): Boolean = synchronized(mInstalledList) { mInstalledList.isEmpty() }
+    private fun configurationKey(): String = App.getContext().resources.configuration.toString()
 
-    /** Invalidate without waiting for a blocking APK scan on the UI thread. */
-    fun invalidateHostPreview() {
-        hostVersion.invalidate()
+    fun isHostPreviewLoaded(): Boolean = synchronized(metadataLock) {
+        hostVersion.isLoaded && hostConfiguration == configurationKey()
     }
 
+    fun isHostPreviewEmpty(): Boolean = synchronized(metadataLock) { hostPreview.isEmpty() }
 
-    private fun safeLoadAppLabel(applicationInfo: ApplicationInfo): String {
-        return try {
-            NexBoxCore.getPackageManager().getApplicationLabel(applicationInfo).toString()
-        } catch (e: Exception) {
-            NexLog.w(TAG, "Failed to load label for ${applicationInfo.packageName}: ${e.message}", e)
-            applicationInfo.packageName
+    /** Invalidation never waits for an APK scan or icon decoder. */
+    fun invalidateHostPreview() = synchronized(metadataLock) {
+        hostVersion.invalidate()
+        icons.invalidate { it.owner == null }
+    }
+
+    fun invalidateUserIcons(userId: Int, createTime: Long?) = synchronized(metadataLock) {
+        fun matches(owner: CloneTarget?): Boolean = owner != null && owner.userId == userId &&
+            (createTime == null || owner.createTime == createTime)
+        if (matches(vmSnapshot?.owner)) {
+            vmLoadVersion.incrementAndGet()
+            vmSnapshot = null
+        }
+        icons.invalidate { matches(it.owner) }
+    }
+
+    fun onConfigurationChanged() = synchronized(metadataLock) {
+        hostVersion.invalidate()
+        vmLoadVersion.incrementAndGet()
+        vmSnapshot = null
+        icons.trimTo(0)
+    }
+
+    fun onTrimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> icons.trimTo(0)
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> icons.trimTo(icons.maxBytes / 2)
         }
     }
 
+    private fun safeLoadAppLabel(application: ApplicationInfo): String = try {
+        NexBoxCore.getPackageManager().getApplicationLabel(application).toString()
+    } catch (error: Exception) {
+        NexLog.w(tag, "action=loadLabel package=${application.packageName}", error)
+        application.packageName
+    }
 
-    private fun safeLoadAppIcon(
-            applicationInfo: ApplicationInfo
-    ): android.graphics.drawable.Drawable? {
+    private fun safeLoadAppIcon(application: ApplicationInfo): Bitmap? {
+        if (MemoryManager.shouldSkipIconLoading()) return null
         return try {
-
-            if (MemoryManager.shouldSkipIconLoading()) {
-                NexLog.w(
-                        TAG,
-                        "Memory pressure, deferring icon for ${applicationInfo.packageName}"
-                )
-                return null
-            }
-
-            val icon = NexBoxCore.getPackageManager().getApplicationIcon(applicationInfo)
-
-
-            if (icon is android.graphics.drawable.BitmapDrawable) {
-                val bitmap = icon.bitmap
-
-                if (bitmap.width > 96 || bitmap.height > 96) {
-                    try {
-                        val scaledBitmap =
-                                android.graphics.Bitmap.createScaledBitmap(bitmap, 96, 96, true)
-                        android.graphics.drawable.BitmapDrawable(
-                                NexBoxCore.getPackageManager()
-                                        .getResourcesForApplication(applicationInfo.packageName),
-                                scaledBitmap
-                        )
-                    } catch (e: Exception) {
-                        NexLog.w(
-                                TAG,
-                                "Failed to scale icon for ${applicationInfo.packageName}: ${e.message}", e
-                        )
-                        icon
-                    }
-                } else {
-                    icon
-                }
-            } else {
-                icon
-            }
-        } catch (e: Exception) {
-            NexLog.w(TAG, "Failed to load icon for ${applicationInfo.packageName}: ${e.message}", e)
+            NexBoxCore.getPackageManager().getApplicationIcon(application).toBitmap(width = 96, height = 96)
+        } catch (error: OutOfMemoryError) {
+            icons.trimTo(0)
+            NexLog.w(tag, "action=loadIcon deferred=memory package=${application.packageName}")
+            null
+        } catch (error: Exception) {
+            NexLog.w(tag, "action=loadIcon package=${application.packageName}", error)
             null
         }
     }
 
-    fun previewInstallList(): Boolean {
-        val operation = NexLog.operation(TAG, "scanHostApps")
-        return try {
+    private fun iconSources(application: ApplicationInfo): List<AppIconSource> =
+        (listOfNotNull(application.sourceDir) + application.splitSourceDirs.orEmpty())
+            .distinct().map { path ->
+                val file = File(path)
+                AppIconSource(path, file.length(), file.lastModified())
+            }
+
+    suspend fun previewInstallList(): Boolean = hostScanMutex.withLock {
+        currentCoroutineContext().ensureActive()
+        val operation = NexLog.operation(tag, "scanHostApps")
+        try {
             AppListPermission.requireHostAccess(App.getContext())
-            val revision = hostVersion.current
-            synchronized(mInstalledList) {
-                val localeTags = App.getContext().resources.configuration.locales.toLanguageTags()
-                val installedPackages: List<PackageInfo?> =
-                    NexBoxCore.getPackageManager().getInstalledPackages(0)
-                val installedList = mutableListOf<InstalledAppBean>()
-                val nextMetadata = mutableMapOf<String, CachedHostApp>()
-                var reused = 0
+            val version = hostVersion.current
+            val configuration = configurationKey()
+            val previous = synchronized(metadataLock) { hostMetadata }
+            val installedPackages: List<PackageInfo?> = NexBoxCore.getPackageManager().getInstalledPackages(0)
+            val nextMetadata = linkedMapOf<String, CachedHostApp>()
+            var reused = 0
 
-                for (installedPackage in validPackageEntries(installedPackages) { it.packageName }) {
-                    val application = installedPackage.applicationInfo ?: continue
-                    if (NexBoxCore.get().isNexBoxApp(installedPackage.packageName)) continue
-                    try {
-                        val source = application.sourceDir ?: continue
-                        val packageRevision = HostPackageRevision(
-                            source, application.splitSourceDirs.orEmpty().toList(),
-                            installedPackage.firstInstallTime, installedPackage.lastUpdateTime,
-                            application.flags, localeTags
-                        )
-                        val cached = hostMetadata[installedPackage.packageName]
-                            ?.takeIf { it.revision == packageRevision }
-                        if (cached != null) {
-                            reused++
-                            nextMetadata[installedPackage.packageName] = cached
-                            cached.preview?.let(installedList::add)
-                            continue
-                        }
-
-                        val info = if (supportsInstalledAbi(application, source)) InstalledAppBean(
-                            safeLoadAppLabel(application),
-                            // Decode only the icons of visible rows, after the list is already
-                            // usable. Eagerly decoding every system package delayed first display.
-                            null,
-                            installedPackage.packageName,
-                            source,
+            for (installedPackage in validPackageEntries(installedPackages) { it.packageName }) {
+                currentCoroutineContext().ensureActive()
+                val application = installedPackage.applicationInfo ?: continue
+                if (NexBoxCore.get().isNexBoxApp(installedPackage.packageName)) continue
+                try {
+                    val source = application.sourceDir ?: continue
+                    val sources = iconSources(application)
+                    val versionCode = PackageInfoCompat.getLongVersionCode(installedPackage)
+                    val revision = HostPackageRevision(
+                        source, application.splitSourceDirs.orEmpty().toList(),
+                        installedPackage.firstInstallTime, installedPackage.lastUpdateTime,
+                        application.flags, App.getContext().resources.configuration.locales.toLanguageTags(),
+                        versionCode, sources, configuration
+                    )
+                    val key = AppIconKey(installedPackage.packageName, sources, versionCode,
+                        installedPackage.lastUpdateTime, null, version, configuration)
+                    val cached = previous[installedPackage.packageName]?.takeIf { it.revision == revision }
+                    val preview = if (cached != null) {
+                        reused++
+                        cached.preview?.copy(iconKey = key)
+                    } else if (supportsInstalledAbi(application, source)) {
+                        InstalledAppBean(
+                            safeLoadAppLabel(application), null, installedPackage.packageName, source,
                             isSystemApp = (application.flags and
                                 (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,
                             apkSizeBytes = installedApkSize(source, application.splitSourceDirs),
                             firstInstallTime = installedPackage.firstInstallTime.takeIf { it > 0 },
-                            lastUpdateTime = installedPackage.lastUpdateTime.takeIf { it > 0 }
-                        ) else null
-                        nextMetadata[installedPackage.packageName] = CachedHostApp(packageRevision, application, info)
-                        info?.let(installedList::add)
-                    } catch (error: Exception) {
-                        NexLog.e(TAG, "action=readHostApp package=${installedPackage.packageName}", error)
-                    }
+                            lastUpdateTime = installedPackage.lastUpdateTime.takeIf { it > 0 },
+                            iconKey = key
+                        )
+                    } else null
+                    nextMetadata[installedPackage.packageName] = CachedHostApp(revision, application, preview)
+                } catch (error: Exception) {
+                    NexLog.e(tag, "action=readHostApp package=${installedPackage.packageName}", error)
                 }
-                AppListPermission.requireHostAccess(App.getContext())
-                check(hostVersion.current == revision) { "Host application access changed during scan" }
-                mInstalledList.clear()
-                mInstalledList.addAll(installedList)
-                hostMetadata.clear()
-                hostMetadata.putAll(nextMetadata)
-                requestedHostIcons.retainAll(nextMetadata.keys)
-                hostLocaleTags = localeTags
-                // An invalidation between the check and this publication must still win.
-                hostVersion.markLoaded(revision)
-                operation.finish(detail = "packages=${installedPackages.size} compatible=${installedList.size} reused=$reused")
             }
+            AppListPermission.requireHostAccess(App.getContext())
+            currentCoroutineContext().ensureActive()
+            val apps = nextMetadata.values.mapNotNull { it.preview }
+            synchronized(metadataLock) {
+                check(hostVersion.current == version && configurationKey() == configuration) {
+                    "Host application access changed during scan"
+                }
+                hostMetadata = nextMetadata
+                hostPreview = apps
+                hostConfiguration = configuration
+                hostVersion.markLoaded(version)
+            }
+            operation.finish(detail = "packages=${installedPackages.size} compatible=${apps.size} reused=$reused")
             true
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: HostAppListAccessException) {
             invalidateHostPreview()
             operation.fail(error)
@@ -189,272 +202,118 @@ class AppsRepository {
     }
 
     private fun supportsInstalledAbi(application: ApplicationInfo, source: String): Boolean {
-        // PackageManager already knows the installed native ABI. A known match is enough
-        // to accept it without opening its APK. An absent/mismatched field is NOT proof of
-        // incompatibility (the APK may contain other ABIs), so retain the archive fallback.
+        // An installed ABI match avoids opening its APK; a mismatch still needs the archive.
         val knownCompatible = runCatching {
             val abis = AbiUtils.getInstalledAbis(application)
             hostAbiKnownCompatible(abis.getOrNull(0), abis.getOrNull(1), NexBoxCore.is64Bit())
         }.getOrDefault(false)
         if (knownCompatible) return true
-        // This repository caches by package revision. AbiUtils.isSupport uses a global
-        // File-only cache, which can retain an obsolete ABI result after an in-place update.
+        // AbiUtils' global File-only cache can survive an in-place update.
         val archive = AbiUtils(File(source))
         return archive.isEmptyAib() || if (NexBoxCore.is64Bit()) archive.is64Bit() else archive.is32Bit()
     }
 
-    /** Called only for rows entering the viewport; null icons stay retryable after memory pressure. */
-    fun loadHostAppIcon(packageName: String, sourceDir: String?): Drawable? = synchronized(mInstalledList) {
-        AppListPermission.requireHostAccess(App.getContext())
-        if (!isHostPreviewLoaded()) return@synchronized null
-        val revision = hostVersion.current
-        val cached = hostMetadata[packageName]
-            ?.takeIf { it.revision.sourcePath == sourceDir } ?: return@synchronized null
-        val preview = cached.preview ?: return@synchronized null
-        preview.icon?.let { return@synchronized it }
-        requestedHostIcons += packageName
-        val icon = safeLoadAppIcon(cached.application) ?: return@synchronized null
-        AppListPermission.requireHostAccess(App.getContext())
-        if (revision != hostVersion.current) return@synchronized null
-        val updated = preview.copy(icon = icon)
-        hostMetadata[packageName] = cached.copy(preview = updated)
-        val index = mInstalledList.indexOfFirst { it.packageName == packageName }
-        if (index >= 0) mInstalledList[index] = updated
-        icon
+    private fun applicationForIcon(key: AppIconKey): ApplicationInfo? = synchronized(metadataLock) {
+        if (key.configuration != configurationKey()) return@synchronized null
+        if (key.owner == null) {
+            if (!hostVersion.isLoaded || key.accessGeneration != hostVersion.current) return@synchronized null
+            hostMetadata[key.packageName]?.takeIf { it.preview?.iconKey == key }?.application
+        } else {
+            vmSnapshot?.takeIf { it.owner == key.owner && it.changeVersion == UsersRepository.changes.value }
+                ?.apps?.get(key.packageName)?.takeIf { it.preview.iconKey == key }?.application
+        }
+    }
+
+    /** No bitmap is published back into metadata; only visible rows retain the result. */
+    suspend fun loadAppIcon(key: AppIconKey?): Bitmap? = withContext(Dispatchers.IO) {
+        if (key == null) return@withContext null
+        if (key.owner == null) AppListPermission.requireHostAccess(App.getContext())
+        val application = applicationForIcon(key) ?: return@withContext null
+        val bitmap = icons.getOrLoad(key) {
+            currentCoroutineContext().ensureActive()
+            if (applicationForIcon(key) == null) null else safeLoadAppIcon(application)
+        }
+        currentCoroutineContext().ensureActive()
+        if (key.owner == null) AppListPermission.requireHostAccess(App.getContext())
+        bitmap.takeIf { applicationForIcon(key) != null }
     }
 
     fun getInstalledAppList(
-            userID: Int,
-            loadingLiveData: MutableLiveData<Boolean>,
-            appsLiveData: MutableLiveData<List<InstalledAppBean>>
+        userID: Int,
+        loadingLiveData: MutableLiveData<Boolean>,
+        appsLiveData: MutableLiveData<List<InstalledAppBean>>
     ) {
         try {
             loadingLiveData.postValue(true)
             appsLiveData.postValue(getInstalledAppList(userID))
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error in getInstalledAppList: ${e.message}", e)
+        } catch (error: Exception) {
+            NexLog.e(tag, "action=loadHostApps userId=$userID", error)
             appsLiveData.postValue(emptyList())
         } finally {
             loadingLiveData.postValue(false)
         }
     }
 
-    /** Metadata stays cached, but a temporarily deferred icon is never a permanent cache hit. */
-    fun getInstalledAppList(userID: Int): List<InstalledAppBean> = synchronized(mInstalledList) {
+    fun getInstalledAppList(userID: Int): List<InstalledAppBean> {
         AppListPermission.requireHostAccess(App.getContext())
-        check(isHostPreviewLoaded()) { "Host application list needs a fresh scan" }
-        retryMissingEntries(
-            entries = mInstalledList,
-            canRetry = { !MemoryManager.shouldSkipIconLoading() },
-            isMissing = { it.icon == null && it.packageName in requestedHostIcons },
-            retry = { app ->
-                try {
-                    val cached = hostMetadata[app.packageName]
-                    val info = cached?.application ?: NexBoxCore.getPackageManager().getApplicationInfo(app.packageName, 0)
-                    app.copy(icon = safeLoadAppIcon(info)).also { updated ->
-                        if (cached != null) hostMetadata[app.packageName] = cached.copy(preview = updated)
-                    }
-                } catch (e: Exception) {
-                    NexLog.w(TAG, "Could not retry icon for ${app.packageName}: ${e.message}", e)
-                    app
-                }
-            }
-        )
-        // One Binder snapshot replaces an isInstalled IPC for every host package.
-        val packageService = checkNotNull(NexBoxCore.getBPackageManager().service) { "Package manager service unavailable" }
-        val clonedApps = checkNotNull(packageService.getInstalledApplications(0, userID)) { "Could not read cloned applications" }
+        val (version, apps) = synchronized(metadataLock) {
+            check(isHostPreviewLoaded()) { "Host application list needs a fresh scan" }
+            hostVersion.current to hostPreview
+        }
+        // One Binder snapshot, outside the metadata lock, replaces per-package badge IPC.
+        val service = checkNotNull(NexBoxCore.getBPackageManager().service) { "Package manager service unavailable" }
+        val clonedApps = checkNotNull(service.getInstalledApplications(0, userID)) { "Could not read cloned applications" }
         val installedNames = validPackageEntries(clonedApps) { it.packageName }.mapTo(hashSetOf()) { it.packageName }
-        mInstalledList.map {
-            it.copy(isInstalled = it.packageName in installedNames)
-        }.also {
-            AppListPermission.requireHostAccess(App.getContext())
-            check(isHostPreviewLoaded()) { "Host application access changed during badge loading" }
+        val result = apps.map { it.copy(isInstalled = it.packageName in installedNames) }
+        AppListPermission.requireHostAccess(App.getContext())
+        synchronized(metadataLock) {
+            check(hostVersion.current == version && hostPreview === apps && isHostPreviewLoaded()) {
+                "Host application access changed during badge loading"
+            }
         }
+        return result
     }
 
-    fun getVmInstallList(userId: Int, appsLiveData: MutableLiveData<List<AppInfo>>) {
-        try {
-
-            if (MemoryManager.isMemoryCritical()) {
-                NexLog.w(
-                        TAG,
-                        "Memory critical (${MemoryManager.getMemoryUsagePercentage()}%), forcing garbage collection"
-                )
-                MemoryManager.forceGarbageCollectionIfNeeded()
-            }
-
-            val nexBoxCore = NexBoxCore.get()
-
-
-            val users = nexBoxCore.users.orEmpty().filterNotNull()
-            NexLog.d(TAG, "getVmInstallList: userId=$userId, total users=${users.size}")
-            users.forEach { user -> NexLog.d(TAG, "User: userId=${user.id} generation=${user.createTime}") }
-
-            val sortListData = AppManager.mRemarkSharedPreferences.getString("AppList$userId", "")
-            val sortList = sortListData?.split(",")
-
-
-            var applicationList: List<ApplicationInfo?>? = null
-            var retryCount = 0
-            val maxRetries = 3
-
-            while (applicationList == null && retryCount < maxRetries) {
-                try {
-                    applicationList = nexBoxCore.getInstalledApplications(0, userId)
-                    if (applicationList == null) {
-                        NexLog.w(
-                                TAG,
-                                "getVmInstallList: Attempt ${retryCount + 1} returned null, retrying..."
-                        )
-                        retryCount++
-                        Thread.sleep(100)
-                    }
-                } catch (e: Exception) {
-                    NexLog.e(
-                            TAG,
-                            "getVmInstallList: Error getting applications on attempt ${retryCount + 1}: ${e.message}", e
-                    )
-                    retryCount++
-                    if (retryCount < maxRetries) {
-                        Thread.sleep(200)
-                    }
-                }
-            }
-
-
-            if (applicationList == null) {
-                NexLog.e(
-                        TAG,
-                        "getVmInstallList: applicationList is null for userId=$userId after $maxRetries attempts"
-                )
-                appsLiveData.postValue(emptyList())
-                return
-            }
-
-
-            NexLog.d(
-                    TAG,
-                    "getVmInstallList: userId=$userId, applicationList.size=${applicationList.size}"
-            )
-            val validApplications = validPackageEntries(applicationList) { it.packageName }
-            if (validApplications.isNotEmpty()) {
-                NexLog.d(TAG, "First app: ${validApplications.first().packageName}")
-            } else {
-                NexLog.w(TAG, "getVmInstallList: No applications found for userId=$userId")
-            }
-
-            val appInfoList = mutableListOf<AppInfo>()
-
-
-            val sortedApplicationList =
-                    if (!sortList.isNullOrEmpty()) {
-                        try {
-                            validApplications.sortedWith(AppsSortComparator(sortList))
-                        } catch (e: Exception) {
-                            NexLog.e(TAG, "getVmInstallList: Error sorting applications: ${e.message}", e)
-                            validApplications
-                        }
-                    } else {
-                        validApplications
-                    }
-
-
-            sortedApplicationList.forEachIndexed { index, applicationInfo ->
-                try {
-
-                    if (index > 0 && index % 25 == 0) {
-                        if (MemoryManager.isMemoryCritical()) {
-                            NexLog.w(TAG, "Memory critical during processing, forcing GC")
-                            MemoryManager.forceGarbageCollectionIfNeeded()
-                        }
-                    }
-
-
-                    if (applicationInfo.packageName.isNullOrBlank()) {
-                        NexLog.w(
-                                TAG,
-                                "getVmInstallList: Skipping app with null/blank package name at index $index"
-                        )
-                        return@forEachIndexed
-                    }
-
-                    val info =
-                            AppInfo(
-                                    safeLoadAppLabel(applicationInfo),
-                                    safeLoadAppIcon(
-                                            applicationInfo
-                                    ),
-                                    applicationInfo.packageName,
-                                    applicationInfo.sourceDir ?: "",
-                                    false
-                            )
-
-                    appInfoList.add(info)
-
-
-                    if (index > 0 && index % 50 == 0) {
-                        NexLog.d(
-                                TAG,
-                                "getVmInstallList: Processed $index/${sortedApplicationList.size} apps - ${MemoryManager.getMemoryInfo()}"
-                        )
-                    }
-                } catch (e: Exception) {
-                    NexLog.e(
-                            TAG,
-                            "getVmInstallList: Error processing app at index $index (${applicationInfo.packageName}): ${e.message}", e
-                    )
-
-                }
-            }
-
-            NexLog.d(
-                    TAG,
-                    "getVmInstallList: processed ${appInfoList.size} apps - ${MemoryManager.getMemoryInfo()}"
-            )
-
-
-
-            if (appInfoList.isEmpty()) {
-                NexLog.d(
-                        TAG,
-                        "getVmInstallList: No virtual apps found for userId=$userId, showing empty list (correct for new users)"
-                )
-            } else {
-                NexLog.d(
-                        TAG,
-                        "getVmInstallList: Showing ${appInfoList.size} virtual apps for userId=$userId"
-                )
-            }
-
-
-            try {
-                appsLiveData.postValue(appInfoList)
-            } catch (e: Exception) {
-                NexLog.e(TAG, "getVmInstallList: Error posting to LiveData: ${e.message}", e)
-            }
-        } catch (e: Exception) {
-            NexLog.e(TAG, "getVmInstallList: Critical error: ${e.message}", e)
-            appsLiveData.postValue(emptyList())
+    suspend fun getVmInstallList(owner: CloneTarget): List<AppInfo> {
+        currentCoroutineContext().ensureActive()
+        val request = vmLoadVersion.incrementAndGet()
+        val changeVersion = UsersRepository.changes.value
+        val configuration = configurationKey()
+        val (previous, hostApps) = synchronized(metadataLock) {
+            vmSnapshot?.takeIf { it.owner == owner } to hostMetadata
         }
-    }
-
-    fun getVmInstallListSync(userId: Int): List<AppInfo> {
-        val list = mutableListOf<AppInfo>()
-        // The convenience wrapper turns Binder failures into an empty list. Home must
-        // distinguish those failures from an empty group to retain its last good snapshot.
+        // PackageInfo adds a version identity in the same single list IPC.
         val service = checkNotNull(NexBoxCore.getBPackageManager().service) { "Package service unavailable" }
-        val applicationList: List<ApplicationInfo?> = checkNotNull(service.getInstalledApplications(0, userId)) {
+        val packages: List<PackageInfo?> = checkNotNull(service.getInstalledPackages(0, owner.userId)) {
             "Virtual application list unavailable"
         }
-        for (applicationInfo in validPackageEntries(applicationList) { it.packageName }) {
+        val next = linkedMapOf<String, CachedVmApp>()
+        for (pkg in validPackageEntries(packages) { it.packageName }) {
+            currentCoroutineContext().ensureActive()
+            val application = pkg.applicationInfo ?: continue
             try {
-                list.add(AppInfo(safeLoadAppLabel(applicationInfo), safeLoadAppIcon(applicationInfo),
-                    applicationInfo.packageName, applicationInfo.sourceDir ?: "", false))
-            } catch (e: Exception) {
-                NexLog.w(TAG, "Could not read virtual app ${applicationInfo.packageName}: ${e.message}", e)
+                val key = AppIconKey(pkg.packageName, iconSources(application),
+                    PackageInfoCompat.getLongVersionCode(pkg), pkg.lastUpdateTime, owner, 0, configuration)
+                val cached = previous?.apps?.get(pkg.packageName)?.preview?.takeIf { it.iconKey == key }
+                val host = hostApps[pkg.packageName]?.preview?.takeIf {
+                    val hostKey = it.iconKey
+                    hostKey != null && hostKey.sources == key.sources && hostKey.versionCode == key.versionCode &&
+                        hostKey.configuration == key.configuration
+                }
+                val preview = cached ?: AppInfo(host?.name ?: safeLoadAppLabel(application),
+                    null, pkg.packageName, application.sourceDir.orEmpty(), iconKey = key)
+                next[pkg.packageName] = CachedVmApp(application, preview)
+            } catch (error: Exception) {
+                NexLog.w(tag, "action=readVirtualApp package=${pkg.packageName}", error)
             }
         }
-        return list
+        currentCoroutineContext().ensureActive()
+        synchronized(metadataLock) {
+            check(vmLoadVersion.get() == request && configurationKey() == configuration &&
+                UsersRepository.changes.value == changeVersion) { "Application snapshot changed during loading" }
+            vmSnapshot = VmSnapshot(owner, changeVersion, next)
+        }
+        return next.values.map { it.preview }
     }
 
     /**
@@ -467,7 +326,7 @@ class AppsRepository {
             resultLiveData: MutableLiveData<String?>,
             onSuccess: (() -> Unit)? = null
     ) = synchronized(UsersRepository.mutationLock) {
-        val operation = NexLog.operation(TAG, "legacyInstall", "userId=$userId source=${LogPrivacy.source(source)}")
+        val operation = NexLog.operation(tag, "legacyInstall", "userId=$userId source=${LogPrivacy.source(source)}")
         try {
             UsersRepository.prepareInstall(userId)
             val normalizedSource = normalizeApkSource(source)
@@ -483,7 +342,7 @@ class AppsRepository {
             val isContentOrFileUri = scheme == ContentResolver.SCHEME_CONTENT || scheme == ContentResolver.SCHEME_FILE
 
             NexLog.i(
-                TAG,
+                tag,
                 "installApk: userId=$userId scheme=${scheme ?: "<none>"} " +
                     "isContentOrFileUri=$isContentOrFileUri isLocalFilePath=$isLocalFilePath " +
                     "source=${LogPrivacy.source(normalizedSource)}"
@@ -515,7 +374,7 @@ class AppsRepository {
                         }
                     }
                 } catch (e: Exception) {
-                    NexLog.w(TAG, "Could not verify if this is NexBox app: ${e.message}", e)
+                    NexLog.w(tag, "Could not verify if this is NexBox app: ${e.message}", e)
                 }
             }
 
@@ -593,7 +452,7 @@ class AppsRepository {
     }
 
     fun unInstall(packageName: String, userID: Int, resultLiveData: MutableLiveData<String?>) {
-        val operation = NexLog.operation(TAG, "legacyUninstall", "package=$packageName userId=$userID")
+        val operation = NexLog.operation(tag, "legacyUninstall", "package=$packageName userId=$userID")
         try {
             NexBoxCore.get().uninstallPackageAsUser(packageName, userID)
             updateAppSortList(userID, packageName, false)
@@ -607,7 +466,7 @@ class AppsRepository {
     }
 
     fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
-        val operation = NexLog.operation(TAG, "launchApp", "package=$packageName userId=$userId")
+        val operation = NexLog.operation(tag, "launchApp", "package=$packageName userId=$userId")
         try {
             val result = NexBoxCore.get().launchApk(packageName, userId)
             launchLiveData.postValue(result)
@@ -619,7 +478,7 @@ class AppsRepository {
     }
 
     fun clearApkData(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
-        val operation = NexLog.operation(TAG, "legacyClearAppData", "package=$packageName userId=$userID")
+        val operation = NexLog.operation(tag, "legacyClearAppData", "package=$packageName userId=$userID")
         try {
             NexBoxCore.get().clearPackage(packageName, userID)
             resultLiveData.postValue(getString(R.string.clear_success))
@@ -634,7 +493,7 @@ class AppsRepository {
     private fun scanUser() = UsersRepository.pruneEmptyUsers()
 
     private fun updateAppSortList(userID: Int, pkg: String, isAdd: Boolean) {
-        NexLog.d(TAG, "action=updateSortList userId=$userID package=$pkg add=$isAdd")
+        NexLog.d(tag, "action=updateSortList userId=$userID package=$pkg add=$isAdd")
         try {
             val savedSortList = AppManager.mRemarkSharedPreferences.getString("AppList$userID", "")
 
@@ -654,13 +513,13 @@ class AppsRepository {
                 apply()
             }
         } catch (e: Exception) {
-            NexLog.e(TAG, "Error updating app sort list: ${e.message}", e)
+            NexLog.e(tag, "Error updating app sort list: ${e.message}", e)
         }
     }
 
 
     fun updateApkOrder(userID: Int, dataList: List<AppInfo>) {
-        val operation = NexLog.operation(TAG, "reorderApps", "userId=$userID count=${dataList.size}")
+        val operation = NexLog.operation(tag, "reorderApps", "userId=$userID count=${dataList.size}")
         try {
             AppManager.mRemarkSharedPreferences.edit().apply {
                 putString("AppList$userID", dataList.joinToString(",") { it.packageName })
@@ -680,7 +539,10 @@ internal data class HostPackageRevision(
     val firstInstallTime: Long,
     val lastUpdateTime: Long,
     val flags: Int,
-    val localeTags: String
+    val localeTags: String,
+    val versionCode: Long = 0,
+    val sources: List<AppIconSource> = emptyList(),
+    val configuration: String = localeTags
 )
 
 internal fun hostAbiKnownCompatible(primary: String?, secondary: String?, is64Bit: Boolean): Boolean {
@@ -703,19 +565,6 @@ internal inline fun <T : Any> validPackageEntries(
     entries: Iterable<T?>,
     packageName: (T) -> String?
 ): List<T> = entries.filterNotNull().filter { !packageName(it).isNullOrBlank() }
-
-/** Keep the metadata cache, but retry only the missing pieces after pressure recedes. */
-internal inline fun <T> retryMissingEntries(
-    entries: MutableList<T>,
-    canRetry: () -> Boolean,
-    isMissing: (T) -> Boolean,
-    retry: (T) -> T
-) {
-    for (index in entries.indices) {
-        val entry = entries[index]
-        if (isMissing(entry) && canRetry()) entries[index] = retry(entry)
-    }
-}
 
 /** Ordering boundary shared with regression tests; no success event can precede cleanup. */
 internal inline fun completeInstallAfterScan(

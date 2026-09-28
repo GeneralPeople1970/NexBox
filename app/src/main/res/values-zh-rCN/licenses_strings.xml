@@ -1,10 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="license_appearance_intro">NexBox 使用的界面开源库。许可证可离线查看；源码链接将使用浏览器打开。</string>
-    <string name="license_xposed_intro">Xposed 模块运行时所用的开源库。LSPlant 与 DexBuilder 为 LGPL-3.0，以可替换的独立共享库形式提供。</string>
-    <string name="license_source_code">查看源码</string>
-    <string name="license_view_text">查看许可证</string>
-    <string name="license_hide_text">收起许可证</string>
-    <string name="license_read_failed">无法读取内置许可证，请通过源码链接查看上游许可证。</string>
     <string name="license_link_failed">没有可用于打开此链接的应用。</string>
 </resources>

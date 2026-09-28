@@ -2,6 +2,7 @@ package com.nexbox.app.view.apps
 
 import com.nexbox.app.util.NexLog
 
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -76,10 +77,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -92,7 +92,8 @@ import com.nexbox.core.fake.device.DeviceSpoofManager
 import com.nexbox.app.R
 import com.nexbox.app.bean.AppInfo
 import com.nexbox.app.data.UsersRepository
-import com.nexbox.app.data.AppsRepository
+import com.nexbox.app.util.InjectionUtil
+import com.nexbox.app.util.awaitNexBoxServices
 import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.CloneInstallCoordinator
 import com.nexbox.app.data.CurrentUserSelection
@@ -121,7 +122,7 @@ fun AppsScreen(
 ) {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
-    val repo = remember { AppsRepository() }
+    val repo = remember { InjectionUtil.getAppsRepository() }
     val scope = rememberCoroutineScope()
     val currentSelectedUserId by rememberUpdatedState(selectedUserId)
     var userActionRunning by remember { mutableStateOf(false) }
@@ -194,8 +195,8 @@ fun AppsScreen(
     // 此处的 resume 只处理从选择器 / 子页面返回的情况。
     var reloadToken by remember { mutableIntStateOf(0) }
     var isFirstResume by remember { mutableStateOf(true) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    val refreshLifecycle = rememberPageRefreshLifecycle()
+    DisposableEffect(refreshLifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (isFirstResume) {
@@ -205,8 +206,8 @@ fun AppsScreen(
                 }
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        refreshLifecycle.addObserver(observer)
+        onDispose { refreshLifecycle.removeObserver(observer) }
     }
 
     suspend fun load(targetUserId: Int) {
@@ -217,6 +218,7 @@ fun AppsScreen(
         try {
             // 这些调用都会跨进程访问 Bcore，必须在 IO 线程执行，否则会阻塞主线程
             val (userList, snapshot) = withContext(Dispatchers.IO) {
+                awaitNexBoxServices()
                 UsersRepository.pruneEmptyUsers()
                 val userList = UsersRepository.users()
                 // scanUser() 会在安装/卸载后回收空分身，选中项可能已经不存在
@@ -228,7 +230,7 @@ fun AppsScreen(
                 val owner = CloneTarget(effectiveUserId,
                     userList.firstOrNull { it.id == effectiveUserId }?.createTime ?: 0L)
                 observedOwner = owner
-                val installedApps = repo.getVmInstallListSync(effectiveUserId).toList()
+                val installedApps = repo.getVmInstallList(owner)
                 val confirmedOwner = CloneInstallCoordinator.captureTarget(effectiveUserId)
                 observedOwner = confirmedOwner
                 check(confirmedOwner == owner) { context.getString(R.string.clone_user_changed) }
@@ -392,6 +394,7 @@ fun AppsScreen(
                             AppGridItem(
                                 appInfo = appInfo,
                                 enabled = appActionsEnabled,
+                                loadIcon = { repo.loadAppIcon(appInfo.iconKey) },
                                 onClick = {
                                     listOwner?.let { target ->
                                         runAppAction(target, {
@@ -613,7 +616,8 @@ fun AppGridItem(
     appInfo: AppInfo,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    loadIcon: (suspend () -> Bitmap?)? = null
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -633,23 +637,9 @@ fun AppGridItem(
                 .padding(NexBoxSpacing.md)
                 .fillMaxWidth()
         ) {
-            if (appInfo.icon != null) {
-                val bitmap = remember(appInfo.icon) {
-                    try {
-                        appInfo.icon.toBitmap(width = 64, height = 64)
-                    } catch (e: Exception) {
-                        null
-                    }
-                }
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = appInfo.name,
-                        modifier = Modifier
-                            .size(NexBoxSpacing.appIcon)
-                            .clip(CircleShape)
-                    )
-                }
+            val bitmap = rememberAppBitmap(appInfo.iconKey, appInfo.icon, enabled, loadIcon)
+            Box(Modifier.size(NexBoxSpacing.appIcon).clip(CircleShape)) {
+                if (bitmap != null) Image(bitmap.asImageBitmap(), appInfo.name, Modifier.fillMaxSize())
             }
 
             Spacer(modifier = Modifier.height(NexBoxSpacing.sm))

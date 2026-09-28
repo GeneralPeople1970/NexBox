@@ -13,26 +13,23 @@ import android.content.pm.PackageParser;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.RemoteException;
-import android.provider.OpenableColumns;
 import android.text.TextUtils;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.GmsCore;
@@ -889,8 +886,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         InstallResult result = new InstallResult();
         File apkFile = null;
         File stagedFile = null;
-        File extractedDir = null;
-        List<File> selectedSplits = null;
+        ApkBundle.Prepared preparedBundle = null;
+        String stage = "sourceValidate";
         try {
             requireLifecycleMetadataReadable();
             if (option == null || TextUtils.isEmpty(file)) {
@@ -901,7 +898,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             if (sourceError != null) return result.installError(sourceError);
             Slog.i(TAG, "installPackageAsUserLocked: userId=" + userId
                     + " uriFile=" + option.isFlag(InstallOption.FLAG_URI_FILE)
-                    + " file=" + file);
+                    + " source=" + (option.isFlag(InstallOption.FLAG_SYSTEM) ? "host" : "document"));
             if (expectedPackageName == null && !sUserManager.exists(userId)) {
                 sUserManager.createUser(userId);
             }
@@ -909,16 +906,22 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 return result.installError("Could not create the target virtual user");
             }
             if (option.isFlag(InstallOption.FLAG_URI_FILE)) {
+                stage = "documentStage";
                 Uri uri = Uri.parse(file);
-                String displayName = resolveDisplayName(uri);
-                boolean isApks = displayName != null && displayName.toLowerCase().endsWith(".apks");
-                String suffix = isApks ? ".apks" : ".apk";
-                stagedFile = new File(BEnvironment.getCacheDir(), UUID.randomUUID().toString() + suffix);
-                InputStream inputStream = NexBoxCore.getContext().getContentResolver().openInputStream(uri);
-                if (inputStream == null) {
-                    return result.installError("openInputStream returned null for uri: " + file);
+                stagedFile = new File(BEnvironment.getCacheDir(), UUID.randomUUID() + ".apk");
+                try (InputStream input = NexBoxCore.getContext().getContentResolver().openInputStream(uri);
+                     FileOutputStream output = new FileOutputStream(stagedFile)) {
+                    if (input == null) return result.installError("[documentStage] The document provider returned no data");
+                    byte[] buffer = new byte[64 * 1024];
+                    long copied = 0L;
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        copied += read;
+                        if (copied > ApkBundle.MAX_DOCUMENT_BYTES) throw new IOException("APK document exceeds the 4 GiB import limit");
+                        output.write(buffer, 0, read);
+                    }
                 }
-                BzFileUtils.copyFile(inputStream, stagedFile);
+                Slog.i(TAG, "action=import stage=documentStaged bytes=" + stagedFile.length());
             } else {
                 stagedFile = new File(file);
             }
@@ -927,47 +930,31 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 return result.installError("install source is null");
             }
 
+            stage = "sourceInspect";
+            File parseSource = stagedFile;
             if (ApkSourcePolicy.isApksBundle(stagedFile)) {
                 if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
                     return result.installError("An installed-package source must be the host package's APK, not an APK bundle");
                 }
-                extractedDir = new File(BEnvironment.getCacheDir(), "apks_" + UUID.randomUUID());
-                BzFileUtils.mkdirs(extractedDir);
-
-                List<File> extractedApks = extractApksBundle(stagedFile, extractedDir);
-                if (extractedApks == null || extractedApks.isEmpty()) {
-                    return result.installError("APKS bundle: no APK files found");
-                }
-
-                apkFile = pickBaseApk(extractedApks);
-                if (apkFile == null || !apkFile.exists()) {
-                    return result.installError("APKS bundle: could not find base APK");
-                }
-
-                selectedSplits = selectSplitApks(extractedApks, apkFile, NexBoxCore.is64Bit());
-                StringBuilder splitNames = new StringBuilder();
-                if (selectedSplits != null) {
-                    for (File s : selectedSplits) {
-                        if (s == null) continue;
-                        if (splitNames.length() > 0) splitNames.append(", ");
-                        splitNames.append(s.getName());
-                    }
-                }
-                Slog.i(TAG, "APKS bundle: base=" + apkFile.getName()
-                        + " splits=" + (selectedSplits != null ? selectedSplits.size() : 0)
-                        + " [" + splitNames + "]");
+                stage = "bundlePrepare";
+                String[] supportedAbis = NexBoxCore.is64Bit()
+                        ? android.os.Build.SUPPORTED_64_BIT_ABIS : android.os.Build.SUPPORTED_32_BIT_ABIS;
+                preparedBundle = ApkBundle.prepare(stagedFile, BEnvironment.getCacheDir(), supportedAbis,
+                        (step, details) -> Slog.i(TAG, "action=import stage=" + step + " " + details));
+                apkFile = preparedBundle.baseApk;
+                parseSource = preparedBundle.packageDirectory;
             } else {
                 apkFile = stagedFile;
             }
-
-
-            PackageInfo packageArchiveInfo = NexBoxCore.getPackageManager().getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
-            if (packageArchiveInfo == null) {
-                return result.installError("getPackageArchiveInfo error.Please check whether APK is normal.");
+            stage = "packageParse";
+            // Parse the selected directory as one Android package, not a base APK with
+            // guessed split paths. This merges feature manifests, dependencies and names.
+            PackageParser.Package aPackage = parserApk(parseSource.getAbsolutePath(),
+                    option.isFlag(InstallOption.FLAG_SYSTEM));
+            if (aPackage == null || aPackage.applicationInfo == null) {
+                return result.installError("[packageParse] Android could not parse the APK/split set");
             }
-
-            
-            String packageName = packageArchiveInfo.packageName;
+            String packageName = aPackage.packageName;
             if (TextUtils.isEmpty(packageName)) {
                 return result.installError("The APK does not declare a package name");
             }
@@ -978,13 +965,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
             boolean support = AbiUtils.isSupport(apkFile);
             if (!support) {
-                String msg = packageArchiveInfo.applicationInfo.loadLabel(NexBoxCore.getPackageManager()) + "[" + packageArchiveInfo.packageName + "]";
-                return result.installError(packageArchiveInfo.packageName,
-                        msg + "\n" + (NexBoxCore.is64Bit() ? "The box does not support 32-bit Application" : "The box does not support 64-bit Application"));
-            }
-            PackageParser.Package aPackage = parserApk(apkFile.getAbsolutePath());
-            if (aPackage == null) {
-                return result.installError("parser apk error.");
+                return result.installError(packageName,
+                        "[abiValidate] " + (NexBoxCore.is64Bit() ? "The box does not support 32-bit applications" : "The box does not support 64-bit applications"));
             }
             result.packageName = aPackage.packageName;
             if (TextUtils.isEmpty(result.packageName)) {
@@ -997,23 +979,6 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 // Validate the package before allocating a new user or changing shared APKs.
                 if (!sUserManager.exists(userId)) sUserManager.createUser(userId);
                 if (!sUserManager.exists(userId)) return result.installError("Could not create the target virtual user");
-            }
-
-            if (selectedSplits != null && !selectedSplits.isEmpty()) {
-                ArrayList<String> splitPaths = new ArrayList<>();
-                ArrayList<String> splitNames = new ArrayList<>();
-                for (File split : selectedSplits) {
-                    if (split == null || !split.exists()) {
-                        continue;
-                    }
-                    splitPaths.add(split.getAbsolutePath());
-                    splitNames.add(stripApkExtension(split.getName()));
-                }
-                if (!splitPaths.isEmpty()) {
-                    aPackage.applicationInfo.splitSourceDirs = splitPaths.toArray(new String[0]);
-                    aPackage.applicationInfo.splitPublicSourceDirs = aPackage.applicationInfo.splitSourceDirs;
-                    aPackage.applicationInfo.splitNames = splitNames.toArray(new String[0]);
-                }
             }
 
             if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
@@ -1034,10 +999,12 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             
             BProcessManagerService.get().killPackageAsUser(aPackage.packageName, userId);
 
+            stage = "packageCopy";
             int i = BPackageInstallerService.get().installPackageAsUser(bPackageSettings, userId);
             if (i != 0) {
                 return result.installError("Package installation failed with status " + i);
             }
+            stage = "packagePersist";
             synchronized (mPackages) {
                 boolean previouslyInstalled = bPackageSettings.getInstalled(userId);
                 bPackageSettings.setInstalled(true, userId);
@@ -1062,295 +1029,45 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     return result.installError("The installed package could not be verified for the target user");
                 }
             }
+            Slog.i(TAG, "action=import stage=installed package=" + aPackage.packageName
+                    + " splits=" + (preparedBundle == null ? 0 : preparedBundle.splitCount)
+                    + " installer=com.android.vending");
             onPackageInstalled(bPackageSettings.pkg.packageName, userId);
             return result.installSuccess(aPackage.packageName);
         } catch (Throwable t) {
-            Slog.e("BPackageManagerService", "Container operation failed", t);
+            Slog.e("BPackageManagerService", "action=import stage=" + stage + " success=false", t);
             String detail = t.getMessage();
-            return result.installError("Installation failed: " + t.getClass().getSimpleName()
+            return result.installError("Installation failed [" + stage + "]: " + t.getClass().getSimpleName()
                     + (TextUtils.isEmpty(detail) ? "" : ": " + detail));
         } finally {
             if (stagedFile != null && option != null && option.isFlag(InstallOption.FLAG_URI_FILE)) {
                 BzFileUtils.deleteDir(stagedFile);
             }
-            if (extractedDir != null) {
-                BzFileUtils.deleteDir(extractedDir);
+            if (preparedBundle != null) {
+                try { preparedBundle.close(); }
+                catch (IOException error) { Slog.w(TAG, "action=import stage=bundleCleanup success=false", error); }
             }
             Slog.d(TAG, "install finish: " + (System.currentTimeMillis() - l) + "ms");
         }
     }
 
-    private String resolveDisplayName(Uri uri) {
-        if (uri == null) {
-            return null;
+    private PackageParser.Package parserApk(String file, boolean trustedHostSource) throws Throwable {
+        PackageParser parser = PackageParserCompat.createParser(new File(file));
+        PackageParser.Package parsed = PackageParserCompat.parsePackage(parser, new File(file), 0);
+        if (parsed == null) return null;
+        if (parsed.applicationInfo != null) {
+            // PackageParser stores cluster paths on Package, but does not populate every
+            // ApplicationInfo path until the system install phase we are replacing here.
+            parsed.applicationInfo.sourceDir = parsed.baseCodePath;
+            parsed.applicationInfo.publicSourceDir = parsed.baseCodePath;
+            parsed.applicationInfo.splitNames = parsed.splitNames;
+            parsed.applicationInfo.splitSourceDirs = parsed.splitCodePaths;
+            parsed.applicationInfo.splitPublicSourceDirs = parsed.splitCodePaths;
         }
-        Cursor cursor = null;
-        try {
-            cursor = NexBoxCore.getContext()
-                    .getContentResolver()
-                    .query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
-            if (cursor == null) {
-                return null;
-            }
-            int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-            if (index < 0) {
-                return null;
-            }
-            if (!cursor.moveToFirst()) {
-                return null;
-            }
-            return cursor.getString(index);
-        } catch (Throwable ignored) {
-            return null;
-        } finally {
-            if (cursor != null) {
-                cursor.close();
-            }
-        }
-    }
-
-    private static List<File> extractApksBundle(File apksFile, File outDir) throws Exception {
-        ArrayList<File> extracted = new ArrayList<>();
-        try (ZipFile zipFile = new ZipFile(apksFile)) {
-            Enumeration<? extends ZipEntry> entries = zipFile.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                if (entry == null || entry.isDirectory()) {
-                    continue;
-                }
-                String name = entry.getName();
-                if (TextUtils.isEmpty(name) || !name.toLowerCase().endsWith(".apk")) {
-                    continue;
-                }
-                String safeName = safeZipEntryFileName(name);
-                if (TextUtils.isEmpty(safeName)) {
-                    continue;
-                }
-                File outFile = uniqueApkFile(outDir, safeName);
-                try (InputStream inputStream = zipFile.getInputStream(entry)) {
-                    if (inputStream == null) {
-                        continue;
-                    }
-                    BzFileUtils.copyFile(inputStream, outFile);
-                    extracted.add(outFile);
-                }
-            }
-        }
-        return extracted;
-    }
-
-    private static File pickBaseApk(List<File> apks) {
-        if (apks == null || apks.isEmpty()) {
-            return null;
-        }
-        for (File f : apks) {
-            if (f == null) continue;
-            String n = f.getName();
-            if (n == null) continue;
-            String lower = n.toLowerCase();
-            if (lower.equals("base.apk")) {
-                return f;
-            }
-            if (lower.contains("base-master") || lower.contains("base_master") || lower.endsWith("base-master.apk")) {
-                return f;
-            }
-        }
-        File best = null;
-        long bestSize = -1;
-        for (File f : apks) {
-            if (f == null) continue;
-            long size = f.length();
-            if (size > bestSize) {
-                bestSize = size;
-                best = f;
-            }
-        }
-        return best;
-    }
-
-    private static List<File> selectSplitApks(List<File> apks, File baseApk, boolean is64Bit) {
-        if (apks == null || apks.isEmpty() || baseApk == null) {
-            return Collections.emptyList();
-        }
-        ArrayList<File> nonBase = new ArrayList<>();
-        for (File f : apks) {
-            if (f == null || f.equals(baseApk)) continue;
-            nonBase.add(f);
-        }
-        if (nonBase.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        // Heuristic split selection: pick at most one ABI, one density, one language split.
-        // This mirrors typical Play/AppBundle installs and avoids loading many incompatible splits.
-        File abiSplit = null;
-        File densitySplit = null;
-        File langSplit = null;
-
-        String[] supportedAbis = null;
-        try {
-            supportedAbis = android.os.Build.SUPPORTED_ABIS;
-        } catch (Throwable ignored) {
-        }
-
-        String bestAbiKey = null;
-        if (supportedAbis != null) {
-            for (String abi : supportedAbis) {
-                if (abi == null) continue;
-                String a = abi.toLowerCase();
-                if (a.contains("x86") || a.contains("mips")) continue;
-                boolean want64 = is64Bit;
-                boolean isAbi64 = a.contains("64");
-                if (want64 != isAbi64) continue;
-                bestAbiKey = a.replace('-', '_');
-                break;
-            }
-        }
-
-        int densityDpi = 0;
-        try {
-            densityDpi = android.content.res.Resources.getSystem().getDisplayMetrics().densityDpi;
-        } catch (Throwable ignored) {
-        }
-
-        String densityKey = null;
-        if (densityDpi > 0) {
-            if (densityDpi >= 560) densityKey = "xxxhdpi";
-            else if (densityDpi >= 400) densityKey = "xxhdpi";
-            else if (densityDpi >= 280) densityKey = "xhdpi";
-            else if (densityDpi >= 200) densityKey = "hdpi";
-            else densityKey = "mdpi";
-        }
-
-        String lang = null;
-        try {
-            lang = java.util.Locale.getDefault().getLanguage();
-        } catch (Throwable ignored) {
-        }
-
-        // First pass: exact matches.
-        for (File f : nonBase) {
-            String n = f.getName();
-            if (n == null) continue;
-            String lower = n.toLowerCase();
-            if (lower.contains("x86") || lower.contains("x86_64") || lower.contains("mips")) continue;
-
-            if (abiSplit == null && bestAbiKey != null && lower.contains(bestAbiKey)) {
-                // Prefer "config.<abi>.apk" but tolerate other naming.
-                abiSplit = f;
-                continue;
-            }
-            if (densitySplit == null && densityKey != null && lower.contains(densityKey)) {
-                densitySplit = f;
-                continue;
-            }
-            if (langSplit == null && lang != null && !lang.isEmpty() && lower.contains("config." + lang.toLowerCase())) {
-                langSplit = f;
-            }
-        }
-
-        // Fallbacks: pick any matching-arch split if no exact ABI split chosen.
-        if (abiSplit == null) {
-            for (File f : nonBase) {
-                String n = f.getName();
-                if (n == null) continue;
-                String lower = n.toLowerCase();
-                if (lower.contains("x86") || lower.contains("x86_64") || lower.contains("mips")) continue;
-                boolean isArm64 = lower.contains("arm64") || lower.contains("arm64_v8a") || lower.contains("arm64-v8a");
-                boolean isArm32 = lower.contains("armeabi") || lower.contains("armeabi_v7a") || lower.contains("armeabi-v7a");
-                if (isArm64 && !is64Bit) continue;
-                if (isArm32 && is64Bit) continue;
-                if (isArm64 || isArm32) {
-                    abiSplit = f;
-                    break;
-                }
-            }
-        }
-
-        // Fallback: choose a "good" density split (highest first) if no exact.
-        if (densitySplit == null) {
-            String[] pref = new String[]{"xxxhdpi", "xxhdpi", "xhdpi", "hdpi", "mdpi", "ldpi"};
-            for (String d : pref) {
-                for (File f : nonBase) {
-                    String n = f.getName();
-                    if (n == null) continue;
-                    String lower = n.toLowerCase();
-                    if (lower.contains("config." + d)) {
-                        densitySplit = f;
-                        break;
-                    }
-                }
-                if (densitySplit != null) break;
-            }
-        }
-
-        // Fallback: english split.
-        if (langSplit == null) {
-            for (File f : nonBase) {
-                String n = f.getName();
-                if (n == null) continue;
-                String lower = n.toLowerCase();
-                if (lower.contains("config.en")) {
-                    langSplit = f;
-                    break;
-                }
-            }
-        }
-
-        ArrayList<File> result = new ArrayList<>();
-        if (abiSplit != null) result.add(abiSplit);
-        if (densitySplit != null && densitySplit != abiSplit) result.add(densitySplit);
-        if (langSplit != null && langSplit != abiSplit && langSplit != densitySplit) result.add(langSplit);
-        return result;
-    }
-
-    private static String stripApkExtension(String name) {
-        if (name == null) return "";
-        String lower = name.toLowerCase();
-        if (lower.endsWith(".apk") && name.length() > 4) {
-            return name.substring(0, name.length() - 4);
-        }
-        return name;
-    }
-
-    private static String safeZipEntryFileName(String entryName) {
-        if (entryName == null) return null;
-        String n = entryName.replace('\\', '/');
-        int idx = n.lastIndexOf('/');
-        if (idx >= 0) {
-            n = n.substring(idx + 1);
-        }
-        if (n.contains("..") || n.contains("/") || n.contains("\\")) {
-            return null;
-        }
-        return n;
-    }
-
-    private static File uniqueApkFile(File dir, String fileName) {
-        File f = new File(dir, fileName);
-        if (!f.exists()) {
-            return f;
-        }
-        String base = stripApkExtension(fileName);
-        for (int i = 1; i <= 1000; i++) {
-            File candidate = new File(dir, base + "_" + i + ".apk");
-            if (!candidate.exists()) {
-                return candidate;
-            }
-        }
-        return new File(dir, UUID.randomUUID().toString() + ".apk");
-    }
-
-    private PackageParser.Package parserApk(String file) {
-        try {
-            PackageParser parser = PackageParserCompat.createParser(new File(file));
-            PackageParser.Package aPackage = PackageParserCompat.parsePackage(parser, new File(file), 0);
-            PackageParserCompat.collectCertificates(parser, aPackage, 0);
-            return aPackage;
-        } catch (Throwable t) {
-            Slog.e("BPackageManagerService", "Container operation failed", t);
-        }
-        return null;
+        // Imported base and splits must form one signed package. Do not skip verification
+        // merely because the untrusted document was copied into our private cache.
+        PackageParserCompat.collectCertificates(parser, parsed, 0, trustedHostSource);
+        return parsed;
     }
 
     static String fixProcessName(String defProcessName, String processName) {

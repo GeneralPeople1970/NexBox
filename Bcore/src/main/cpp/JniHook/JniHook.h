@@ -13,7 +13,8 @@
 
 class JniHook {
 public:
-    static void InitJniHook(JNIEnv *env, int api_level);
+    // Uses the Android 12+ ART path; this is the host OS baseline, not the guest targetSdk.
+    static void InitJniHook(JNIEnv *env);
     static void HookJniFun(JNIEnv *env, const char *class_name, const char *method_name, const char *sign, void * new_fun, void ** orig_fun,
                            bool is_static);
     static void HookJniFun(JNIEnv *env, jobject java_method, void *new_fun, void **orig_fun, bool is_static);

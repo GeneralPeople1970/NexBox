@@ -52,7 +52,6 @@ dependencyResolutionManagement {
 rootProject.name = "NexBox"
 
 include ':app'
-include ':nexbox-gallery-stub'
 include ':nexbox-reflection'
 include ':compiler'
 include ':Bcore'
