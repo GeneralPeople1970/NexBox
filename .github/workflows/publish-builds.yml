@@ -1,8 +1,6 @@
 name: Build and publish APKs
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       run_tests:
@@ -10,21 +8,21 @@ on:
         type: boolean
         default: false
       publish_test_release:
-        description: 'Publish all six APKs together as a test pre-release'
+        description: 'Publish all three Release APKs together as a test pre-release'
         type: boolean
         default: true
 
 permissions:
   contents: read
 
-# Each push keeps its own run, including when several commits arrive close together.
+# Each manual dispatch keeps its own run, including concurrent requests.
 concurrency:
   group: nexbox-apks-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Build Debug and Release for both ARM ABIs
+    name: Build Release for both ARM ABIs
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -90,19 +88,19 @@ jobs:
             -PnexboxAbis=armeabi-v7a,arm64-v8a -PnexboxTestSigning=true \
             :app:testDebugUnitTest :Bcore:testDebugUnitTest :xposed-runtime:testDebugUnitTest
 
-      - name: Build all six APKs using the same temporary test key
+      - name: Build all three Release APKs using the same temporary test key
         run: |
           bash ./gradlew --no-daemon --stacktrace --console=plain --max-workers=2 \
             -PnexboxAbis=armeabi-v7a,arm64-v8a -PnexboxTestSigning=true \
-            :app:assembleDebug :app:assembleRelease
+            :app:assembleRelease
 
       - name: Verify APK signatures and common signing certificate
         id: signing
         run: |
           shopt -s nullglob
-          apks=(app/build/outputs/apk/{debug,release}/*.apk)
-          if (( ${#apks[@]} != 6 )); then
-            echo '::error::Expected exactly six APKs (Debug + Release, each with three architectures).'
+          apks=(app/build/outputs/apk/release/*.apk)
+          if (( ${#apks[@]} != 3 )); then
+            echo '::error::Expected exactly three Release APKs (arm64-v8a, armeabi-v7a and universal).'
             exit 1
           fi
           certificate=''
@@ -129,8 +127,8 @@ jobs:
             --apk-root app/build/outputs/apk --output-dir build/ci-release \
             --mapping app/build/outputs/mapping/release/mapping.txt
           {
-            printf '### NexBox Debug + Release\n\n'
-            printf 'Six APKs: arm64-v8a, armeabi-v7a and universal for both build types.\n\n'
+            printf '### NexBox Release\n\n'
+            printf 'Three Release APKs: arm64-v8a, armeabi-v7a and universal. No Debug APKs are built or published.\n\n'
             printf 'All use the same temporary Debug signing key; Release still enables optimization and obfuscation.\n\n'
             printf 'Tests requested: `%s`. No device tests are run.\n' "$RUN_TESTS"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -159,11 +157,11 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish all APKs to one test release
+    name: Publish all Release APKs to one test release
     needs: build
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || inputs.publish_test_release)
+      github.event_name == 'workflow_dispatch' && inputs.publish_test_release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -209,12 +207,12 @@ jobs:
           # If any upload fails, the release remains an unpublished draft.
           gh release create "$RELEASE_TAG" release-artifacts/* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "NexBox $NEXBOX_VERSION - Debug + Release #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            --title "NexBox $NEXBOX_VERSION - Release #$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
             --notes-file "$RUNNER_TEMP/nexbox-release-notes.md" \
             --draft --prerelease --latest=false
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
           {
             printf '### Test release published\n\n'
             printf '[%s](%s/%s/releases/tag/%s)\n\n' "$RELEASE_TAG" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RELEASE_TAG"
-            printf 'Debug and Release APKs share this release. Release attachments do not expire with the 7-day Actions artifact.\n'
+            printf 'Only Release APKs are published. Release attachments do not expire with the 7-day Actions artifact.\n'
           } >> "$GITHUB_STEP_SUMMARY"

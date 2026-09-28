@@ -26,7 +26,7 @@ class ReleaseBundleTest(unittest.TestCase):
         self.commit = "a" * 40
         self.environment = {
             "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": self.commit,
-            "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_REPOSITORY": "example/NexBox", "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_OUTPUT": str(self.root / "outputs"), "RUNNER_TEMP": str(self.root),
             "RUN_TESTS": "false", "SIGNING_CERT_SHA256": "b" * 64,
@@ -35,7 +35,7 @@ class ReleaseBundleTest(unittest.TestCase):
         self.env_patch = mock.patch.dict(os.environ, self.environment)
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
-        for kind in bundle.BUILD_TYPES:
+        for kind in ("release",):
             directory = self.apk_root / kind
             directory.mkdir(parents=True)
             elements = []
@@ -67,16 +67,27 @@ class ReleaseBundleTest(unittest.TestCase):
         lines = [f"{bundle.sha256(path)}  {path.name}\n" for path in sorted(self.output_dir.iterdir()) if path.name != "SHA256SUMS"]
         (self.output_dir / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
 
-    def test_complete_bundle_has_six_apks_mapping_and_provenance(self):
+    def test_complete_bundle_has_three_release_apks_mapping_and_provenance(self):
         self.collect()
-        self.assertEqual(6, len(list(self.output_dir.glob("*.apk"))))
-        self.assertEqual(10, len(list(self.output_dir.iterdir())))
+        self.assertEqual({"NexBox-1.0-arm64-v8a-release.apk", "NexBox-1.0-armeabi-v7a-release.apk",
+                          "NexBox-1.0-universal-release.apk"}, {path.name for path in self.output_dir.glob("*.apk")})
+        self.assertEqual(7, len(list(self.output_dir.iterdir())))
         info = self.validate()
-        self.assertEqual(["debug", "release"], info["build_types"])
+        self.assertEqual(["release"], info["build_types"])
         self.assertEqual("temporary-debug-key", info["signing"])
         self.assertEqual("not-run", info["tests"])
         self.assertEqual("not-run", info["device_tests"])
-        self.assertIn("artifact_name=NexBox-1.0-debug-release-123-1", (self.root / "outputs").read_text())
+        self.assertIn("artifact_name=NexBox-1.0-release-123-1", (self.root / "outputs").read_text())
+        self.assertIn("Build types: release\n", (self.output_dir / "BUILD-INFO.txt").read_text())
+
+    def test_stale_debug_apks_are_not_collected(self):
+        debug_dir = self.apk_root / "debug"
+        debug_dir.mkdir()
+        (debug_dir / "NexBox-1.0-universal-debug.apk").write_bytes(b"stale debug APK")
+        self.collect()
+        self.validate()
+        self.assertEqual(3, len(list(self.output_dir.glob("*.apk"))))
+        self.assertFalse(list(self.output_dir.glob("*-debug.apk")))
 
     def test_requested_tests_are_recorded(self):
         with mock.patch.dict(os.environ, {"RUN_TESTS": "true"}):
@@ -89,22 +100,22 @@ class ReleaseBundleTest(unittest.TestCase):
             self.collect()
 
     def test_extra_stale_apk_is_rejected(self):
-        (self.apk_root / "debug" / "old.apk").write_bytes(b"old")
+        (self.apk_root / "release" / "old.apk").write_bytes(b"old")
         with self.assertRaisesRegex(ValueError, "extra or missing"):
             self.collect()
 
     def test_missing_apk_is_rejected(self):
-        (self.apk_root / "debug" / "NexBox-1.0-universal-debug.apk").unlink()
+        (self.apk_root / "release" / "NexBox-1.0-universal-release.apk").unlink()
         with self.assertRaisesRegex(ValueError, "Missing, empty"):
             self.collect()
 
     def test_misnamed_apk_is_rejected(self):
-        self.metadata("debug", lambda data: data["elements"][0].update(outputFile="unexpected.apk"))
+        self.metadata("release", lambda data: data["elements"][0].update(outputFile="unexpected.apk"))
         with self.assertRaisesRegex(ValueError, "misnamed"):
             self.collect()
 
     def test_path_traversal_in_apk_metadata_is_rejected(self):
-        self.metadata("debug", lambda data: data["elements"][0].update(outputFile="../../secret.apk"))
+        self.metadata("release", lambda data: data["elements"][0].update(outputFile="../../secret.apk"))
         with self.assertRaises(ValueError):
             self.collect()
 
@@ -114,7 +125,7 @@ class ReleaseBundleTest(unittest.TestCase):
             self.collect()
 
     def test_wrong_application_id_is_rejected(self):
-        self.metadata("debug", lambda data: data.update(applicationId="com.nexbox.app.logtest"))
+        self.metadata("release", lambda data: data.update(applicationId="com.nexbox.app.logtest"))
         with self.assertRaisesRegex(ValueError, "host APK metadata"):
             self.collect()
 
@@ -144,21 +155,21 @@ class ReleaseBundleTest(unittest.TestCase):
             self.collect()
 
     def test_universal_apk_must_contain_both_arm_abis(self):
-        apk = self.apk_root / "debug" / "NexBox-1.0-universal-debug.apk"
+        apk = self.apk_root / "release" / "NexBox-1.0-universal-release.apk"
         with zipfile.ZipFile(apk, "w") as archive:
             archive.writestr("lib/arm64-v8a/libblackbox.so", b"fixture")
         with self.assertRaisesRegex(ValueError, "Native libraries"):
             self.collect()
 
     def test_x86_libraries_cannot_leak_into_universal_apk(self):
-        apk = self.apk_root / "debug" / "NexBox-1.0-universal-debug.apk"
+        apk = self.apk_root / "release" / "NexBox-1.0-universal-release.apk"
         with zipfile.ZipFile(apk, "a") as archive:
             archive.writestr("lib/x86/libunexpected.so", b"fixture")
         with self.assertRaisesRegex(ValueError, "Native libraries"):
             self.collect()
 
     def test_missing_core_native_library_is_rejected(self):
-        apk = self.apk_root / "debug" / "NexBox-1.0-arm64-v8a-debug.apk"
+        apk = self.apk_root / "release" / "NexBox-1.0-arm64-v8a-release.apk"
         with zipfile.ZipFile(apk, "w") as archive:
             archive.writestr("lib/arm64-v8a/libother.so", b"fixture")
         with self.assertRaisesRegex(ValueError, "Native libraries"):
@@ -202,6 +213,13 @@ class ReleaseBundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "complete"):
             self.validate()
 
+    def test_debug_release_attachment_is_rejected(self):
+        self.collect()
+        (self.output_dir / "NexBox-1.0-universal-debug.apk").write_bytes(b"unexpected debug APK")
+        self.refresh_checksums()
+        with self.assertRaisesRegex(ValueError, "complete"):
+            self.validate()
+
     def test_checksum_coverage_is_required(self):
         self.collect()
         path = self.output_dir / "SHA256SUMS"
@@ -239,8 +257,19 @@ class ReleaseBundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provenance"):
             self.validate()
 
-    def test_notes_reject_non_main_and_pr_contexts(self):
-        for changes in [{"GITHUB_REF": "refs/heads/other"}, {"GITHUB_EVENT_NAME": "pull_request"}]:
+    def test_debug_build_type_provenance_is_rejected(self):
+        self.collect()
+        path = self.output_dir / "BUILD-INFO.json"
+        info = json.loads(path.read_text())
+        info["build_types"] = ["debug", "release"]
+        path.write_text(json.dumps(info), encoding="utf-8")
+        self.refresh_checksums()
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            self.validate()
+
+    def test_notes_reject_non_main_and_automatic_contexts(self):
+        for changes in [{"GITHUB_REF": "refs/heads/other"}, {"GITHUB_EVENT_NAME": "push"},
+                        {"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_EVENT_NAME": "schedule"}]:
             with self.subTest(changes=changes), mock.patch.dict(os.environ, changes), self.assertRaisesRegex(ValueError, "main"):
                 bundle.notes(self.output_dir)
 
@@ -255,7 +284,7 @@ class ReleaseBundleTest(unittest.TestCase):
             return "c" * 40 + "\tFix [link] @mention"
         self.fail(f"Unexpected external command: {args}")
 
-    def test_notes_include_six_apks_and_commit_log_on_publication_retry(self):
+    def test_notes_include_only_release_apks_and_commit_log_on_publication_retry(self):
         self.collect()
         with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}), \
                 mock.patch.object(bundle, "command", side_effect=self.mock_command), \
@@ -265,6 +294,9 @@ class ReleaseBundleTest(unittest.TestCase):
         content = (self.root / "nexbox-release-notes.md").read_text(encoding="utf-8")
         for filename in bundle.apk_names("1.0"):
             self.assertIn(filename, content)
+        self.assertNotIn("-debug.apk", content)
+        self.assertNotIn("Debug + Release", content)
+        self.assertIn("# NexBox 1.0 - Release 测试版", content)
         self.assertIn("compare/v1.0..." + self.commit, content)
         self.assertIn("Fix \\[link\\] @\u200bmention", content)
         self.assertIn("tag=v1.0-test.123.2", (self.root / "outputs").read_text())
