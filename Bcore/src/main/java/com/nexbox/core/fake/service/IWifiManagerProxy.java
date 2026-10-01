@@ -4,12 +4,15 @@ import android.content.Context;
 import android.net.wifi.WifiInfo;
 import android.os.Parcel;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 import black.android.net.wifi.BRIWifiManagerStub;
 import black.android.net.wifi.BRWifiInfo;
 import black.android.net.wifi.BRWifiSsid;
 import black.android.os.BRServiceManager;
+import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.fake.device.DeviceSpoofManager;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
@@ -43,7 +46,30 @@ public class IWifiManagerProxy extends BinderInvocationStub {
         
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            WifiInfo wifiInfo = (WifiInfo) method.invoke(who, args);
+            // Only known caller-package layouts: never rewrite an arbitrary vendor argument.
+            Class<?>[] types = method.getParameterTypes();
+            Object[] mapped = args;
+            if (args != null && args.length == types.length
+                    && (types.length == 1 || types.length == 2)
+                    && types[0] == String.class
+                    && (types.length == 1 || types[1] == String.class)) {
+                String guestPackage = BActivityThread.getAppPackageName();
+                String hostPackage = NexBoxCore.getHostPkg();
+                if (guestPackage != null && !guestPackage.isEmpty()
+                        && (guestPackage.equals(args[0]) || hostPackage.equals(args[0]))) {
+                    mapped = args.clone();
+                    mapped[0] = hostPackage;
+                    // A guest attribution tag is not declared by the host transport package.
+                    if (mapped.length == 2) mapped[1] = null;
+                }
+            }
+            WifiInfo wifiInfo;
+            try {
+                wifiInfo = (WifiInfo) method.invoke(who, mapped);
+            } catch (InvocationTargetException failure) {
+                // Keep real system permission failures catchable by the guest.
+                throw failure.getCause() == null ? failure : failure.getCause();
+            }
             if (wifiInfo == null || !DeviceSpoofManager.isCurrentProcessEnabled()) return wifiInfo;
             // Do not mutate a framework-cached WifiInfo. Keep the existing masked network
             // identity: BSSID belongs to the access point and is not this device's MAC.

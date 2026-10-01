@@ -8,6 +8,7 @@ import android.os.BadParcelableException;
 import android.content.pm.ApplicationInfo;
 import android.util.AtomicFile;
 
+import black.android.content.pm.BRApplicationInfoL;
 import black.android.content.pm.BRApplicationInfoN;
 
 import java.io.FileOutputStream;
@@ -149,6 +150,18 @@ public class BPackageSettings implements Parcelable {
             info.sourceDir = path(info.sourceDir);
             info.publicSourceDir = path(info.publicSourceDir);
             info.nativeLibraryDir = path(info.nativeLibraryDir);
+            String nativeLibraryRoot = BRApplicationInfoL.get(info).nativeLibraryRootDir();
+            if (nativeLibraryRoot != null) {
+                BRApplicationInfoL.get(info)._set_nativeLibraryRootDir(path(nativeLibraryRoot));
+            }
+            String scanSourceDir = BRApplicationInfoL.get(info).scanSourceDir();
+            if (scanSourceDir != null) {
+                BRApplicationInfoL.get(info)._set_scanSourceDir(path(scanSourceDir));
+            }
+            String scanPublicSourceDir = BRApplicationInfoL.get(info).scanPublicSourceDir();
+            if (scanPublicSourceDir != null) {
+                BRApplicationInfoL.get(info)._set_scanPublicSourceDir(path(scanPublicSourceDir));
+            }
             info.dataDir = path(info.dataDir);
             info.deviceProtectedDataDir = path(info.deviceProtectedDataDir);
             if (BRApplicationInfoN.get(info)._check_credentialProtectedDataDir() != null) {

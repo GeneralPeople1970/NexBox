@@ -20,6 +20,23 @@ import org.junit.runner.RunWith
 class ApkCloneImportViewModelTest {
     private val original = CloneTarget(7, 107L)
 
+    @Test fun noSelectionUsesTheStorageAwareDefaultWithoutChangingAnExplicitTarget() {
+        val operations = FakeOperations().apply { defaultTargetId = 1 }
+        withModel(operations) { model, _ ->
+            assertTrue(model.start(listOf("fixture.first", "fixture.next"), null))
+            assertEquals(listOf(1), operations.capturedIds)
+            assertEquals(listOf("fixture.first" to CloneTarget(1, 0L),
+                "fixture.next" to CloneTarget(1, 1000L)), operations.installs)
+            assertTrue(model.state.value.completed)
+        }
+        val selected = FakeOperations().apply { defaultTargetId = 1 }
+        withModel(selected) { model, _ ->
+            model.start(listOf("fixture.explicit"), original)
+            assertTrue(selected.capturedIds.isEmpty())
+            assertEquals(listOf("fixture.explicit" to original), selected.installs)
+        }
+    }
+
     @Test fun cancellingDuplicateClosesDocumentAndLeavesTheUserUnchanged() {
         val operations = FakeOperations().apply {
             installed[original] = mutableSetOf("fixture.duplicate")
@@ -262,6 +279,7 @@ class ApkCloneImportViewModelTest {
         val stagedFiles = mutableListOf<File>()
         val captureCalls get() = capturedIds.size
         var newUserInstallCalls = 0
+        var defaultTargetId = 0
         var currentGeneration: CloneTarget? = null
         var stageDocuments = false
         var failNewUser = false
@@ -274,6 +292,8 @@ class ApkCloneImportViewModelTest {
             check(!failCapture) { "User service unavailable" }
             return CloneTarget(userId, 0L)
         }
+
+        override fun captureDefaultTarget(): CloneTarget = captureTarget(defaultTargetId)
 
         override fun validateTarget(target: CloneTarget) {
             currentGeneration?.let { check(it == target) { "Target user changed" } }

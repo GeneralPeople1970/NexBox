@@ -3,6 +3,8 @@ package com.nexbox.core.core.system.user;
 import com.nexbox.core.utils.Slog;
 
 import android.os.Parcel;
+import com.nexbox.core.core.GmsCore;
+import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.core.system.accounts.BAccountManagerService;
 import com.nexbox.core.core.system.am.BActivityManagerService;
 import com.nexbox.core.fake.device.DeviceSpoofManager;
@@ -24,6 +26,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.nexbox.core.core.env.BEnvironment;
 import com.nexbox.core.core.env.MetadataParcel;
@@ -32,12 +35,15 @@ import com.nexbox.core.core.system.ISystemService;
 import com.nexbox.core.core.system.location.BLocationManagerService;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.xposed.BXposedManagerService;
+import com.nexbox.core.core.system.xposed.XposedCallerGuard;
 import com.nexbox.core.utils.CloseUtils;
 import com.nexbox.core.utils.BzFileUtils;
 
 
 public class BUserManagerService extends IBUserManagerService.Stub implements ISystemService {
+    private static final String TAG = "BUserManagerService";
     private static BUserManagerService sService = new BUserManagerService();
+    private final AtomicLong mGmsResetSequence = new AtomicLong();
     public final HashMap<Integer, BUserInfo> mUsers = new HashMap<>();
     public final Object mUserLock = new Object();
     // Persisted after the user list so ids cannot reuse an identity after clock rollback/restart.
@@ -111,6 +117,26 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         }
     }
 
+    @Override
+    public int getNextAvailableUserId() {
+        XposedCallerGuard.enforceHostManager();
+        ensureUserRegistryReadable();
+        BPackageManagerService packages = BPackageManagerService.get();
+        synchronized (packages.getLifecycleLock()) {
+            synchronized (mUserLock) {
+                packages.requireLifecycleMetadataReadable();
+                List<Integer> registered;
+                synchronized (mUsers) { registered = new ArrayList<>(mUsers.keySet()); }
+                int candidate = UserIdAllocator.nextAvailable(registered,
+                        id -> packages.hasAnyInstalledPackage(id) || hasUserFiles(id));
+                Slog.i(TAG, "action=findAvailableUser userId=" + candidate);
+                // This read reserves nothing. Creation still validates absence, files,
+                // and the caller's zero generation under this same lifecycle lock.
+                return candidate;
+            }
+        }
+    }
+
     public List<BUserInfo> getAllUsers() {
         ensureUserRegistryReadable();
         synchronized (mUsers) {
@@ -170,6 +196,90 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
                     }
                 }
                 return true;
+            }
+        }
+    }
+
+    @Override
+    public boolean hasGmsEnvironmentIfMatches(int userId, long userCreateTime) {
+        XposedCallerGuard.enforceHostManager();
+        if (userId < 0 || userCreateTime <= 0) return false;
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            BUserInfo user = getUserInfo(userId);
+            return user != null && user.createTime == userCreateTime
+                    && (!BPackageManagerService.get().getInstalledGmsPackagesForUser(userId).isEmpty()
+                    || BAccountManagerService.get().hasGoogleAccountsForUser(userId, userCreateTime));
+        }
+    }
+
+    @Override
+    public boolean resetGmsEnvironmentIfMatches(int userId, long userCreateTime) {
+        XposedCallerGuard.enforceHostManager();
+        if (userId < 0 || userCreateTime <= 0) return false;
+        final long resetId = mGmsResetSequence.incrementAndGet();
+        BPackageManagerService packages = BPackageManagerService.get();
+        BAccountManagerService accounts = BAccountManagerService.get();
+        // Process starts, package mutation and user recreation share this lock. Do not
+        // hold mUserLock while closing authenticator sessions or stopping components.
+        synchronized (packages.getLifecycleLock()) {
+            String stage = "preflight";
+            boolean resetting = false;
+            try {
+                BUserInfo user = getUserInfo(userId);
+                if (user == null || user.createTime != userCreateTime) {
+                    Slog.w(TAG, "gmsReset=" + resetId + " stage=stale_user userId=" + userId
+                            + " generation=" + userCreateTime);
+                    return false;
+                }
+                packages.requireLifecycleMetadataReadable();
+                List<String> components = packages.getInstalledGmsPackagesForUser(userId);
+                stage = "close_accounts";
+                resetting = accounts.beginGoogleAccountReset(userId, userCreateTime);
+                if (!resetting) {
+                    Slog.w(TAG, "gmsReset=" + resetId + " stage=" + stage
+                            + " userId=" + userId + " result=failed");
+                    return false;
+                }
+                Slog.i(TAG, "gmsReset=" + resetId + " stage=begin userId=" + userId
+                        + " generation=" + userCreateTime + " components=" + components.size());
+
+                // Stop every component before clearing either accounts or private data:
+                // another running GMS component must not write the old credentials back.
+                stage = "stop_components";
+                if (!BProcessManagerService.get().stopPackagesForGmsReset(components, userId, userCreateTime)) {
+                    Slog.w(TAG, "gmsReset=" + resetId + " stage=" + stage
+                            + " userId=" + userId + " result=unconfirmed");
+                    return false;
+                }
+                stage = "clear_accounts";
+                if (!accounts.clearGoogleAccountsForReset(userId, userCreateTime)) {
+                    Slog.w(TAG, "gmsReset=" + resetId + " stage=" + stage
+                            + " userId=" + userId + " result=failed");
+                    return false;
+                }
+                stage = "clear_components";
+                boolean success = true;
+                int cleared = 0;
+                for (String packageName : components) {
+                    if (packages.clearPackageIfMatches(packageName, userId, userCreateTime)) {
+                        cleared++;
+                    } else {
+                        success = false;
+                        Slog.w(TAG, "gmsReset=" + resetId + " stage=" + stage
+                                + " package=" + packageName + " userId=" + userId + " result=failed");
+                    }
+                }
+                Slog.i(TAG, "gmsReset=" + resetId + " stage=complete userId=" + userId
+                        + " generation=" + userCreateTime + " cleared=" + cleared
+                        + " components=" + components.size() + " success=" + success);
+                return success;
+            } catch (Exception failure) {
+                // Earlier stages may already have completed; do not claim rollback.
+                Slog.w(TAG, "gmsReset=" + resetId + " stage=" + stage + " userId=" + userId
+                        + " generation=" + userCreateTime + " result=failed", failure);
+                return false;
+            } finally {
+                if (resetting) accounts.endGoogleAccountReset(userId, userCreateTime);
             }
         }
     }

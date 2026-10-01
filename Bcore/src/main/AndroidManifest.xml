@@ -1612,6 +1612,10 @@
             android:exported="true"
             android:process=":p0" />
         <service
+            android:name=".proxy.ProxyJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
+        <service
             android:name=".proxy.ProxyService$P1"
             android:exported="true"
             android:process=":p1" />

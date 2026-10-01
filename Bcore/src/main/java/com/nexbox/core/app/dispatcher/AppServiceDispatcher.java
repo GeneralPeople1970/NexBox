@@ -3,6 +3,7 @@ package com.nexbox.core.app.dispatcher;
 import com.nexbox.core.utils.Slog;
 
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
@@ -15,6 +16,7 @@ import java.util.Map;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.entity.ServiceRecord;
+import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.entity.UnbindRecord;
 import com.nexbox.core.proxy.record.ProxyServiceRecord;
 
@@ -27,7 +29,7 @@ public class AppServiceDispatcher {
 
     private static final AppServiceDispatcher sServiceDispatcher = new AppServiceDispatcher();
 
-    private Map<Intent.FilterComparison, ServiceRecord> mService = new HashMap<>();
+    private final Map<ComponentName, ServiceRecord> mService = new HashMap<>();
 
     public static AppServiceDispatcher get() {
         return sServiceDispatcher;
@@ -51,11 +53,12 @@ public class AppServiceDispatcher {
         intent.setExtrasClassLoader(service.getClassLoader());
 
         ServiceRecord record = findRecord(intent);
+        record.setProxyIntent(proxyIntent);
         record.incrementAndGetBindCount(intent);
         if (record.hasBinder(intent)) {
-            if (record.isRebind()) {
+            if (record.isRebind(intent)) {
                 service.onRebind(intent);
-                record.setRebind(false);
+                record.setRebind(intent, false);
             }
             return record.getBinder(intent);
         }
@@ -75,6 +78,9 @@ public class AppServiceDispatcher {
         if (stubRecord.mServiceIntent == null || stubRecord.mServiceInfo == null) {
             return START_NOT_STICKY;
         }
+        Slog.d(TAG, "action=startService stage=dispatch package=" + stubRecord.mServiceInfo.packageName
+                + " service=" + stubRecord.mServiceInfo.name + " userId=" + stubRecord.mUserId
+                + " startId=" + stubRecord.mStartId);
 
 
         Service service = getOrCreateService(stubRecord);
@@ -82,6 +88,7 @@ public class AppServiceDispatcher {
             return START_NOT_STICKY;
         stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
         ServiceRecord record = findRecord(stubRecord.mServiceIntent);
+        record.setProxyIntent(proxyIntent);
         record.setStartId(stubRecord.mStartId);
         try {
             int i = service.onStartCommand(stubRecord.mServiceIntent, flags, stubRecord.mStartId);
@@ -100,6 +107,8 @@ public class AppServiceDispatcher {
                     record.getService().onDestroy();
                 } catch (Throwable e) {
                     Slog.e("AppServiceDispatcher", "Container operation failed", e);
+                } finally {
+                    NexBoxCore.getBActivityManager().onServiceDestroy(record.getProxyIntent(), NexBoxCore.getUserId());
                 }
             }
         }
@@ -148,7 +157,7 @@ public class AppServiceDispatcher {
 
     public boolean onUnbind(Intent proxyIntent) {
         ProxyServiceRecord stubRecord = ProxyServiceRecord.create(proxyIntent);
-        if (stubRecord.mServiceIntent == null || stubRecord.mServiceInfo == null) {
+        if (!belongsToCurrentProcess(stubRecord)) {
             return false;
         }
         Intent intent = stubRecord.mServiceIntent;
@@ -158,23 +167,23 @@ public class AppServiceDispatcher {
             if (unbindRecord == null)
                 return false;
 
-            Service service = getOrCreateService(stubRecord);
-            if (service == null)
+            ServiceRecord record = findRecord(intent);
+            if (record == null || record.getService() == null)
                 return false;
+            Service service = record.getService();
 
             stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
 
-            ServiceRecord record = findRecord(intent);
-
-            boolean destroy = unbindRecord.getStartId() == 0;
-            if (destroy || record.decreaseConnectionCount(intent)) {
+            boolean destroy = unbindRecord.getStartId() == 0 && unbindRecord.getBindCount() == 0;
+            boolean lastConnection = record.decreaseConnectionCount(intent);
+            if (lastConnection) {
                 boolean b = service.onUnbind(intent);
                 if (destroy) {
                     service.onDestroy();
                     NexBoxCore.getBActivityManager().onServiceDestroy(proxyIntent, NexBoxCore.getUserId());
-                    mService.remove(new Intent.FilterComparison(intent));
+                    mService.remove(intent.getComponent());
                 }
-                record.setRebind(true);
+                record.setRebind(intent, b);
 
             }
         } catch (Throwable e) {
@@ -191,45 +200,66 @@ public class AppServiceDispatcher {
         return record.getBinder(intent);
     }
 
-    public void stopService(Intent intent) {
-        if (intent == null)
-            return;
-        ServiceRecord record = findRecord(intent);
-        if (record == null)
-            return;
-        if (record.getService() != null) {
-            boolean destroy = record.getStartId() > 0;
+    public void stopService(Intent proxyIntent) {
+        ProxyServiceRecord stopped = ProxyServiceRecord.create(proxyIntent);
+        Intent intent = stopped.mServiceIntent;
+        if (!belongsToCurrentProcess(stopped)) return;
+        mHandler.post(() -> {
+            ServiceRecord record = findRecord(intent);
+            if (record == null || record.getService() == null) return;
+            if (!stopped.mToken.equals(ProxyServiceRecord.create(record.getProxyIntent()).mToken)) return;
             try {
-                if (destroy) {
-                    mHandler.post(() -> record.getService().onDestroy());
-                    NexBoxCore.getBActivityManager().onServiceDestroy(intent, NexBoxCore.getUserId());
-                    mService.remove(new Intent.FilterComparison(intent));
-                }
+                record.getService().onDestroy();
             } catch (Throwable e) {
                 Slog.e("AppServiceDispatcher", "Container operation failed", e);
+            } finally {
+                mService.remove(intent.getComponent(), record);
+                NexBoxCore.getBActivityManager().onServiceDestroy(record.getProxyIntent(), NexBoxCore.getUserId());
             }
-        }
+        });
     }
 
     private ServiceRecord findRecord(Intent intent) {
-        return mService.get(new Intent.FilterComparison(intent));
+        return intent == null ? null : mService.get(intent.getComponent());
     }
 
     private Service getOrCreateService(ProxyServiceRecord proxyServiceRecord) {
+        if (!belongsToCurrentProcess(proxyServiceRecord)) return null;
         Intent intent = proxyServiceRecord.mServiceIntent;
         ServiceInfo serviceInfo = proxyServiceRecord.mServiceInfo;
         IBinder token = proxyServiceRecord.mToken;
 
         ServiceRecord record = findRecord(intent);
         if (record != null && record.getService() != null) {
-            return record.getService();
+            if (token != null && token.equals(ProxyServiceRecord.create(record.getProxyIntent()).mToken)) {
+                return record.getService();
+            }
+            // A stop followed by a new start owns a new server token. Late stop messages
+            // must not destroy the replacement instance, even when its component is equal.
+            try {
+                record.getService().onDestroy();
+            } finally {
+                mService.remove(intent.getComponent(), record);
+            }
         }
         Service service = NexBoxCore.currentActivityThread().createService(serviceInfo, token);
         if (service == null)
             return null;
         record = new ServiceRecord();
         record.setService(service);
-        mService.put(new Intent.FilterComparison(intent), record);
+        mService.put(intent.getComponent(), record);
         return service;
+    }
+
+    private boolean belongsToCurrentProcess(ProxyServiceRecord record) {
+        AppConfig current = BActivityThread.getAppConfig();
+        if (current == null || record.mServiceIntent == null || record.mServiceInfo == null
+                || record.mToken == null || record.mProcessToken == null
+                || !record.mProcessToken.equals(current.token) || record.mUserId != current.userId
+                || !current.packageName.equals(record.mServiceInfo.packageName)) return false;
+        String process = record.mServiceInfo.processName;
+        if (process == null || process.isEmpty()) process = record.mServiceInfo.packageName;
+        if (process.startsWith(":")) process = record.mServiceInfo.packageName + process;
+        return process.equals(current.processName);
     }
 }

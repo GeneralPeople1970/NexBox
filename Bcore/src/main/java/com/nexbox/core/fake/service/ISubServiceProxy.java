@@ -48,6 +48,19 @@ public class ISubServiceProxy extends BinderInvocationStub {
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         Object simResult = SimServiceHooks.handle(true, method, args);
         if (simResult != SimServiceHooks.UNHANDLED) return simResult;
+        if ("getActiveSubIdList".equals(method.getName()) && method.getReturnType() == int[].class) {
+            // The privileged ID-only API is unavailable to the host. Derive the visible IDs
+            // from the public subscription query, after the virtual SIM handler above.
+            if (NexBoxCore.getContext().checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return new int[0];
+            }
+            android.telephony.SubscriptionManager manager = NexBoxCore.getContext()
+                    .getSystemService(android.telephony.SubscriptionManager.class);
+            List<android.telephony.SubscriptionInfo> subscriptions = manager.getActiveSubscriptionInfoList();
+            if (subscriptions == null) return new int[0];
+            return subscriptions.stream().mapToInt(android.telephony.SubscriptionInfo::getSubscriptionId).toArray();
+        }
         try {
             rewriteCallingPackage(args);
             return super.invoke(proxy, method, args);

@@ -61,7 +61,7 @@ public class PackageManagerCompat {
 
         PackageInfo pi = new PackageInfo();
         pi.packageName = p.packageName;
-        pi.versionCode = p.mVersionCode;
+        pi.setLongVersionCode(p.getLongVersionCode());
         pi.versionName = p.mVersionName;
         pi.sharedUserId = p.mSharedUserId;
         pi.sharedUserLabel = p.mSharedUserLabel;
@@ -321,9 +321,6 @@ public class PackageManagerCompat {
             ai.metaData = p.mAppMetaData;
         }
         ai.dataDir = BEnvironment.getDataDir(ai.packageName, userId).getAbsolutePath();
-        if (!p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-            ai.nativeLibraryDir = BEnvironment.getAppLibDir(ai.packageName).getAbsolutePath();
-        }
         ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
@@ -334,12 +331,13 @@ public class PackageManagerCompat {
         // refer back to their verified host source.
         if (p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
             hydrateSplitApkPathsFromHost(ai);
+            BRApplicationInfoL.get(ai)._set_primaryCpuAbi(Build.CPU_ABI);
+            BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
+            BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
+        } else {
+            PackageUpdateStore.configureNativeLibraryPaths(p, ai);
         }
 
-
-        BRApplicationInfoL.get(ai)._set_primaryCpuAbi(Build.CPU_ABI);
-        BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
-        BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
         ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, userId).getAbsolutePath();
 
         if (BRApplicationInfoN.get(ai)._check_deviceEncryptedDataDir() != null) {

@@ -57,7 +57,16 @@ public class OsStub extends ClassInvocationStub {
                 }
             }
         }
-        return super.invoke(proxy, method, args);
+        com.nexbox.core.utils.GmsNetworkTrace.Call trace =
+                com.nexbox.core.utils.GmsNetworkTrace.begin(method.getName(), args);
+        try {
+            Object result = super.invoke(proxy, method, args);
+            com.nexbox.core.utils.GmsNetworkTrace.end(trace, result, null);
+            return result;
+        } catch (Throwable failure) {
+            com.nexbox.core.utils.GmsNetworkTrace.end(trace, null, failure);
+            throw failure;
+        }
     }
 
     @ProxyMethod("getuid")

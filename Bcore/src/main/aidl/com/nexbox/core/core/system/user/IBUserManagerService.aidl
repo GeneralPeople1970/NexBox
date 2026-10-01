@@ -14,4 +14,7 @@ interface IBUserManagerService {
     void deleteUser(int userId);
     boolean deleteUserIfMatches(int userId, long createTime, boolean onlyIfEmpty);
     boolean renameUser(int userId, long createTime, String name);
+    boolean resetGmsEnvironmentIfMatches(int userId, long userCreateTime);
+    boolean hasGmsEnvironmentIfMatches(int userId, long userCreateTime);
+    int getNextAvailableUserId();
 }

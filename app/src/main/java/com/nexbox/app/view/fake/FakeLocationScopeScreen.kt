@@ -134,7 +134,7 @@ fun FakeLocationScopeScreen(
                         horizontal = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding,
                         vertical = NexBoxSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (!snapshot?.apps.isNullOrEmpty()) {
+                    if (!failed && !snapshot?.apps.isNullOrEmpty()) {
                         item(key = "group") { ScopeGroupHeader(groupName) }
                     }
                     if (failed) {

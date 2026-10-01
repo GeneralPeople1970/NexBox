@@ -25,6 +25,12 @@ public interface ApplicationInfoL {
     String secondaryNativeLibraryDir();
 
     @BField
+    String nativeLibraryRootDir();
+
+    @BField
+    boolean nativeLibraryRootRequiresIsa();
+
+    @BField
     String[] splitPublicSourceDirs();
 
     @BField

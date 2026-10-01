@@ -55,6 +55,7 @@ import black.android.app.BRService;
 import black.android.app.LoadedApk;
 import black.android.content.BRBroadcastReceiver;
 import black.android.content.BRContentProviderClient;
+import black.android.content.pm.BRApplicationInfoL;
 import black.android.graphics.BRCompatibility;
 import black.android.security.net.config.BRNetworkSecurityConfigProvider;
 import black.com.android.internal.content.BRReferrerIntent;
@@ -101,6 +102,15 @@ public class BActivityThread extends IBActivityThread.Stub {
     private final List<ProviderInfo> mProviders = new ArrayList<>();
     private final Handler mH = NexBoxCore.get().getHandler();
     private static final Object mConfigLock = new Object();
+    private final GuestCoreConnection mCoreConnection = new GuestCoreConnection(() -> {
+        try {
+            Slog.w(TAG, "stage=coreDisconnected action=exitGuest");
+        } finally {
+            // Keep the captured identity until exit: clearing it would make in-flight
+            // guest work fall back to user 0 while its old runtime is still alive.
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
+    });
 
     public static boolean isThreadInit() {
         return sBActivityThread != null;
@@ -177,31 +187,22 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     public void initProcess(AppConfig appConfig) {
         synchronized (mConfigLock) {
-            if (this.mAppConfig != null && !this.mAppConfig.packageName.equals(appConfig.packageName)) {
-                
-                throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
+            if (!NexBoxCore.get().isGuestProcess() || appConfig == null || appConfig.token == null) {
+                throw new IllegalArgumentException("Guest attachment requires a core process token");
             }
+            if (mAppConfig != null && (!mAppConfig.packageName.equals(appConfig.packageName)
+                    || !mAppConfig.processName.equals(appConfig.processName)
+                    || mAppConfig.userId != appConfig.userId || mAppConfig.bpid != appConfig.bpid
+                    || mAppConfig.buid != appConfig.buid || mAppConfig.uid != appConfig.uid)) {
+                throw new IllegalStateException("Cannot replace a running guest's identity");
+            }
+            // ProcessRecord is owned by :nexbox_core. Our own asBinder() is local and
+            // never reports that server's death.
+            mCoreConnection.bind(appConfig.token);
+            if (mAppConfig != null) return;
             this.mAppConfig = appConfig;
             RuntimeLog.setProcessContext("userId=" + appConfig.userId + " guestPackage=" + appConfig.packageName + " guestProcess=" + appConfig.processName);
             Slog.i(TAG, "stage=processBound " + RuntimeLog.getProcessContext());
-            IBinder iBinder = asBinder();
-            try {
-                iBinder.linkToDeath(new DeathRecipient() {
-                    @Override
-                    public void binderDied() {
-                        synchronized (mConfigLock) {
-                            try {
-                                iBinder.linkToDeath(this, 0);
-                            } catch (RemoteException ignored) {
-                            }
-                            mAppConfig = null;
-                            RuntimeLog.setProcessContext("");
-                        }
-                    }
-                }, 0);
-            } catch (RemoteException e) {
-                Slog.e("BActivityThread", "Container operation failed", e);
-            }
         }
     }
 
@@ -399,6 +400,24 @@ public class BActivityThread extends IBActivityThread.Stub {
 
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
 
+        String nativeLibraryRootDir = null;
+        boolean nativeLibraryRootRequiresIsa = false;
+        try {
+            nativeLibraryRootDir = BRApplicationInfoL.get(applicationInfo).nativeLibraryRootDir();
+            nativeLibraryRootRequiresIsa = BRApplicationInfoL.get(applicationInfo).nativeLibraryRootRequiresIsa();
+        } catch (Throwable metadataUnavailable) {
+            // Diagnostics must never prevent a guest from binding when an older framework
+            // omits these hidden ApplicationInfo fields.
+            Slog.w(TAG, "Could not read native library root metadata: "
+                    + metadataUnavailable.getClass().getSimpleName());
+        }
+        Slog.i(TAG, "action=bindNativeLibraries package=" + packageName + " userId=" + virtualUserId
+                + " extractNativeLibs=" + com.nexbox.core.utils.NativeUtils.extractsNativeLibraries(applicationInfo)
+                + " nativeLibraryDir=" + applicationInfo.nativeLibraryDir
+                + " nativeLibraryRootDir=" + nativeLibraryRootDir
+                + " nativeLibraryRootRequiresIsa=" + nativeLibraryRootRequiresIsa
+                + " sourceDir=" + applicationInfo.sourceDir
+                + " splits=" + (applicationInfo.splitSourceDirs == null ? 0 : applicationInfo.splitSourceDirs.length));
         ensureApacheLegacyOnSharedLibraryPath(applicationInfo);
         if (packageInfo.providers == null) {
             packageInfo.providers = new ProviderInfo[]{};
@@ -1388,6 +1407,22 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     @Override
+    public void dispatchJobStart(com.nexbox.core.entity.JobRecord record, android.app.job.JobParameters params) {
+        mH.post(() -> com.nexbox.core.app.dispatcher.AppJobServiceDispatcher.get().dispatch(record, params, true));
+    }
+
+    @Override
+    public void dispatchJobStop(com.nexbox.core.entity.JobRecord record, android.app.job.JobParameters params) {
+        mH.post(() -> com.nexbox.core.app.dispatcher.AppJobServiceDispatcher.get().dispatch(record, params, false));
+    }
+
+    @Override
+    public void dispatchJobEvent(com.nexbox.core.entity.JobRecord record, android.app.job.JobParameters params,
+            android.app.job.JobWorkItem work, String event) {
+        mH.post(() -> com.nexbox.core.app.dispatcher.AppJobServiceDispatcher.get().dispatchEvent(record, params, work, event));
+    }
+
+    @Override
     public void restartJobService(String selfId) throws RemoteException {
 
     }
@@ -1484,16 +1519,23 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     @Override
     public void scheduleReceiver(ReceiverData data) throws RemoteException {
-        if (!isInit()) {
-            bindApplication();
+        GuestBroadcastCompletion.register(data.data);
+        try {
+            if (!isInit()) {
+                bindApplication();
+            }
+        } catch (RuntimeException | Error error) {
+            GuestBroadcastCompletion.fail(data.data, null);
+            throw error;
         }
-        mH.post(() -> {
+        boolean posted = mH.post(() -> {
             BroadcastReceiver mReceiver = null;
             Intent intent = data.intent;
             ActivityInfo activityInfo = data.activityInfo;
-            BroadcastReceiver.PendingResult pendingResult = data.data.build();
+            BroadcastReceiver.PendingResult pendingResult = null;
 
             try {
+                pendingResult = data.data.build();
                 Context baseContext = mInitialApplication.getBaseContext();
                 ClassLoader classLoader = baseContext.getClassLoader();
                 intent.setExtrasClassLoader(classLoader);
@@ -1505,14 +1547,17 @@ public class BActivityThread extends IBActivityThread.Stub {
                 if (finish != null) {
                     finish.finish();
                 }
-                NexBoxCore.getBActivityManager().finishBroadcast(data.data);
             } catch (Throwable throwable) {
+                GuestBroadcastCompletion.fail(data.data, pendingResult);
                 Slog.e("BActivityThread", "Container operation failed", throwable);
                 Slog.e(TAG,
                         "Error receiving broadcast " + intent
                                 + " in " + mReceiver);
             }
         });
+        if (!posted) {
+            GuestBroadcastCompletion.fail(data.data, null);
+        }
     }
 
     public static Activity getActivityByToken(IBinder token) {

@@ -69,6 +69,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     /** Lock order: lifecycle/install -> user -> packages. */
     public Object getLifecycleLock() { return mInstallLock; }
 
+    @Override
+    public android.os.IBinder getGuestPackageInstaller() {
+        return GuestPackageInstallerService.get();
+    }
+
     public static BPackageManagerService get() {
         return sService;
     }
@@ -89,7 +94,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             String action = intent.getAction();
             if (!TextUtils.isEmpty(action)) {
                 if ("android.intent.action.PACKAGE_ADDED".equals(action) || "android.intent.action.PACKAGE_REMOVED".equals(action)) {
-                    mSettings.scanPackage();
+                    synchronized (mInstallLock) { mSettings.scanPackage(); }
                 }
             }
         }
@@ -661,7 +666,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             PackageInfo info = new PackageInfo();
             info.packageName = ps.pkg.packageName;
             info.versionName = ps.pkg.mVersionName;
-            info.setLongVersionCode(Integer.toUnsignedLong(ps.pkg.mVersionCode));
+            info.setLongVersionCode(ps.pkg.getLongVersionCode());
             ApplicationInfo application = new ApplicationInfo(ps.pkg.applicationInfo);
             application.packageName = ps.pkg.packageName;
             application.sourceDir = ps.pkg.baseCodePath;
@@ -672,8 +677,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             application.metaData = ps.pkg.mAppMetaData == null ? null : new Bundle(ps.pkg.mAppMetaData);
             application.dataDir = BEnvironment.getDataDir(packageName, userId).getAbsolutePath();
             application.deviceProtectedDataDir = BEnvironment.getDeDataDir(packageName, userId).getAbsolutePath();
+            application.uid = BUserHandle.getUid(userId, ps.appId);
             if (!ps.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-                application.nativeLibraryDir = BEnvironment.getAppLibDir(packageName).getAbsolutePath();
+                PackageUpdateStore.configureNativeLibraryPaths(ps.pkg, application);
             }
             info.applicationInfo = application;
             return info;
@@ -725,6 +731,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         }
         // Process initialization also queries package state: do not kill while holding
         // mPackages, which would invert package/process lock order.
+        GuestPackageInstallerService.get().removeOwnerSessions(userId, packageName);
         BProcessManagerService.get().killPackageAsUser(packageName, userId);
         int status = BPackageInstallerService.get().uninstallPackageAsUser(settings, removeApp, userId);
         if (status != 0) throw new IllegalStateException("Could not remove package data");
@@ -792,6 +799,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             settings = mPackages.get(packageName);
             if (settings == null || !settings.getInstalled(userId) || !sUserManager.exists(userId)) return false;
         }
+        GuestPackageInstallerService.get().removeOwnerSessions(userId, packageName);
         BProcessManagerService.get().killPackageAsUser(packageName, userId);
         return BPackageInstallerService.get().clearPackage(settings, userId) == 0;
     }
@@ -819,6 +827,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     public void deleteUser(int userId) throws RemoteException {
         synchronized (mInstallLock) {
             requireLifecycleMetadataReadable();
+            GuestPackageInstallerService.get().removeOwnerSessions(userId, null);
             List<String> names;
             synchronized (mPackages) { names = new ArrayList<>(mPackages.keySet()); }
             // Also remove orphan/disabled records before reusing an absent numeric id.
@@ -852,6 +861,30 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 }
             }
             return installedPackages;
+        }
+    }
+
+    /** Reset must include hidden components and must not depend on PackageInfo generation. */
+    public List<String> getInstalledGmsPackagesForUser(int userId) {
+        synchronized (mInstallLock) {
+            requireLifecycleMetadataReadable();
+            if (!sUserManager.exists(userId)) {
+                throw new IllegalStateException("The GMS profile no longer exists");
+            }
+            synchronized (mPackages) {
+                List<String> packages = new ArrayList<>();
+                for (BPackageSettings settings : mPackages.values()) {
+                    if (settings == null || settings.pkg == null || settings.pkg.packageName == null) {
+                        throw new IllegalStateException("Installed package identity is unavailable");
+                    }
+                    if (settings.getInstalled(userId)
+                            && GmsCore.isGmsEnvironmentComponent(settings.pkg.packageName)) {
+                        packages.add(settings.pkg.packageName);
+                    }
+                }
+                Collections.sort(packages);
+                return packages;
+            }
         }
     }
 
@@ -994,6 +1027,17 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 }
                 aPackage.applicationInfo = installedSource.applicationInfo;
             }
+            if (option.isFlag(InstallOption.FLAG_SYSTEM) && expectedPackageName != null) {
+                BPackageSettings shared;
+                synchronized (mPackages) { shared = mPackages.get(packageName); }
+                if (shared != null && !shared.getInstalled(userId)) {
+                    PackageUpdateStore.requireSameSigners(shared.pkg.mSignatures,
+                            aPackage.mSigningDetails == null ? null : aPackage.mSigningDetails.signatures);
+                    // Adding a profile must not overwrite a Play-updated shared APK with
+                    // the (possibly older) host source, or alter other profiles' code.
+                    return installExistingPackageAsUser(packageName, userId);
+                }
+            }
             BPackageSettings bPackageSettings = mSettings.getPackageLPw(aPackage.packageName, aPackage, option);
 
             
@@ -1048,6 +1092,98 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 catch (IOException error) { Slog.w(TAG, "action=import stage=bundleCleanup success=false", error); }
             }
             Slog.d(TAG, "install finish: " + (System.currentTimeMillis() - l) + "ms");
+        }
+    }
+
+    interface PreparedUpdateListener { void prepared(String codePath) throws IOException; }
+
+    /** Caller holds the lifecycle lock and has authenticated the session owner. */
+    void commitSessionUpdate(String packageName, File cluster, int userId, long generation,
+                             long requiredVersion, PreparedUpdateListener receipt) throws Throwable {
+        synchronized (mInstallLock) {
+            requireLifecycleMetadataReadable();
+            if (Objects.equals(packageName, NexBoxCore.getHostPkg())) throw new SecurityException("Cannot update the container host");
+            BUserInfo user = sUserManager.getUserInfo(userId);
+            if (user == null || user.createTime != generation) throw new SecurityException("Stale installer user");
+            BPackageSettings previous;
+            synchronized (mPackages) { previous = mPackages.get(packageName); }
+            if (previous == null || !previous.getInstalled(userId)) {
+                throw new SecurityException("Only an existing container application can be updated");
+            }
+            if (requiredVersion != -1 && PackageUpdateStore.version(previous.pkg.baseCodePath) != requiredVersion) {
+                throw new IllegalArgumentException("Installed package version changed since the update was requested");
+            }
+            BPackageSettings next = PackageUpdateStore.prepare(previous, cluster);
+            boolean persisted = false;
+            // Never hold the package map across the process lock. Process startup
+            // queries package metadata in the opposite order.
+            BProcessManagerService.get().killAllByPackageName(packageName);
+            synchronized (mPackages) {
+                BPackage resolverPackage = previous.pkg;
+                try {
+                    // Journal the candidate before the atomic pointer switch so a server
+                    // restart can distinguish a committed update from abandoned staging.
+                    receipt.prepared(next.pkg.baseCodePath);
+                    mComponentResolver.removeAllComponents(previous.pkg);
+                    resolverPackage = next.pkg;
+                    mComponentResolver.addAllComponents(next.pkg);
+                    if (!next.save()) throw new IOException("Cannot persist updated package");
+                    persisted = true;
+                    mSettings.scanPackage(packageName);
+                    BPackageSettings actual = mPackages.get(packageName);
+                    if (!mSettings.lifecycleMetadataReadable() || actual == null
+                            || !next.pkg.baseCodePath.equals(actual.pkg.baseCodePath)
+                            || !actual.getInstalled(userId) || !new File(actual.pkg.baseCodePath).isFile()) {
+                        throw new IOException("Updated package metadata could not be reloaded");
+                    }
+                    mComponentResolver.removeAllComponents(next.pkg);
+                    resolverPackage = actual.pkg;
+                    mComponentResolver.addAllComponents(actual.pkg);
+                } catch (Throwable failure) {
+                    // A crash at any point leaves package.conf referring to a complete
+                    // immutable generation. Never remove code if rollback persistence fails.
+                    if (persisted && !previous.save()) {
+                        throw new IOException("Update requires metadata recovery; both code generations retained", failure);
+                    }
+                    mPackages.put(packageName, previous);
+                    mComponentResolver.removeAllComponents(resolverPackage);
+                    if (persisted) mSettings.scanPackage(packageName);
+                    mComponentResolver.addAllComponents(mPackages.get(packageName).pkg);
+                    try { PackageUpdateStore.discard(next.pkg); }
+                    catch (IOException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+                    throw failure;
+                }
+            }
+            PackageUpdateStore.prune(next.pkg, previous.pkg);
+            for (Integer installedUser : next.getUserIds()) {
+                if (next.getInstalled(installedUser)) {
+                    try { onPackageInstalled(packageName, installedUser); }
+                    catch (Throwable observerFailure) { Slog.w(TAG, "Update observer failed after commit", observerFailure); }
+                    BUserInfo owner = sUserManager.getUserInfo(installedUser);
+                    if (owner != null) {
+                        long ownerGeneration = owner.createTime;
+                        int uid = BUserHandle.getUid(installedUser, next.appId);
+                        NexBoxCore.get().getHandler().post(() -> {
+                            com.nexbox.core.core.system.am.BActivityManagerService broadcasts =
+                                    com.nexbox.core.core.system.am.BActivityManagerService.get();
+                            try {
+                                for (String action : new String[]{Intent.ACTION_PACKAGE_REMOVED,
+                                        Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REPLACED}) {
+                                    Intent event = new Intent(action, Uri.parse("package:" + packageName))
+                                            .putExtra(Intent.EXTRA_REPLACING, true)
+                                            .putExtra(Intent.EXTRA_DATA_REMOVED, false)
+                                            .putExtra(Intent.EXTRA_UID, uid);
+                                    broadcasts.sendSystemBroadcast(event, installedUser, ownerGeneration);
+                                }
+                                broadcasts.sendSystemBroadcast(new Intent(Intent.ACTION_MY_PACKAGE_REPLACED)
+                                        .setPackage(packageName), installedUser, ownerGeneration);
+                            } catch (RuntimeException failure) {
+                                Slog.w(TAG, "Could not deliver virtual package update events", failure);
+                            }
+                        });
+                    }
+                }
+            }
         }
     }
 

@@ -125,6 +125,34 @@ Android 12+ 不等于只支持 64 位；32 位包需要支持 32 位的系统，
 - 敏感标识、认证信息、URI 参数、个人路径与坐标会脱敏；高频 DEBUG/VERBOSE 限频，并报告丢弃/恢复情况。分享前仍应检查内容。
 - ADB 使用 `adb logcat -s NexBox`；日志不自动上传，诊断目录不进入 Android 云备份或设备迁移。
 
+### Debug ADB/CLI 控制面
+
+Debug APK 提供 `scripts/nexbox-debug.ps1`，不需要读取屏幕即可查询用户/应用并执行克隆、启动停止、GMS、设备、SIM/eSIM、定位和 Xposed 调试命令。单设备自动选择，多设备传 `-Serial`；结果为单行 JSON。
+
+```powershell
+.\scripts\nexbox-debug.ps1 users list
+.\scripts\nexbox-debug.ps1 apps host-list
+.\scripts\nexbox-debug.ps1 device randomize -UserId 1 -Part all
+.\scripts\nexbox-debug.ps1 logs enable
+.\scripts\nexbox-debug.ps1 logs list -MinLevel warn -Query "GMS" -Limit 200
+.\scripts\nexbox-debug.ps1 logs export -OutputPath .\nexbox-logs.txt
+.\scripts\nexbox-debug.ps1 logs logcat -MinLevel error -Limit 500
+.\scripts\nexbox-debug.ps1 logs clear-logcat -ConfirmLogcatClear
+```
+
+`logs enable` / `logs disable` 同时绑定本地记录与 `adb logcat -s NexBox` 输出；也可用
+`logs set -CliEnabled $true`，需要独立控制时使用
+`logs set -RecordingEnabled` 或 `-AdbEnabled`。`logs clear` 清理应用内存、滚动文件和兼容日志，
+`logs list` 支持等级、标签、关键词、时间范围、数量和排序筛选，`logs export -Diagnostics $true`
+可导出历史诊断包；`logs logcat` 读取设备上 `NexBox` 标签的 Logcat 历史并可按等级、关键词筛选。
+`logs clear-logcat -ConfirmLogcatClear` 单独清空系统 Logcat 缓冲区，不清理应用内日志。
+CLI 入口本身不受日志开关或核心服务就绪状态影响，Release 不包含该入口。
+
+CLI 还覆盖批量回收空分组、克隆预检查、宿主/克隆列表筛选排序、应用选择器偏好、SIM 快捷操作、Xposed 模块汇总与配置启动，
+以及共享相册的列出、导入、预览、删除和分享。`logs history` 可检索轮转日志和崩溃历史。
+
+删除、卸载、清数据和 GMS 重置需要同时传列表返回的 `-CreateTime`。命令日志仍通过日志界面和 `adb logcat -s NexBox` 查看。
+
 设备回归可用 `-PnexboxLogTest=true` 构建独立的 `com.nexbox.app.logtest` 宿主，避免覆盖正式签名包。
 `DiagnosticRelayTest` 在该独立包中验证跨进程、原生、崩溃与导出链路；`LogScreenUiTest` 使用隔离状态。
 这些测试不安装测试克隆，克隆内部行为继续由独立测试应用负责。

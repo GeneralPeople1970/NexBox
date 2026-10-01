@@ -1,6 +1,5 @@
 package com.nexbox.app.testing
 
-import android.content.ComponentName
 import android.content.pm.ApplicationInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,11 +25,12 @@ class DebugPackageContractTest {
     }
 
     @Test
-    fun automationEntryIsPackagedButIsNotExecutedBySmokeTests() {
-        val component = ComponentName(context.packageName, "com.nexbox.app.automation.AutomationActivity")
-        val entry = context.packageManager.getActivityInfo(component, 0)
-        assertEquals(context.packageName, entry.packageName)
-        assertTrue("Debug automation component is disabled", entry.enabled)
+    fun debugCommandProviderIsPackagedButIsNotAvailableToRelease() {
+        val authority = "${context.packageName}.debug"
+        val provider = context.packageManager.resolveContentProvider(authority, 0)
+        assertTrue("Debug command provider is missing", provider != null)
+        assertEquals(context.packageName, provider?.packageName)
+        assertTrue("Debug command provider must be exported for adb shell", provider?.exported == true)
     }
 
     @Test

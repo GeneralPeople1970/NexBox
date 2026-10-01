@@ -56,9 +56,8 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.startService(intent, resolvedType, requireForeground, userId);
+            return userSpace.mActiveServices.startService(intent, resolvedType, requireForeground, userId);
         }
-        return null;
     }
 
     @Override
@@ -108,36 +107,29 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
-    public Intent sendBroadcast(Intent intent, String resolvedType, int userId) throws RemoteException {
-        List<ResolveInfo> resolves = BPackageManagerService.get().queryBroadcastReceivers(intent, GET_META_DATA, resolvedType, userId);
-
-        if (resolves != null) {
-            for (ResolveInfo resolve : resolves) {
-                if (resolve == null || resolve.activityInfo == null) {
-                    continue;
-                }
-                ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(
-                        resolve.activityInfo.packageName,
-                        resolve.activityInfo.processName,
-                        userId
-                );
-            if (processRecord == null) {
-                continue;
-            }
-            try {
-                processRecord.bActivityThread.bindApplication();
-            } catch (RemoteException e) {
-                Slog.e("BActivityManagerService", "Container operation failed", e);
-            }
-            }
-        }
-        Intent shadow = new Intent();
-        shadow.setPackage(NexBoxCore.getHostPkg());
-        shadow.setComponent(null);
-        shadow.setAction(intent.getAction());
-        return shadow;
+    public Intent sendBroadcast(Intent intent, String resolvedType, int userId) {
+        return mBroadcastManager.prepare(intent, resolvedType, null, null, null, userId);
     }
 
+    @Override
+    public Intent prepareBroadcast(Intent intent, String resolvedType, String[] permissions, String[] excludedPermissions, String[] excludedPackages, int userId) {
+        return mBroadcastManager.prepare(intent, resolvedType, permissions, excludedPermissions, excludedPackages, userId);
+    }
+
+    @Override
+    public void registerBroadcastReceiver(IBinder receiver, android.content.IntentFilter filter, String permission, int flags) throws RemoteException {
+        mBroadcastManager.registerDynamic(receiver, filter, permission, flags);
+    }
+
+    @Override
+    public void unregisterBroadcastReceiver(IBinder receiver) {
+        mBroadcastManager.unregisterDynamic(receiver);
+    }
+
+    /** Trusted in-process notifications only; never exported through AIDL. */
+    public void sendSystemBroadcast(Intent intent, int userId, long generation) {
+        mBroadcastManager.sendSystemBroadcast(intent, userId, generation);
+    }
     @Override
     public IBinder peekService(Intent intent, String resolvedType, int userId) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
@@ -228,39 +220,15 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
-    public void scheduleBroadcastReceiver(Intent intent, PendingResultData pendingResultData, int userId) throws RemoteException {
-        List<ResolveInfo> resolves = BPackageManagerService.get().queryBroadcastReceivers(intent, GET_META_DATA, null, userId);
-
-        if (resolves.isEmpty()) {
-            pendingResultData.build().finish();
-            Slog.d(TAG, "scheduleBroadcastReceiver empty");
-            return;
-        }
-        mBroadcastManager.sendBroadcast(pendingResultData);
-        for (ResolveInfo resolve : resolves) {
-            if (resolve == null || resolve.activityInfo == null) {
-                continue;
-            }
-            ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(
-                    resolve.activityInfo.packageName,
-                    resolve.activityInfo.processName,
-                    userId
-            );
-            if (processRecord != null) {
-                ReceiverData data = new ReceiverData();
-                data.intent = intent;
-                data.activityInfo = resolve.activityInfo;
-                data.data = pendingResultData;
-                processRecord.bActivityThread.scheduleReceiver(data);
-            }
-        }
+    public void scheduleBroadcastReceiver(Intent intent, PendingResultData pendingResultData, int userId) {
+        // Legacy public ingress cannot authenticate host wrappers or a host PendingResult token.
+        throw new SecurityException("Use the authenticated broadcast carrier");
     }
 
     @Override
-    public void finishBroadcast(PendingResultData data) throws RemoteException {
-        mBroadcastManager.finishBroadcast(data);
+    public void finishBroadcast(PendingResultData data) {
+        mBroadcastManager.finish(data);
     }
-
     @Override
     public String getCallingPackage(IBinder token, int userId) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
@@ -374,6 +342,14 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         if (processRecord == null)
             return null;
         return processRecord.getClientConfig();
+    }
+
+    @Override
+    public boolean stopServiceTokenIfCurrent(ComponentName className, IBinder token, int startId, int userId) {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mActiveServices) {
+            return userSpace.mActiveServices.stopServiceTokenIfCurrent(className, token, startId, userId);
+        }
     }
 
     @Override

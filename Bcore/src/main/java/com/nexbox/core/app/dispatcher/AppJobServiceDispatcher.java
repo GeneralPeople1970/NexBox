@@ -1,131 +1,101 @@
 package com.nexbox.core.app.dispatcher;
 
-import com.nexbox.core.utils.Slog;
-
 import android.app.job.JobParameters;
-import android.app.job.JobService;
 import android.content.res.Configuration;
-import android.os.PersistableBundle;
-
+import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
+import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.entity.JobRecord;
+import com.nexbox.core.fake.frameworks.BUserManager;
+import com.nexbox.core.utils.JobCompat;
+import com.nexbox.core.utils.Slog;
 import java.util.HashMap;
 import java.util.Map;
 
-import com.nexbox.core.NexBoxCore;
-import com.nexbox.core.app.BActivityThread;
-import com.nexbox.core.core.system.am.BJobManagerService;
-import com.nexbox.core.core.system.user.BUserInfo;
-import com.nexbox.core.core.system.user.IBUserManagerService;
-import com.nexbox.core.core.system.user.UserResourceNamespace;
-import com.nexbox.core.entity.JobRecord;
-import com.nexbox.core.fake.frameworks.BUserManager;
-
-
+/** Confined to the guest main thread. Instances are keyed by host identity, never guest job ID. */
 public class AppJobServiceDispatcher {
-    private static final AppJobServiceDispatcher sServiceDispatcher = new AppJobServiceDispatcher();
-    private final Map<Integer, JobRecord> mJobRecords = new HashMap<>();
-
-    public static AppJobServiceDispatcher get() {
-        return sServiceDispatcher;
-    }
-
-    public boolean onStartJob(JobParameters params) {
+    private static final AppJobServiceDispatcher INSTANCE = new AppJobServiceDispatcher();
+    private final Map<String, JobRecord> jobs = new HashMap<>();
+    private final Map<String, android.app.job.JobService> services = new HashMap<>();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    public static AppJobServiceDispatcher get() { return INSTANCE; }
+    private String key(JobRecord r) { return r.hostId + ":" + r.nonce; }
+    private String component(JobRecord r) { return r.packageName + "/" + r.mServiceInfo.name; }
+    public void dispatch(JobRecord record, JobParameters host, boolean start) {
         try {
-            if (!belongsToCurrentUser(params)) return false;
-            JobService jobService = getJobService(params.getJobId());
-            if (jobService == null)
-                return false;
-            return jobService.onStartJob(params);
-        } catch (Exception e) {
-            Slog.e("AppJobServiceDispatcher", "Container operation failed", e);
-        }
-        return false;
-    }
-
-    public boolean onStopJob(JobParameters params) {
-        if (!belongsToCurrentUser(params)) return false;
-        JobService jobService = getJobService(params.getJobId());
-        if (jobService == null)
-            return false;
-        boolean b = jobService.onStopJob(params);
-        jobService.onDestroy();
-        synchronized (mJobRecords) {
-            mJobRecords.remove(params.getJobId());
-        }
-        return b;
-    }
-
-    public void onConfigurationChanged(Configuration newConfig) {
-        for (JobRecord jobRecord : mJobRecords.values()) {
-            if (jobRecord.mJobService != null) {
-                jobRecord.mJobService.onConfigurationChanged(newConfig);
+            BUserInfo user = BUserManager.get().getService().getUserInfo(record.userId);
+            if (user == null || user.createTime != record.generation || record.userId != BActivityThread.getUserId()
+                    || !record.packageName.equals(BActivityThread.getAppPackageName())
+                    || !record.mServiceInfo.processName.equals(BActivityThread.getAppProcessName())) {
+                JobCompat.acknowledge(host, start, false);
+                return;
             }
+            String key = key(record);
+            JobRecord live = jobs.get(key);
+            if (start && live == null) {
+                record.mJobService = services.get(component(record));
+                if (record.mJobService == null) record.mJobService = NexBoxCore.currentActivityThread().createJobService(record.mServiceInfo);
+                if (record.mJobService == null) { fail(record, host, true); return; }
+                services.put(component(record), record.mJobService);
+                jobs.put(key, record);
+                live = record;
+            }
+            if (live == null) { JobCompat.acknowledge(host, start, false); return; }
+            JobParameters guest = JobCompat.restore(record, host, () -> main.post(() -> destroy(key)));
+            IBinder binder = live.mJobService.onBind(null);
+            Object service = Class.forName("android.app.job.IJobService$Stub").getMethod("asInterface", IBinder.class).invoke(null, binder);
+            Class.forName("android.app.job.IJobService").getMethod(start ? "startJob" : "stopJob", JobParameters.class).invoke(service, guest);
+        } catch (Exception failure) {
+            Slog.e("AppJobServiceDispatcher", "Guest job dispatch failed", failure);
+            fail(record, host, start);
         }
     }
-
-    public void onDestroy() {
-
-
-
-
-
+    private void fail(JobRecord record, JobParameters host, boolean start) {
+        JobCompat.acknowledge(host, start, start);
+        if (start) JobCompat.finish(host, true);
+        destroy(key(record), false);
+        try { NexBoxCore.getBJobManager().getService().finishJob(record.hostId, record.nonce, false); }
+        catch (Exception failure) { Slog.w("AppJobServiceDispatcher", "Cannot release failed job", failure); }
     }
-
-    public void onLowMemory() {
-        for (JobRecord jobRecord : mJobRecords.values()) {
-            if (jobRecord.mJobService != null) {
-                jobRecord.mJobService.onLowMemory();
-            }
-        }
-    }
-
-    public void onTrimMemory(int level) {
-        for (JobRecord jobRecord : mJobRecords.values()) {
-            if (jobRecord.mJobService != null) {
-                jobRecord.mJobService.onTrimMemory(level);
-            }
-        }
-    }
-
-    JobService getJobService(int jobId) {
-        synchronized (mJobRecords) {
-            JobRecord jobRecord = mJobRecords.get(jobId);
-            if (jobRecord != null && jobRecord.mJobService != null) {
-                return jobRecord.mJobService;
-            }
+    private void destroy(String key) { destroy(key, true); }
+    private void destroy(String key, boolean completed) {
+        JobRecord record = jobs.remove(key);
+        if (record != null) {
+            String component = component(record);
+            boolean referenced = false;
+            for (JobRecord other : jobs.values()) if (component(other).equals(component)) { referenced = true; break; }
             try {
-                JobRecord record = NexBoxCore.getBJobManager().queryJobRecord(NexBoxCore.getAppProcessName(), jobId);
-                record.mJobService = NexBoxCore.currentActivityThread().createJobService(record.mServiceInfo);
-                if (record.mJobService == null)
-                    return null;
-                mJobRecords.put(jobId, record);
-                return record.mJobService;
-            } catch (Throwable t) {
-                Slog.e("AppJobServiceDispatcher", "Container operation failed", t);
+                if (!referenced) {
+                    android.app.job.JobService service = services.remove(component);
+                    if (service != null) service.onDestroy();
+                }
+            } finally {
+                try { NexBoxCore.getBJobManager().getService().finishJob(record.hostId, record.nonce, completed); }
+                catch (Exception failure) { Slog.w("AppJobServiceDispatcher", "Job completion registry unavailable", failure); }
             }
-            return null;
         }
     }
-
-    /** Check before looking up jobId: an old OS callback must not reuse a new user's cache. */
-    private boolean belongsToCurrentUser(JobParameters params) {
-        if (params == null) return false;
+    public void dispatchEvent(JobRecord record, JobParameters host, android.app.job.JobWorkItem work, String event) {
+        JobRecord live = jobs.get(key(record));
+        if (live == null) return;
         try {
-            PersistableBundle extras = params.getExtras();
-            int userId = BActivityThread.getUserId();
-            if (extras == null || !NexBoxCore.getHostPkg().equals(
-                    extras.getString(BJobManagerService.EXTRA_JOB_OWNER))) return false;
-            long generation = extras.getLong(BJobManagerService.EXTRA_JOB_USER_GENERATION, 0L);
-            if (!UserResourceNamespace.validOwner(extras.getInt(BJobManagerService.EXTRA_JOB_USER_ID, -1),
-                    generation, userId)) return false;
-            // This code runs in the guest process; only the real user service's snapshot
-            // is authoritative, never the guest's empty server-side singleton.
-            IBUserManagerService users = BUserManager.get().getService();
-            if (users == null) return false;
-            BUserInfo current = users.getUserInfo(userId);
-            return current != null && current.id == userId && current.createTime == generation;
-        } catch (Exception ignored) {
-            // A failed identity read cannot authorize dispatch into a possibly reused user.
-            return false;
-        }
+            JobParameters guest = JobCompat.restore(record, host, () -> main.post(() -> destroy(key(record))));
+            Object service = Class.forName("android.app.job.IJobService$Stub").getMethod("asInterface", IBinder.class)
+                    .invoke(null, live.mJobService.onBind(null));
+            Class<?> contract = Class.forName("android.app.job.IJobService");
+            if ("onNetworkChanged".equals(event)) contract.getMethod(event, JobParameters.class).invoke(service, guest);
+            else if ("getTransferredDownloadBytes".equals(event) || "getTransferredUploadBytes".equals(event)) {
+                contract.getMethod(event, JobParameters.class, android.app.job.JobWorkItem.class).invoke(service, guest, work);
+            } else throw new UnsupportedOperationException("Unknown job event " + event);
+        } catch (Exception failure) { Slog.w("AppJobServiceDispatcher", "Cannot deliver job event " + event, failure); }
     }
+    public void onConfigurationChanged(Configuration config) {
+        for (android.app.job.JobService service : services.values()) service.onConfigurationChanged(config);
+    }
+    public void onLowMemory() { for (android.app.job.JobService service : services.values()) service.onLowMemory(); }
+    public void onTrimMemory(int level) { for (android.app.job.JobService service : services.values()) service.onTrimMemory(level); }
+    public void onDestroy() { for (String key : new java.util.ArrayList<>(jobs.keySet())) destroy(key); }
 }

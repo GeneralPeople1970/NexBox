@@ -59,10 +59,11 @@ class GmsRepository {
     }
 
     fun wipeGms(
-        userID: Int,
+        target: CloneTarget,
         mUpdateInstalledLiveData: MutableLiveData<GmsInstallBean>
     ) {
-        val isSuccess = wipeCore(userID)
+        val userID = target.userId
+        val isSuccess = resetCore(target)
 
         val installedNow = NexBoxCore.get().isInstallGms(userID)
         val hasTracesNow = NexBoxCore.get().hasGmsTraces(userID)
@@ -99,7 +100,7 @@ class GmsRepository {
         }
     }
 
-    fun clearGmsData(userID: Int): Boolean = wipeCore(userID)
+    fun resetGmsEnvironment(target: CloneTarget): Boolean = resetCore(target)
 
     private fun installCore(userId: Int) = NexLog.trace("GMS", "install", "userId=$userId") { operation ->
         NexBoxCore.get().installGms(userId).also {
@@ -109,7 +110,8 @@ class GmsRepository {
     private fun uninstallCore(userId: Int) = NexLog.trace("GMS", "uninstall", "userId=$userId") { operation ->
         NexBoxCore.get().uninstallGms(userId).also { operation.finish(it) }
     }
-    private fun wipeCore(userId: Int) = NexLog.trace("GMS", "resetComponentData", "userId=$userId") { operation ->
-        NexBoxCore.get().wipeGms(userId).also { operation.finish(it) }
+    private fun resetCore(target: CloneTarget) = NexLog.trace("GMS", "resetEnvironment",
+        "userId=${target.userId} generation=${target.createTime}") { operation ->
+        NexBoxCore.get().resetGmsEnvironmentIfMatches(target.userId, target.createTime).also { operation.finish(it) }
     }
 }

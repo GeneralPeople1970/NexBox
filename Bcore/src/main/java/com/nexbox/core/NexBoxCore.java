@@ -674,8 +674,8 @@ public class NexBoxCore extends ClientConfiguration {
         return !GmsCore.isInstalledGoogleService(userId);
     }
 
-    public boolean wipeGms(int userId) {
-        return GmsCore.wipeGApps(userId);
+    public boolean resetGmsEnvironmentIfMatches(int userId, long userCreateTime) {
+        return GmsCore.resetGmsEnvironmentIfMatches(userId, userCreateTime);
     }
 
     

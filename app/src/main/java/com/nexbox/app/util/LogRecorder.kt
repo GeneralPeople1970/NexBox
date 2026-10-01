@@ -67,6 +67,7 @@ internal class LogRecorder(
 
     fun setRecordingEnabled(enabled: Boolean) = updateSettings { it.copy(recordingEnabled = enabled) }
     fun setAdbEnabled(enabled: Boolean) = updateSettings { it.copy(adbEnabled = enabled) }
+    fun setDebugEnabled(enabled: Boolean) = updateSettings { LogSettings(enabled, enabled) }
 
     private fun updateSettings(update: (LogSettings) -> LogSettings): Boolean = synchronized(lock) {
         val next = update(mutableSettings.value)

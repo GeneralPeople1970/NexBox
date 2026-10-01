@@ -6,6 +6,7 @@ import android.text.TextUtils;
 import android.webkit.MimeTypeMap;
 
 import java.io.File;
+import java.util.List;
 
 import com.nexbox.core.NexBoxCore;
 
@@ -19,6 +20,7 @@ public final class NexBoxMediaContract {
 
     public static final String ROOT_IMAGES = "DCIM/NexBox/";
     public static final String ROOT_VIDEOS = "Movies/NexBox/";
+    public static final String ROOT_DOWNLOADS = "Download/";
     static final String LEGACY_ROOT_IMAGES = "DCIM/NexBoxGallery/";
     static final String LEGACY_ROOT_VIDEOS = "Movies/NexBoxGallery/";
 
@@ -146,7 +148,7 @@ public final class NexBoxMediaContract {
         if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) {
             return ROOT_VIDEOS;
         }
-        return ROOT_IMAGES;
+        return mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE ? ROOT_IMAGES : ROOT_DOWNLOADS;
     }
 
     public static boolean isSupportedMime(String mimeType) {
@@ -154,26 +156,43 @@ public final class NexBoxMediaContract {
     }
 
     public static boolean isImagesUri(Uri uri) {
-        return uri != null
-                && uri.getPathSegments().size() >= 3
-                && isMediaVolume(uri.getPathSegments().get(0))
-                && "images".equals(uri.getPathSegments().get(1))
-                && "media".equals(uri.getPathSegments().get(2));
+        return matchesCollection(uri, "images", "media");
     }
 
     public static boolean isVideosUri(Uri uri) {
-        return uri != null
-                && uri.getPathSegments().size() >= 3
-                && isMediaVolume(uri.getPathSegments().get(0))
-                && "video".equals(uri.getPathSegments().get(1))
-                && "media".equals(uri.getPathSegments().get(2));
+        return matchesCollection(uri, "video", "media");
     }
 
     public static boolean isFilesUri(Uri uri) {
-        return uri != null
-                && uri.getPathSegments().size() >= 2
-                && isMediaVolume(uri.getPathSegments().get(0))
-                && "file".equals(uri.getPathSegments().get(1));
+        return matchesCollection(uri, "file");
+    }
+
+    public static boolean isDownloadsUri(Uri uri) {
+        return matchesCollection(uri, "downloads");
+    }
+
+    public static boolean isSupportedCollectionUri(Uri uri) {
+        return isImagesUri(uri) || isVideosUri(uri) || isFilesUri(uri) || isDownloadsUri(uri);
+    }
+
+    private static boolean matchesCollection(Uri uri, String... collection) {
+        if (uri == null || !"content".equals(uri.getScheme()) || uri.getFragment() != null) return false;
+        String authority = uri.getAuthority();
+        if (!PUBLIC_AUTHORITY.equals(authority) && !getPrivateAuthority().equals(authority)) return false;
+        List<String> path = uri.getPathSegments();
+        int collectionSize = collection.length + 1;
+        if ((path.size() != collectionSize && path.size() != collectionSize + 1)
+                || !isMediaVolume(path.get(0))) return false;
+        for (int index = 0; index < collection.length; index++) {
+            if (!collection[index].equals(path.get(index + 1))) return false;
+        }
+        if (path.size() == collectionSize) return true;
+        String id = path.get(collectionSize);
+        if (id.isEmpty()) return false;
+        for (int index = 0; index < id.length(); index++) {
+            if (id.charAt(index) < '0' || id.charAt(index) > '9') return false;
+        }
+        return getIdFromUri(uri) > 0;
     }
 
     public static long getIdFromUri(Uri uri) {
@@ -189,6 +208,10 @@ public final class NexBoxMediaContract {
 
     private static boolean isMediaVolume(String volume) {
         return EXTERNAL_VOLUME.equals(volume) || "external_primary".equals(volume) || "internal".equals(volume);
+    }
+
+    public static Uri buildPublicDownloadsUri() {
+        return MediaStore.Downloads.getContentUri(EXTERNAL_VOLUME);
     }
 
     public static Uri buildPublicCollectionUri(int mediaType) {

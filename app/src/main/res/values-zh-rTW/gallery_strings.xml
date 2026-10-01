@@ -6,6 +6,7 @@
     <string name="gallery_preview_failed">無法預覽此媒體檔案</string>
     <string name="gallery_video_failed">無法播放此影片</string>
     <string name="gallery_selected_count">已選 %1$d 項</string>
+    <string name="gallery_picker_selection_count">已選 %1$d 項，最多 %2$d 項</string>
     <string name="gallery_select_all">全選</string>
     <string name="gallery_clear_selection">取消全選</string>
     <string name="gallery_select">選取</string>

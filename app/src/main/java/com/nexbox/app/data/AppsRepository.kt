@@ -68,6 +68,15 @@ class AppsRepository {
 
     fun isHostPreviewEmpty(): Boolean = synchronized(metadataLock) { hostPreview.isEmpty() }
 
+    /**
+     * Debug/automation callers need the same host snapshot as the picker, but must not
+     * decode or expose icons.  The caller is responsible for running a fresh scan first.
+     */
+    fun hostPreviewSnapshot(): List<InstalledAppBean> = synchronized(metadataLock) {
+        check(isHostPreviewLoaded()) { "Host application list needs a fresh scan" }
+        hostPreview.toList()
+    }
+
     /** Invalidation never waits for an APK scan or icon decoder. */
     fun invalidateHostPreview() = synchronized(metadataLock) {
         hostVersion.invalidate()
@@ -93,8 +102,11 @@ class AppsRepository {
 
     fun onTrimMemory(level: Int) {
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> icons.trimTo(0)
+            // UI_HIDDEN signals a visibility change, not memory pressure. Retain a small
+            // warm cache for returning from a guest or the system permission screen.
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> icons.trimTo(icons.maxBytes / 2)
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> icons.trimTo(icons.maxBytes / 2)
         }
     }

@@ -36,6 +36,13 @@ class FakeLocationRepository internal constructor(
     fun clearGlobalLocation(userId: Int, expectedCreateTime: Long? = null): Boolean =
         userId >= 0 && updateUser(userId, point = null, enabled = false, expectedIdentity = expectedCreateTime) >= 0
 
+    /** Saving an editor draft must not implicitly enable a previously disabled group. */
+    fun saveGlobalPoint(userId: Int, createTime: Long, latitude: Double, longitude: Double): Boolean {
+        val point = FakeLocationPoint(latitude, longitude)
+        return userId >= 0 && createTime > 0L && point.isValid &&
+            updateUser(userId, point, enabled = null, expectedIdentity = createTime) >= 0
+    }
+
     /** Restores both inherited and independent saved locations without changing either setting. */
     fun reconcileLocations(userId: Int, createTime: Long): Boolean =
         userId >= 0 && createTime > 0L && updateUser(userId, point = null, enabled = null,
@@ -89,6 +96,15 @@ class FakeLocationRepository internal constructor(
         if (userId < 0 || packageName.isBlank() || createTime <= 0L || !point.isValid) return false
         return updateUser(userId, point = null, enabled = null, expectedIdentity = createTime,
             appUpdate = AppLocationUpdate(packageName, point, enabled = true)) >= 0
+    }
+
+    /** An edited app point becomes independent while retaining its current enable/scope state. */
+    fun saveAppPoint(userId: Int, packageName: String, createTime: Long,
+                     latitude: Double, longitude: Double): Boolean {
+        val point = FakeLocationPoint(latitude, longitude)
+        return userId >= 0 && packageName.isNotBlank() && createTime > 0L && point.isValid &&
+            updateUser(userId, point = null, enabled = null, expectedIdentity = createTime,
+                appUpdate = AppLocationUpdate(packageName, point)) >= 0
     }
 
     /** Keep the coordinate and an explicit disabled override instead of falling back to the group. */

@@ -4,6 +4,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.Binder;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -17,6 +18,8 @@ import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.system.pm.IBPackageManagerService;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.fake.frameworks.BPackageManager;
+import com.nexbox.core.fake.frameworks.BAccountManager;
+import com.nexbox.core.core.system.accounts.IBAccountManagerService;
 import com.nexbox.core.utils.Slog;
 
 /** Manifest + host grants, with narrow Google exceptions backed by enabled virtual data sources. */
@@ -47,8 +50,30 @@ final class GuestPermissionChecks {
         String[] types = new String[parameters.length];
         for (int i = 0; i < parameters.length; i++) types[i] = parameters[i].getName();
         PermissionCheckPolicy.Layout layout = PermissionCheckPolicy.layout(backend, method.getName(), types);
+        if (layout.permission >= 0 && "android.permission.ACCOUNT_MANAGER".equals(args[layout.permission])) {
+            Slog.d(TAG, "action=accountPermission backend=" + backend + " method=" + method.getName()
+                    + " requestedPid=" + (layout.pid < 0 ? -1 : args[layout.pid])
+                    + " requestedUid=" + (layout.uid < 0 ? -1 : args[layout.uid])
+                    + " binderPid=" + Binder.getCallingPid() + " binderUid=" + Binder.getCallingUid());
+        }
         AppConfig configuration = NexBoxCore.getAppConfig();
         if (configuration == null || !NexBoxCore.get().isGuestProcess()) return invokeOriginal(service, method, args);
+        if (backend == PermissionCheckPolicy.Backend.ACTIVITY
+                && layout.permission >= 0 && layout.pid >= 0 && layout.uid >= 0
+                && "android.permission.ACCOUNT_MANAGER".equals(args[layout.permission])
+                && args[layout.pid] instanceof Integer && args[layout.uid] instanceof Integer) {
+            int callerPid = (Integer) args[layout.pid];
+            int callerUid = (Integer) args[layout.uid];
+            // Only a live incoming Binder call from our account-service process qualifies.
+            // Sharing the host UID alone is insufficient: every guest has that Linux UID.
+            if (callerPid != Process.myPid() && callerPid == Binder.getCallingPid()
+                    && callerUid == Binder.getCallingUid() && callerUid == NexBoxCore.getHostUid()) {
+                IBAccountManagerService accounts = BAccountManager.get().getService();
+                if (accounts != null && accounts.isAccountServiceProcess(callerPid, callerUid)) {
+                    return PackageManager.PERMISSION_GRANTED;
+                }
+            }
+        }
         PermissionCheckPolicy.Identity identity = new PermissionCheckPolicy.Identity(
                 configuration.packageName, configuration.buid, configuration.userId,
                 NexBoxCore.getHostPkg(), NexBoxCore.getHostUid(), NexBoxCore.getHostUserId(), Process.myPid());

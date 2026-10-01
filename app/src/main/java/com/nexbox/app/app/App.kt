@@ -80,7 +80,11 @@ class App : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         InjectionUtil.trimAppIcons(level)
-        NexLog.w("App", "stage=memoryPressure level=$level")
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            NexLog.d("App", "stage=uiHidden")
+        } else {
+            NexLog.w("App", "stage=memoryPressure level=$level")
+        }
     }
 
     override fun onLowMemory() {

@@ -34,6 +34,7 @@ public class NexBoxSystem {
     private static NexBoxSystem sNexBoxSystem;
     private final List<ISystemService> mServices = new ArrayList<>();
     private final static AtomicBoolean isStartup = new AtomicBoolean(false);
+    private RuntimeException mStartupFailure;
 
     public static NexBoxSystem getSystem() {
         if (sNexBoxSystem == null) {
@@ -46,11 +47,24 @@ public class NexBoxSystem {
         return sNexBoxSystem;
     }
 
-    public void startup() {
-        if (isStartup.getAndSet(true))
-            return;
+    public synchronized void startup() {
+        if (isStartup.get()) return;
+        if (mStartupFailure != null) throw mStartupFailure;
+        try {
+            startServices();
+            isStartup.set(true);
+        } catch (RuntimeException failure) {
+            // A second caller must not mistake a partial startup/recovery for readiness,
+            // or replay the already-started services and their storage mutations.
+            mStartupFailure = failure;
+            throw failure;
+        }
+    }
+
+    private void startServices() {
         BEnvironment.load();
 
+        mServices.add(BProcessManagerService.get());
         mServices.add(BPackageManagerService.get());
         mServices.add(BUserManagerService.get());
         mServices.add(BActivityManagerService.get());
@@ -58,7 +72,6 @@ public class NexBoxSystem {
         mServices.add(BStorageManagerService.get());
         mServices.add(BPackageInstallerService.get());
 
-        mServices.add(BProcessManagerService.get());
         mServices.add(BAccountManagerService.get());
         mServices.add(BLocationManagerService.get());
         mServices.add(BNotificationManagerService.get());

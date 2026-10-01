@@ -39,6 +39,7 @@ data class ApkCloneImportState(
 /** Injectable synchronous operations keep regression fixtures away from real sandbox users. */
 internal interface ApkCloneImportOperations {
     fun captureTarget(userId: Int): CloneTarget
+    fun captureDefaultTarget(): CloneTarget
     fun validateTarget(target: CloneTarget)
     fun prepare(source: String): CloneInstallSource
     fun requiresNewUser(source: CloneInstallSource, target: CloneTarget): Boolean
@@ -49,6 +50,7 @@ internal interface ApkCloneImportOperations {
 
 private object DefaultApkCloneImportOperations : ApkCloneImportOperations {
     override fun captureTarget(userId: Int) = CloneInstallCoordinator.captureTarget(userId)
+    override fun captureDefaultTarget() = CloneInstallCoordinator.captureDefaultTarget()
     override fun validateTarget(target: CloneTarget) = CloneInstallCoordinator.validateTarget(target)
     override fun prepare(source: String) = prepareCloneSource(source)
     override fun requiresNewUser(source: CloneInstallSource, target: CloneTarget) =
@@ -89,8 +91,9 @@ class ApkCloneImportViewModel internal constructor(
         viewModelScope.launch {
             if (selectedTarget == null) {
                 try {
-                    // No active selection means user 0, not whichever user happens to sort first.
-                    val target = withContext(ioDispatcher) { operations.captureTarget(0) }
+                    // Retain an existing user 0; otherwise select genuinely unused storage,
+                    // never an arbitrary existing group or an orphaned user-0 directory.
+                    val target = withContext(ioDispatcher) { operations.captureDefaultTarget() }
                     mutableState.value = mutableState.value.copy(target = target)
                 } catch (e: CancellationException) {
                     throw e

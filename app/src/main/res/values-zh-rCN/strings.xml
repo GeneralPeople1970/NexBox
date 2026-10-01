@@ -52,9 +52,9 @@
     <string name="disable_gms">关闭服务</string>
     <string name="disable_gms_hint">清除当前 Google 服务环境？相关数据将被清空。</string>
     <string name="wipe_gms">重置环境</string>
-    <string name="wipe_gms_hint">停止并清空此分组内 Google Play 服务及相关组件的数据。已安装的应用、其他应用数据和用户分组均会保留。</string>
-    <string name="gms_reset_success">谷歌服务数据已重置</string>
-    <string name="gms_reset_failed">谷歌服务数据重置失败</string>
+    <string name="wipe_gms_hint">停止此分组内的 Google 服务，清除此分组的 Google 账号、登录令牌及相关组件数据。\n\n保留分组、已安装的应用及其他应用数据，不影响真机账号。重置后需在容器内重新登录。</string>
+    <string name="gms_reset_success">谷歌服务环境已重置</string>
+    <string name="gms_reset_failed">谷歌服务环境重置未完成，部分数据可能已清除。</string>
     <!-- 应用管理与冷冻 -->
     <string name="module_setting">Xposed 模块</string>
     <string name="hide_root">隐藏 Root</string>

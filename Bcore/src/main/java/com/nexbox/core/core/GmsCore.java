@@ -219,12 +219,19 @@ public class GmsCore {
         InstallResult installResult;
         try {
             batch = new InstallBatch(userId);
+            for (String required : new String[]{GMS_PKG, VENDING_PKG}) {
+                if (isInstalledChecked(required, userId)) continue;
+                ApplicationInfo source = NexBoxCore.getPackageManager().getApplicationInfo(required, 0);
+                if (source == null || !source.enabled || source.sourceDir == null) {
+                    throw new IllegalStateException("Required Google component is unavailable: " + required);
+                }
+            }
             installResult = installPackages(googleApps, batch);
             if (installResult.success) {
                 batch.requireCurrentUser();
-                if (!isInstalledChecked(GMS_PKG, userId)) {
+                if (!isInstalledChecked(GMS_PKG, userId) || !isInstalledChecked(VENDING_PKG, userId)) {
                     installResult = new InstallResult().installError(GMS_PKG,
-                            "Google Play services is not available in the host installation");
+                            "Google Play services and Play Store must both be installed in this profile");
                 } else {
                     batch.requireCurrentUser();
                     if (batch.userCreateTime <= 0) {
@@ -255,32 +262,17 @@ public class GmsCore {
     }
 
     public static boolean hasGmsTraces(int userId) {
-        NexBoxCore nexBoxCore = NexBoxCore.get();
-
-        for (String pkg : GOOGLE_SERVICE) {
-            try {
-                if (nexBoxCore.isInstalled(pkg, userId)) {
-                    return true;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-
+        if (userId < 0) return false;
         try {
-            List<PackageInfo> installed = nexBoxCore.getInstalledPackages(0, userId);
-            for (PackageInfo pi : installed) {
-                if (pi == null || pi.packageName == null) {
-                    continue;
-                }
-                String pkg = pi.packageName;
-                if (isGmsEnvironmentComponent(pkg)) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
+            // The server checks raw component install flags and residual virtual accounts;
+            // it does not need host AccountManager access or lossy display package metadata.
+            IBUserManagerService users = userServiceChecked();
+            BUserInfo user = users.getUserInfo(userId);
+            return user != null && user.createTime > 0
+                    && users.hasGmsEnvironmentIfMatches(userId, user.createTime);
+        } catch (Exception failure) {
+            throw new IllegalStateException("Could not read Google environment state", failure);
         }
-
-        return false;
     }
 
     /** Only the service environment, not unrelated Google apps such as Photos or Chrome. */
@@ -290,33 +282,15 @@ public class GmsCore {
                 || packageName.startsWith(GMS_PKG + ".dynamite_"));
     }
 
-    /** Clear only this profile's installed GMS component data; keep all APKs and the profile. */
-    public static boolean wipeGApps(int userId) {
+    /** Confirmed reset of one captured profile lifetime; never rebind a reused numeric id. */
+    public static boolean resetGmsEnvironmentIfMatches(int userId, long userCreateTime) {
+        if (userId < 0 || userCreateTime <= 0) return false;
         try {
-            IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
-            IBUserManagerService users = BUserManager.get().getService();
-            if (packages == null || users == null) {
-                Slog.w(TAG, "GMS reset failed: container services are unavailable");
-                return false;
-            }
-            BUserInfo user = users.getUserInfo(userId);
-            if (user == null) return false;
-            List<PackageInfo> installed = packages.getInstalledPackages(0, userId);
-            if (installed == null) return false;
-            boolean success = true;
-            for (PackageInfo entry : installed) {
-                if (entry == null || !isGmsEnvironmentComponent(entry.packageName)) continue;
-                // The server validates the generation and stops these package processes
-                // under the install lock before deleting/recreating their private data.
-                if (!packages.clearPackageIfMatches(entry.packageName, userId, user.createTime)) {
-                    Slog.w(TAG, "GMS reset failed for " + entry.packageName + " userId=" + userId);
-                    success = false;
-                }
-            }
-            BUserInfo current = users.getUserInfo(userId);
-            return success && current != null && current.createTime == user.createTime;
+            // A lost reply may follow a partial reset, so this mutation is not retried.
+            return userServiceChecked().resetGmsEnvironmentIfMatches(userId, userCreateTime);
         } catch (Exception error) {
-            Slog.e(TAG, "Could not reset Google service component data for userId=" + userId, error);
+            Slog.e(TAG, "Could not confirm Google environment reset for userId=" + userId
+                    + " generation=" + userCreateTime, error);
             return false;
         }
     }
@@ -337,6 +311,7 @@ public class GmsCore {
     }
 
     public static boolean isInstalledGoogleService(int userId) {
-        return NexBoxCore.get().isInstalled(GMS_PKG, userId);
+        return NexBoxCore.get().isInstalled(GMS_PKG, userId)
+                && NexBoxCore.get().isInstalled(VENDING_PKG, userId);
     }
 }

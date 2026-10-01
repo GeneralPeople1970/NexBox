@@ -6,6 +6,7 @@
     <string name="gallery_preview_failed">Could not preview this media</string>
     <string name="gallery_video_failed">Could not play this video</string>
     <string name="gallery_selected_count">%1$d selected</string>
+    <string name="gallery_picker_selection_count">%1$d selected, up to %2$d</string>
     <string name="gallery_select_all">Select all</string>
     <string name="gallery_clear_selection">Deselect all</string>
     <string name="gallery_select">Select</string>

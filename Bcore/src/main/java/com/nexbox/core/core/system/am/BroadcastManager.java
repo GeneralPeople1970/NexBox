@@ -1,148 +1,525 @@
 package com.nexbox.core.core.system.am;
 
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.PermissionInfo;
+import android.content.pm.ResolveInfo;
+import android.os.Binder;
+import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
-import android.os.Message;
-
+import android.os.Parcel;
+import android.os.RemoteException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.core.system.BProcessManagerService;
+import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.pm.BPackage;
-import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.pm.BPackageSettings;
+import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.pm.PackageMonitor;
+import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.entity.am.PendingResultData;
-import com.nexbox.core.proxy.ProxyBroadcastReceiver;
+import com.nexbox.core.entity.am.ReceiverData;
 import com.nexbox.core.utils.Slog;
 
-
-public class BroadcastManager implements PackageMonitor {
-    public static final String TAG = "BroadcastManager";
-
+/** Owns host carrier results and individual virtual receiver lifetimes. */
+public final class BroadcastManager implements PackageMonitor {
     public static final int TIMEOUT = 9000;
+    private static BroadcastManager instance;
+    private final BPackageManagerService packages;
+    private final Handler timer = new Handler(Looper.getMainLooper());
+    private final Handler dispatch;
+    private final String carrierAction = NexBoxCore.getHostPkg() + ".broadcast." + UUID.randomUUID();
+    private final Map<String, Request> tickets = new HashMap<>();
+    private final Map<String, List<BroadcastReceiver>> registrations = new HashMap<>();
+    private final Map<IBinder, Dynamic> dynamic = new HashMap<>();
+    private final Map<IBinder, Delivery> deliveries = new HashMap<>();
 
-    public static final int MSG_TIME_OUT = 1;
-
-    private static BroadcastManager sBroadcastManager;
-
-    private final BActivityManagerService mAms;
-    private final BPackageManagerService mPms;
-    private final Map<String, List<BroadcastReceiver>> mReceivers = new HashMap<>();
-    private final Map<String, PendingResultData> mReceiversData = new HashMap<>();
-
-    private final Handler mHandler = new Handler(Looper.getMainLooper()) {
-        @Override
-        public void handleMessage(Message msg) {
-            super.handleMessage(msg);
-            switch (msg.what) {
-                case MSG_TIME_OUT:
-                    try {
-                        PendingResultData data = (PendingResultData) msg.obj;
-                        data.build().finish();
-                        Slog.d(TAG, "Timeout Receiver: " + data);
-                    } catch (Throwable ignore) {
-                    }
-                    break;
-            }
-        }
-    };
-
-    public static BroadcastManager startSystem(BActivityManagerService ams, BPackageManagerService pms) {
-        if (sBroadcastManager == null) {
-            synchronized (BroadcastManager.class) {
-                if (sBroadcastManager == null) {
-                    sBroadcastManager = new BroadcastManager(ams, pms);
-                }
-            }
-        }
-        return sBroadcastManager;
+    public static synchronized BroadcastManager startSystem(BActivityManagerService ams, BPackageManagerService pm) {
+        if (instance == null) instance = new BroadcastManager(pm);
+        return instance;
     }
 
-    public BroadcastManager(BActivityManagerService ams, BPackageManagerService pms) {
-        mAms = ams;
-        mPms = pms;
+    private BroadcastManager(BPackageManagerService pm) {
+        packages = pm;
+        HandlerThread thread = new HandlerThread("NexBoxBroadcasts");
+        thread.start();
+        dispatch = new Handler(thread.getLooper());
     }
 
     public void startup() {
-        mPms.addPackageMonitor(this);
-        List<BPackageSettings> bPackageSettings = mPms.getBPackageSettings();
-        for (BPackageSettings bPackageSetting : bPackageSettings) {
-            BPackage bPackage = bPackageSetting.pkg;
-            registerPackage(bPackage);
+        BroadcastReceiver carrier = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                Request request;
+                synchronized (BroadcastManager.this) { request = tickets.remove(intent.getStringExtra("ticket")); }
+                if (request == null || !valid(request.userId, request.generation)
+                        || request.origin == null || !live(request.origin)) return;
+                enqueue(request, new PendingResultData(goAsync()), null);
+            }
+        };
+        Context context = NexBoxCore.getContext();
+        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(carrier, new IntentFilter(carrierAction), Context.RECEIVER_NOT_EXPORTED);
+        else context.registerReceiver(carrier, new IntentFilter(carrierAction));
+        packages.addPackageMonitor(this);
+        for (BPackageSettings setting : packages.getBPackageSettings()) dispatch.post(() -> refreshPackage(setting.pkg.packageName));
+    }
+
+    private boolean valid(int userId, long generation) {
+        BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+        return user != null && generation > 0 && user.createTime == generation;
+    }
+
+    private ProcessRecord caller() {
+        ProcessRecord process = BProcessManagerService.get().findProcessByPid(Binder.getCallingPid());
+        if (Binder.getCallingUid() != NexBoxCore.getHostUid() || process == null || !live(process)) throw new SecurityException("Invalid broadcast caller");
+        return process;
+    }
+
+    private boolean live(ProcessRecord process) {
+        return process.bActivityThread != null && process.bActivityThread.asBinder().isBinderAlive()
+                && BProcessManagerService.get().findProcessByPid(process.pid) == process
+                && valid(process.userId, process.userGeneration)
+                && packages.getPackageInfo(process.getPackageName(), 0, process.userId) != null;
+    }
+
+    public Intent prepare(Intent intent, String type, String[] permissions, String[] excludedPermissions, String[] excludedPackages, int userId) {
+        ProcessRecord sender = caller();
+        if (userId != sender.userId || intent == null) throw new SecurityException("Broadcast user mismatch");
+        if (isProtected(intent.getAction())) throw new SecurityException("Protected broadcast");
+        Request request = new Request(intent, type, permissions, sender.userId, sender.userGeneration, sender.getPackageName(), excludedPermissions, excludedPackages);
+        request.origin = sender;
+        String ticket = UUID.randomUUID().toString();
+        synchronized (this) {
+            if (tickets.size() >= 256) throw new IllegalStateException("Too many pending broadcasts");
+            tickets.put(ticket, request);
+        }
+        timer.postDelayed(() -> { synchronized (BroadcastManager.this) { tickets.remove(ticket); } }, TIMEOUT);
+        return new Intent(carrierAction).setPackage(NexBoxCore.getHostPkg()).putExtra("ticket", ticket);
+    }
+
+    private boolean isProtected(String action) {
+        try {
+            Object pm = Class.forName("android.app.AppGlobals").getMethod("getPackageManager").invoke(null);
+            return Boolean.TRUE.equals(Class.forName("android.content.pm.IPackageManager")
+                    .getMethod("isProtectedBroadcast", String.class).invoke(pm, action));
+        } catch (ReflectiveOperationException failure) {
+            throw new SecurityException("Cannot verify broadcast protection", failure);
         }
     }
 
-    private void registerPackage(BPackage bPackage) {
-        synchronized (mReceivers) {
-            Slog.d(TAG, "register: " + bPackage.packageName + ", size: " + bPackage.receivers.size());
-            for (BPackage.Activity receiver : bPackage.receivers) {
-                List<BPackage.ActivityIntentInfo> intents = receiver.intents;
-                for (BPackage.ActivityIntentInfo intent : intents) {
-                    ProxyBroadcastReceiver proxyBroadcastReceiver = new ProxyBroadcastReceiver();
-                    NexBoxCore.getContext().registerReceiver(proxyBroadcastReceiver, intent.intentFilter, Context.RECEIVER_EXPORTED);
-                    addReceiver(bPackage.packageName, proxyBroadcastReceiver);
+    public void registerDynamic(IBinder binder, IntentFilter filter, String permission, int flags) throws RemoteException {
+        ProcessRecord process = caller();
+        if (binder == null || filter == null) throw new IllegalArgumentException("Missing receiver");
+        synchronized (this) {
+            Dynamic current = dynamic.get(binder);
+            if (current != null) {
+                if (current.owner != process) throw new SecurityException("Receiver owner mismatch");
+                for (Filter previous : current.filters) {
+                    if (previous.flags == flags && Objects.equals(previous.permission, permission)
+                            && sameFilter(previous.intent, filter)) return;
                 }
+                if (current.filters.size() >= 128) throw new IllegalStateException("Too many receiver filters");
+                current.filters.add(new Filter(filter, permission, flags));
+                return;
+            }
+            Dynamic registration = new Dynamic(binder, process);
+            registration.filters.add(new Filter(filter, permission, flags));
+            registration.death = () -> { synchronized (BroadcastManager.this) { dynamic.remove(binder); } };
+            binder.linkToDeath(registration.death, 0);
+            dynamic.put(binder, registration);
+        }
+    }
+
+    private static boolean sameFilter(IntentFilter first, IntentFilter second) {
+        Parcel a = Parcel.obtain();
+        Parcel b = Parcel.obtain();
+        try {
+            first.writeToParcel(a, 0);
+            second.writeToParcel(b, 0);
+            return Arrays.equals(a.marshall(), b.marshall());
+        } finally {
+            a.recycle();
+            b.recycle();
+        }
+    }
+
+    public void unregisterDynamic(IBinder binder) {
+        ProcessRecord process = caller();
+        synchronized (this) {
+            Dynamic registration = dynamic.get(binder);
+            if (registration != null && registration.owner != process) throw new SecurityException("Receiver owner mismatch");
+            dynamic.remove(binder);
+            if (registration != null) binder.unlinkToDeath(registration.death, 0);
+        }
+    }
+
+    private boolean hasPermission(String packageName, String permission, int userId) {
+        if (permission == null) return true;
+        PackageInfo info = packages.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
+        if (info == null || info.requestedPermissions == null || !Arrays.asList(info.requestedPermissions).contains(permission)) return false;
+        PermissionInfo platformPermission = null;
+        try {
+            platformPermission = NexBoxCore.getPackageManager().getPermissionInfo(permission, 0);
+            if (NexBoxCore.getPackageManager().checkPermission(permission, NexBoxCore.getHostPkg()) == PackageManager.PERMISSION_GRANTED) return true;
+            if ("android".equals(platformPermission.packageName)) return false;
+        } catch (PackageManager.NameNotFoundException virtualPermission) {
+            // Permissions owned solely by an installed virtual package are checked below.
+        }
+        for (BPackageSettings owner : packages.getBPackageSettings()) {
+            if (!owner.getInstalled(userId)) continue;
+            PackageInfo issuer = packages.getPackageInfo(owner.pkg.packageName,
+                    PackageManager.GET_PERMISSIONS | PackageManager.GET_SIGNATURES, userId);
+            if (issuer == null || issuer.permissions == null) continue;
+            for (PermissionInfo declared : issuer.permissions) {
+                if (!permission.equals(declared.name)) continue;
+                if (platformPermission != null) {
+                    // A cloned permission owner may grant its own signature permission inside
+                    // the group, but another guest cannot squat on a host permission name.
+                    if (!issuer.packageName.equals(platformPermission.packageName)
+                            || declared.protectionLevel != platformPermission.protectionLevel) continue;
+                    try {
+                        PackageInfo realIssuer = NexBoxCore.getPackageManager().getPackageInfo(
+                                issuer.packageName, PackageManager.GET_SIGNATURES);
+                        if (issuer.signatures == null || issuer.signatures.length == 0
+                                || !Arrays.equals(issuer.signatures, realIssuer.signatures)) return false;
+                    } catch (PackageManager.NameNotFoundException missingIssuer) { return false; }
+                }
+                int protection = declared.protectionLevel & PermissionInfo.PROTECTION_MASK_BASE;
+                if (protection == PermissionInfo.PROTECTION_NORMAL) return true;
+                if (protection == PermissionInfo.PROTECTION_SIGNATURE) {
+                    PackageInfo recipient = packages.getPackageInfo(packageName, PackageManager.GET_SIGNATURES, userId);
+                    return recipient != null && issuer.signatures != null && issuer.signatures.length > 0
+                            && recipient.signatures != null && Arrays.equals(issuer.signatures, recipient.signatures);
+                }
+                return false; // No synthetic dangerous/privileged grants.
             }
         }
+        return false;
     }
 
-    private void addReceiver(String packageName, BroadcastReceiver receiver) {
-        List<BroadcastReceiver> broadcastReceivers = mReceivers.get(packageName);
-        if (broadcastReceivers == null) {
-            broadcastReceivers = new ArrayList<>();
-            mReceivers.put(packageName, broadcastReceivers);
+    private boolean permitted(Request request, String targetPackage, boolean exported, String permission) {
+        if (request.excludedPackages != null && Arrays.asList(request.excludedPackages).contains(targetPackage)) return false;
+        if (request.excludedPermissions != null) for (String excluded : request.excludedPermissions) {
+            if (excluded != null && hasPermission(targetPackage, excluded, request.userId)) return false;
         }
-        broadcastReceivers.add(receiver);
-    }
-
-    public void sendBroadcast(PendingResultData pendingResultData) {
-        synchronized (mReceiversData) {
-            
-            mReceiversData.put(pendingResultData.mBToken, pendingResultData);
-            Message obtain = Message.obtain(mHandler, MSG_TIME_OUT, pendingResultData);
-            mHandler.sendMessageDelayed(obtain, TIMEOUT);
+        if (request.sender == null) return true; // Only local service/system bridges create these.
+        if (!request.sender.equals(targetPackage) && (!exported || !hasPermission(request.sender, permission, request.userId))) return false;
+        if (request.permissions != null) for (String required : request.permissions) {
+            if (!hasPermission(targetPackage, required, request.userId)) return false;
         }
+        return true;
     }
 
-    public void finishBroadcast(PendingResultData data) {
-        synchronized (mReceiversData) {
-            
-            mHandler.removeMessages(MSG_TIME_OUT, mReceiversData.get(data.mBToken));
+    private void enqueue(Request request, PendingResultData pending, ComponentName only) {
+        try {
+            enqueueResolved(request, pending, only);
+        } catch (RuntimeException | android.os.RemoteException failure) {
+            Slog.e("BroadcastManager", "Cannot resolve virtual broadcast", failure);
+            if (pending.mToken != null) pending.build().finish();
         }
     }
 
-    @Override
-    public void onPackageUninstalled(String packageName, boolean removeApp, int userId) {
-        if (removeApp) {
-            synchronized (mReceivers) {
-                List<BroadcastReceiver> broadcastReceivers = mReceivers.get(packageName);
-                if (broadcastReceivers != null) {
-                    Slog.d(TAG, "unregisterReceiver Package: " + packageName + ", size: " + broadcastReceivers.size());
-                    for (BroadcastReceiver broadcastReceiver : broadcastReceivers) {
-                        try {
-                            NexBoxCore.getContext().unregisterReceiver(broadcastReceiver);
-                        } catch (Throwable ignored) {
+    private void enqueueResolved(Request request, PendingResultData pending, ComponentName only) throws android.os.RemoteException {
+        ArrayList<Target> targets = new ArrayList<>();
+        if (valid(request.userId, request.generation)) {
+            List<ResolveInfo> resolved = (request.intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0
+                    ? java.util.Collections.emptyList()
+                    : packages.queryBroadcastReceivers(request.intent, PackageManager.GET_META_DATA, request.type, request.userId);
+            Set<ComponentName> seen = new HashSet<>();
+            for (ResolveInfo resolve : resolved) {
+                ActivityInfo info = resolve.activityInfo;
+                if (info == null) continue;
+                ComponentName component = new ComponentName(info.packageName, info.name);
+                if ((only != null && !only.equals(component)) || !seen.add(component)
+                        || !permitted(request, info.packageName, info.exported, info.permission)) continue;
+                targets.add(new Target(info, null, resolve.priority));
+            }
+            if (only == null && request.intent.getComponent() == null) {
+                Map<Dynamic, List<Filter>> snapshot = new HashMap<>();
+                synchronized (this) {
+                    for (Dynamic receiver : dynamic.values()) snapshot.put(receiver, new ArrayList<>(receiver.filters));
+                }
+                for (Map.Entry<Dynamic, List<Filter>> entry : snapshot.entrySet()) {
+                    Dynamic receiver = entry.getKey();
+                    if (receiver.owner.userId != request.userId || receiver.owner.userGeneration != request.generation
+                            || (request.intent.getPackage() != null && !request.intent.getPackage().equals(receiver.owner.getPackageName()))) continue;
+                    Integer priority = null;
+                    for (Filter filter : entry.getValue()) {
+                        if (filter.intent.match(request.intent.getAction(), request.type, request.intent.getScheme(), request.intent.getData(), request.intent.getCategories(), "NexBox") >= 0
+                                && permitted(request, receiver.owner.getPackageName(), (filter.flags & Context.RECEIVER_EXPORTED) != 0, filter.permission)) {
+                            priority = priority == null ? filter.intent.getPriority() : Math.max(priority, filter.intent.getPriority());
                         }
                     }
+                    if (priority != null) targets.add(new Target(null, receiver, priority));
                 }
-                mReceivers.remove(packageName);
+            }
+        }
+        targets.sort((a, b) -> Integer.compare(b.priority, a.priority));
+        Batch batch = new Batch(request, pending, targets);
+        timer.postDelayed(batch.timeout, TIMEOUT);
+        dispatch.post(() -> advance(batch));
+    }
+
+    private void advance(Batch batch) {
+        ArrayList<Delivery> ready = new ArrayList<>();
+        synchronized (this) {
+            if (batch.finished) return;
+            if (!valid(batch.request.userId, batch.request.generation)
+                    || (batch.pending.mOrderedHint && batch.pending.mAbortBroadcast)) { close(batch); return; }
+            while (batch.next < batch.targets.size()) {
+                Delivery delivery = new Delivery(batch, batch.targets.get(batch.next++));
+                deliveries.put(delivery.token, delivery);
+                batch.active.add(delivery);
+                ready.add(delivery);
+                if (batch.pending.mOrderedHint) break;
+            }
+            if (batch.active.isEmpty() && batch.next == batch.targets.size()) { close(batch); return; }
+        }
+        for (Delivery delivery : ready) deliver(delivery);
+    }
+
+    private void deliver(Delivery delivery) {
+        Request request = delivery.batch.request;
+        try {
+            synchronized (this) {
+                if (delivery.batch.finished || !deliveries.containsKey(delivery.token)) return;
+                if (delivery.target.dynamic != null && dynamic.get(delivery.target.dynamic.binder) != delivery.target.dynamic) {
+                    complete(delivery, null);
+                    return;
+                }
+            }
+            ProcessRecord process;
+            ActivityInfo receiverInfo = delivery.target.info;
+            synchronized (packages.getLifecycleLock()) {
+                if (delivery.batch.finished) return;
+                if (!valid(request.userId, request.generation)) { complete(delivery, null); return; }
+                if (receiverInfo != null) {
+                    ComponentName component = new ComponentName(receiverInfo.packageName, receiverInfo.name);
+                    ActivityInfo current = null;
+                    for (ResolveInfo candidate : packages.queryBroadcastReceivers(request.intent,
+                            PackageManager.GET_META_DATA, request.type, request.userId)) {
+                        ActivityInfo info = candidate == null ? null : candidate.activityInfo;
+                        if (info != null && component.equals(new ComponentName(info.packageName, info.name))) {
+                            current = info;
+                            break;
+                        }
+                    }
+                    if (current == null || !permitted(request, current.packageName, current.exported, current.permission)) {
+                        complete(delivery, null);
+                        return;
+                    }
+                    receiverInfo = current;
+                }
+                process = delivery.target.dynamic == null
+                        ? BProcessManagerService.get().startProcessLocked(receiverInfo.packageName,
+                            receiverInfo.processName, request.userId, -1, android.os.Process.myPid())
+                        : delivery.target.dynamic.owner;
+            }
+            ReceiverData data = new ReceiverData();
+            synchronized (this) {
+                if (delivery.batch.finished || !deliveries.containsKey(delivery.token)) return;
+                if (process == null || process.bActivityThread == null || process.userGeneration != request.generation
+                        || !valid(request.userId, request.generation)) { complete(delivery, null); return; }
+                delivery.owner = process;
+                delivery.processBinder = process.bActivityThread.asBinder();
+                delivery.death = () -> complete(delivery, null);
+                delivery.processBinder.linkToDeath(delivery.death, 0);
+                data.intent = new Intent(request.intent);
+                data.activityInfo = receiverInfo;
+                data.data = delivery.batch.pending.copyForReceiver(delivery.token);
+                data.data.mSendingUser = request.userId;
+                delivery.resultId = data.data.mBToken;
+            }
+            if (delivery.target.dynamic == null) process.bActivityThread.scheduleReceiver(data);
+            else IBroadcastDelivery.Stub.asInterface(delivery.target.dynamic.binder).receive(data);
+        } catch (Throwable failure) {
+            Slog.e("BroadcastManager", "Virtual receiver delivery failed", failure);
+            complete(delivery, null);
+        }
+    }
+
+    public void finish(PendingResultData result) {
+        if (result == null) return;
+        ProcessRecord caller = BProcessManagerService.get().findProcessByPid(Binder.getCallingPid());
+        if (Binder.getCallingUid() != NexBoxCore.getHostUid() || caller == null || !live(caller)) return;
+        synchronized (this) {
+            Delivery delivery = deliveries.get(result.mToken);
+            if (delivery == null || delivery.owner != caller
+                    || !Objects.equals(delivery.resultId, result.mBToken)
+                    || !valid(caller.userId, caller.userGeneration)) return;
+            complete(delivery, result);
+        }
+    }
+
+    private synchronized void complete(Delivery delivery, PendingResultData result) {
+        if (deliveries.remove(delivery.token) != delivery) return;
+        if (delivery.processBinder != null && delivery.death != null) delivery.processBinder.unlinkToDeath(delivery.death, 0);
+        Batch batch = delivery.batch;
+        batch.active.remove(delivery);
+        if (result != null && batch.pending.mOrderedHint) {
+            batch.pending.mResultCode = result.mResultCode;
+            batch.pending.mResultData = result.mResultData;
+            batch.pending.mResultExtras = result.mResultExtras;
+            batch.pending.mAbortBroadcast = result.mAbortBroadcast && (batch.request.intent.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0;
+        }
+        if (batch.pending.mOrderedHint || batch.active.isEmpty()) dispatch.post(() -> advance(batch));
+    }
+
+    private synchronized void close(Batch batch) {
+        if (batch.finished) return;
+        batch.finished = true;
+        timer.removeCallbacks(batch.timeout);
+        for (Delivery delivery : new ArrayList<>(batch.active)) {
+            deliveries.remove(delivery.token);
+            if (delivery.processBinder != null && delivery.death != null) delivery.processBinder.unlinkToDeath(delivery.death, 0);
+        }
+        batch.active.clear();
+        if (batch.pending.mToken != null) {
+            try {
+                BroadcastReceiver.PendingResult result = batch.pending.build();
+                if (batch.pending.mAbortBroadcast && batch.pending.mOrderedHint) result.abortBroadcast();
+                result.finish();
+            } catch (Throwable failure) { Slog.e("BroadcastManager", "Cannot finish host carrier", failure); }
+        }
+    }
+
+    /** Local server entry; deliberately absent from the Binder interface. */
+    public void sendSystemBroadcast(Intent intent, int userId, long generation) {
+        if (valid(userId, generation)) enqueue(new Request(intent, intent.getType(), null, userId, generation, null), new PendingResultData(), null);
+    }
+
+    private void registerPackage(BPackageSettings setting) {
+        unregisterPackage(setting.pkg.packageName);
+        List<BroadcastReceiver> list = new ArrayList<>();
+        registrations.put(setting.pkg.packageName, list);
+        for (BUserInfo user : BUserManagerService.get().getUsers()) {
+            if (!setting.getInstalled(user.id)) continue;
+            for (BPackage.Activity receiver : setting.pkg.receivers) {
+                ActivityInfo info = packages.getReceiverInfo(new ComponentName(setting.pkg.packageName, receiver.info.name), 0, user.id);
+                if (info == null) continue;
+                final Set<String> protectedActions = new HashSet<>();
+                for (BPackage.ActivityIntentInfo filter : receiver.intents) {
+                    for (int i = 0; i < filter.intentFilter.countActions(); i++) {
+                        String action = filter.intentFilter.getAction(i);
+                        if (Build.VERSION.SDK_INT < 33 && !info.exported && isProtected(action)) protectedActions.add(action);
+                    }
+                }
+                if (Build.VERSION.SDK_INT < 33 && !info.exported && protectedActions.isEmpty()) continue;
+                final ComponentName target = new ComponentName(info.packageName, info.name);
+                // Reusing one receiver binder lets Android deduplicate overlapping filters.
+                BroadcastReceiver proxy = new BroadcastReceiver() {
+                    @Override public void onReceive(Context context, Intent intent) {
+                        if (!valid(user.id, user.createTime)) return;
+                        // Before Android 13 the OS has no NOT_EXPORTED registration flag;
+                        // only protected system actions can safely cross this boundary.
+                        if (Build.VERSION.SDK_INT < 33 && !info.exported && !protectedActions.contains(intent.getAction())) return;
+                        enqueue(new Request(intent, intent.getType(), null, user.id, user.createTime, null), new PendingResultData(goAsync()), target);
+                    }
+                };
+                boolean registered = false;
+                for (BPackage.ActivityIntentInfo filter : receiver.intents) {
+                    boolean hasProtected = false;
+                    for (int i = 0; i < filter.intentFilter.countActions(); i++) {
+                        if (protectedActions.contains(filter.intentFilter.getAction(i))) hasProtected = true;
+                    }
+                    if (Build.VERSION.SDK_INT < 33 && !info.exported && !hasProtected) continue;
+                    IntentFilter system = new IntentFilter(filter.intentFilter);
+                    Context context = NexBoxCore.getContext();
+                    try {
+                        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(proxy, system, info.permission, null,
+                                info.exported ? Context.RECEIVER_EXPORTED : Context.RECEIVER_NOT_EXPORTED);
+                        else context.registerReceiver(proxy, system, info.permission, null);
+                        if (!registered) { list.add(proxy); registered = true; }
+                    } catch (RuntimeException failure) { Slog.e("BroadcastManager", "Cannot register system receiver", failure); }
+                }
             }
         }
     }
 
-    @Override
-    public void onPackageInstalled(String packageName, int userId) {
-        synchronized (mReceivers) {
-            mReceivers.remove(packageName);
-            BPackageSettings bPackageSetting = mPms.getBPackageSetting(packageName);
-            if (bPackageSetting != null) {
-                registerPackage(bPackageSetting.pkg);
-            }
+    private void unregisterPackage(String packageName) {
+        List<BroadcastReceiver> old = registrations.remove(packageName);
+        if (old == null) return;
+        for (BroadcastReceiver receiver : old) {
+            try { NexBoxCore.getContext().unregisterReceiver(receiver); }
+            catch (IllegalArgumentException alreadyRemoved) { Slog.w("BroadcastManager", "Receiver already removed"); }
         }
+    }
+
+    @Override public void onPackageInstalled(String packageName, int userId) {
+        dispatch.post(() -> refreshPackage(packageName));
+    }
+    @Override public void onPackageUninstalled(String packageName, boolean removeApp, int userId) {
+        dispatch.post(() -> refreshPackage(packageName));
+    }
+    private void refreshPackage(String packageName) {
+        unregisterPackage(packageName);
+        BPackageSettings setting = packages.getBPackageSetting(packageName);
+        if (setting != null) {
+            try { registerPackage(setting); }
+            catch (RuntimeException failure) { Slog.e("BroadcastManager", "Cannot refresh broadcast registrations", failure); }
+        }
+    }
+
+    private static final class Request {
+        final Intent intent; final String type; final String[] permissions; final int userId; final long generation; final String sender;
+        final String[] excludedPermissions; final String[] excludedPackages;
+        ProcessRecord origin; // Captured server-side; never taken from caller-supplied extras.
+        Request(Intent intent, String type, String[] permissions, int userId, long generation, String sender) {
+            this(intent, type, permissions, userId, generation, sender, null, null);
+        }
+        Request(Intent intent, String type, String[] permissions, int userId, long generation, String sender, String[] excludedPermissions, String[] excludedPackages) {
+            this.intent = new Intent(intent); this.type = type; this.permissions = permissions == null ? null : permissions.clone();
+            this.userId = userId; this.generation = generation; this.sender = sender;
+            this.excludedPermissions = excludedPermissions == null ? null : excludedPermissions.clone();
+            this.excludedPackages = excludedPackages == null ? null : excludedPackages.clone();
+        }
+    }
+    private static final class Filter {
+        final IntentFilter intent; final String permission; final int flags;
+        Filter(IntentFilter intent, String permission, int flags) { this.intent = new IntentFilter(intent); this.permission = permission; this.flags = flags; }
+    }
+    private static final class Dynamic {
+        final IBinder binder; final ProcessRecord owner; final List<Filter> filters = new ArrayList<>();
+        IBinder.DeathRecipient death;
+        Dynamic(IBinder binder, ProcessRecord owner) { this.binder = binder; this.owner = owner; }
+    }
+    private static final class Target {
+        final ActivityInfo info; final Dynamic dynamic; final int priority;
+        Target(ActivityInfo info, Dynamic dynamic, int priority) { this.info = info; this.dynamic = dynamic; this.priority = priority; }
+    }
+    private final class Batch {
+        final Request request; final PendingResultData pending; final List<Target> targets; final Set<Delivery> active = new HashSet<>();
+        int next; volatile boolean finished;
+        final Runnable timeout;
+        Batch(Request request, PendingResultData pending, List<Target> targets) {
+            this.request = request; this.pending = pending; this.targets = targets;
+            timeout = () -> {
+                Slog.w("BroadcastManager", "Broadcast deadline expired user=" + request.userId);
+                close(this);
+            };
+        }
+    }
+    private static final class Delivery {
+        final IBinder token = new Binder(); final Batch batch; final Target target;
+        ProcessRecord owner; IBinder processBinder; IBinder.DeathRecipient death; String resultId;
+        Delivery(Batch batch, Target target) { this.batch = batch; this.target = target; }
     }
 }

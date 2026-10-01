@@ -4,6 +4,15 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ProviderRoutePolicyTest {
+    @Test public void sharedMediaUsesOnlyTheExactContainerProvider() {
+        assertTrue(ProviderRoutePolicy.isContainerAuthority(
+                "com.nexbox.app.nexbox.MediaProvider", "com.nexbox.app", 50));
+        assertFalse(ProviderRoutePolicy.isContainerAuthority(
+                "other.nexbox.MediaProvider", "com.nexbox.app", 50));
+        assertFalse(ProviderRoutePolicy.isContainerAuthority(
+                "com.nexbox.app.nexbox.MediaProvider.extra", "com.nexbox.app", 50));
+    }
+
     @Test public void clonedGoogleProvidersUseTheGuestBeforeAnyHostFallback() {
         for (String authority : new String[]{"com.google.android.gms.chimera",
                 "com.google.android.gsf.gservices", "com.android.vending.example.provider"}) {
@@ -20,11 +29,14 @@ public class ProviderRoutePolicyTest {
     }
 
     @Test public void reservedSystemProvidersKeepTheirExplicitRouting() {
-        for (String authority : new String[]{"settings", "media", "telephony"}) {
+        for (String authority : new String[]{"settings", "media", "telephony",
+                "com.google.android.setupwizard.partner"}) {
             assertEquals(ProviderRoutePolicy.Route.SYSTEM,
                     ProviderRoutePolicy.choose(authority, true, false, false));
         }
         assertFalse(ProviderRoutePolicy.isReservedSystemAuthority("settings.fake"));
+        assertFalse(ProviderRoutePolicy.isReservedSystemAuthority(
+                "com.google.android.setupwizard.partner.private"));
     }
 
     @Test public void hostFallbackRequiresBothAnOpenPackageAndItsOptInPolicy() {

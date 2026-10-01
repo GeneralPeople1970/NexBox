@@ -2,6 +2,7 @@
 package com.nexbox.core.core.system.am;
 
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ComponentName;
 import android.content.pm.ServiceInfo;
 import android.content.pm.ProviderInfo;
@@ -67,4 +68,9 @@ interface IBActivityManagerService {
 
     // Async provider channels bind the real synchronous caller to its server-issued lifetime token.
     AppConfig resolveProviderCaller(int callerPid, IBinder expectedProcessToken);
+
+    boolean stopServiceTokenIfCurrent(in ComponentName className, in IBinder token, int startId, int userId);
+    Intent prepareBroadcast(in Intent intent, String resolvedType, in String[] permissions, in String[] excludedPermissions, in String[] excludedPackages, int userId);
+    void registerBroadcastReceiver(in IBinder receiver, in IntentFilter filter, String permission, int flags);
+    void unregisterBroadcastReceiver(in IBinder receiver);
 }

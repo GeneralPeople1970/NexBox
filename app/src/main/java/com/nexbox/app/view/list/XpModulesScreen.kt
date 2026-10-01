@@ -209,6 +209,33 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                             }
                         }
                     }) { padding ->
+                        val scopeProfiles = remember(selected, profiles, modulePackages) {
+                            if (selected == null) emptyMap() else profiles.filterValues { snapshot ->
+                                snapshot.targets.any { it.packageName !in modulePackages }
+                            }
+                        }
+                        val scopeApps = remember(selected, scopeProfiles, modulePackages) {
+                            selected?.let { group ->
+                                scopeProfiles.mapValues { (id, snapshot) ->
+                                    moduleScopeTargets(snapshot, group.profiles[id] ?: group.module, modulePackages)
+                                }
+                            }.orEmpty()
+                        }
+                        val scopeEmpty = scopeApps.values.all { it.isEmpty() }
+                        val centeredEmptyIndices = remember(selected, modules, scopeApps, loadFailed) {
+                            when {
+                                selected == null && modules.isEmpty() -> setOf(0)
+                                selected != null && scopeEmpty -> {
+                                    val policyRows = if (selected.module.staticScope) 1 else 0
+                                    if (scopeApps.isEmpty()) setOf(policyRows)
+                                    else {
+                                        val leadingRows = policyRows + if (loadFailed) 1 else 0
+                                        scopeApps.keys.indices.mapTo(mutableSetOf()) { leadingRows + it * 2 + 1 }
+                                    }
+                                }
+                                else -> emptySet()
+                            }
+                        }
                         NexBoxPullToRefresh(refreshing = loading, onRefresh = {
                             if (!busy && canHandleInput()) { loading = true; refreshVersion++ }
                         },
@@ -219,8 +246,16 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                                     start = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding,
                                     end = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding,
                                     top = NexBoxSpacing.lg,
-                                    bottom = if (selected != null && configurationUser != null) 96.dp + launchButtonInset else NexBoxSpacing.lg),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    bottom = if (selected != null && configurationUser != null && !scopeEmpty)
+                                        96.dp + launchButtonInset else NexBoxSpacing.lg),
+                                verticalArrangement = if (centeredEmptyIndices.isNotEmpty()) {
+                                    NexBoxEmptyStateArrangement(centeredEmptyIndices, 12.dp)
+                                } else Arrangement.spacedBy(12.dp)) {
+                                if (selected?.module?.staticScope == true) item(key = "static-scope-policy") {
+                                    Text(stringResource(R.string.xp_static_scope), style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = NexBoxSpacing.lg))
+                                }
                                 if (loadFailed) item(key = "error") {
                                     NexBoxEmptyState(message = stringResource(R.string.xp_load_failed_retry))
                                 }
@@ -252,21 +287,13 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                                             })
                                     }
                                 } else {
-                                    if (selected.module.staticScope) item(key = "static-scope-policy") {
-                                        Text(stringResource(R.string.xp_static_scope), style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = NexBoxSpacing.lg))
-                                    }
-                                    val scopeProfiles = profiles.filterValues { snapshot ->
-                                        snapshot.targets.any { it.packageName !in modulePackages }
-                                    }
                                     if (scopeProfiles.isEmpty() && !loading && !loadFailed) item(key = "empty-scope") {
                                         NexBoxEmptyState(message = stringResource(R.string.xp_group_no_apps))
                                     }
-                                    scopeProfiles.forEach { (id, snapshot) ->
+                                    scopeProfiles.forEach { (id, _) ->
                                         val profileModule = selected.profiles[id]
                                         val module = profileModule ?: selected.module
-                                        val apps = moduleScopeTargets(snapshot, module, modulePackages)
+                                        val apps = scopeApps.getValue(id)
                                         item(key = "user:$id") { XpUserGroupHeader(id) }
                                         if (apps.isEmpty()) item(key = "empty:$id") {
                                             NexBoxEmptyState(message = stringResource(

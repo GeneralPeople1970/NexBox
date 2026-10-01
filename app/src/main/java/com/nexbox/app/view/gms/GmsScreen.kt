@@ -76,9 +76,11 @@ fun GmsScreen(
     val userChanges by UsersRepository.changes.collectAsStateWithLifecycle()
 
     var snapshot by remember { mutableStateOf(GmsScreenSnapshot(emptyList(), emptyMap())) }
-    val userGmsList = snapshot.users
+    val displayedSnapshot = snapshot
+    val userGmsList = displayedSnapshot.users
     var pendingDialogTarget by remember { mutableStateOf<CloneTarget?>(null) }
-    val pendingDialogUser = pendingDialogTarget?.let(snapshot::findUser)
+    val dialogTarget = pendingDialogTarget
+    val pendingDialogUser = dialogTarget?.let(displayedSnapshot::findUser)
     var dialogType by remember { mutableStateOf("") } // "enable", "disable", "wipe"
     var busy by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
@@ -97,17 +99,22 @@ fun GmsScreen(
 
     val ready = resumed && !busy && !loading && !loadFailed && publishedUserRevision == userChanges
 
-    fun openDialog(user: GmsBean, type: String) {
-        if (!ready || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+    fun openDialog(target: CloneTarget, type: String) {
+        if (!ready || busy || pendingDialogTarget != null ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
             publishedUserRevision != UsersRepository.changes.value) return
-        val createTime = snapshot.identities[user.userID]?.takeIf { it > 0L } ?: return
-        pendingDialogTarget = CloneTarget(user.userID, createTime)
+        if (target.createTime <= 0L || snapshot.findUser(target) == null) return
+        pendingDialogTarget = target
         dialogType = type
     }
 
-    fun performAction(action: (Int) -> Boolean) {
-        val target = pendingDialogTarget ?: return
-        if (!ready || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+    fun performAction(
+        target: CloneTarget,
+        failureMessage: Int = R.string.user_action_failed,
+        action: (CloneTarget) -> Boolean
+    ) {
+        if (!ready || busy || pendingDialogTarget != target ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
             publishedUserRevision != UsersRepository.changes.value || snapshot.findUser(target) == null) return
         busy = true
         pendingDialogTarget = null
@@ -120,15 +127,15 @@ fun GmsScreen(
                         check(target.createTime > 0L && actual?.createTime == target.createTime) {
                             "The GMS user group changed"
                         }
-                        action(target.userId)
+                        action(target)
                     }
                 }
-                if (!success) Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show()
+                if (!success) Toast.makeText(context, failureMessage, Toast.LENGTH_SHORT).show()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 NexLog.e("GMS", "action=changeFromScreen", error)
-                Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, failureMessage, Toast.LENGTH_SHORT).show()
             } finally {
                 busy = false
                 // Success, partial failure and return-to-screen refresh all use the same owner.
@@ -205,10 +212,12 @@ fun GmsScreen(
         ) {
             if (userGmsList.isEmpty()) {
                 item(key = "gms-empty") {
-                    NexBoxEmptyState(message = stringResource(id = R.string.empty_no_profile))
+                    NexBoxEmptyState(message = stringResource(id = R.string.empty_no_profile),
+                        modifier = Modifier.fillParentMaxSize())
                 }
             }
-            items(userGmsList, key = { it.userID }) { item ->
+            items(userGmsList, key = { "${it.userID}:${displayedSnapshot.identities[it.userID]}" }) { item ->
+                val target = CloneTarget(item.userID, displayedSnapshot.identities.getValue(item.userID))
                 NexBoxCard(containerColor = MaterialTheme.colorScheme.surface) {
                     ListItem(
                         headlineContent = {
@@ -227,7 +236,7 @@ fun GmsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
                                 if (item.hasGmsTraces) {
-                                    NexBoxCompactActionButton(enabled = ready, onClick = { openDialog(item, "wipe") }) {
+                                    NexBoxCompactActionButton(enabled = ready, onClick = { openDialog(target, "wipe") }) {
                                         Text(text = stringResource(id = R.string.wipe_gms))
                                     }
                                 }
@@ -235,7 +244,7 @@ fun GmsScreen(
                                     checked = item.isInstalledGms,
                                     enabled = ready,
                                     onCheckedChange = { checked ->
-                                        openDialog(item, if (checked) "enable" else "disable")
+                                        openDialog(target, if (checked) "enable" else "disable")
                                     }
                                 )
                             }
@@ -246,7 +255,7 @@ fun GmsScreen(
         }
     }
 
-    if (pendingDialogUser != null) {
+    if (dialogTarget != null && pendingDialogUser != null) {
         val user = pendingDialogUser
         when (dialogType) {
             "enable" -> {
@@ -263,7 +272,7 @@ fun GmsScreen(
                         TextButton(
                             enabled = ready,
                             onClick = {
-                                performAction { repo.installGms(it) }
+                                performAction(dialogTarget) { repo.installGms(it.userId) }
                             }
                         ) {
                             Text(text = stringResource(id = R.string.done))
@@ -285,7 +294,7 @@ fun GmsScreen(
                         TextButton(
                             enabled = ready,
                             onClick = {
-                                performAction { repo.uninstallGms(it) }
+                                performAction(dialogTarget) { repo.uninstallGms(it.userId) }
                             }
                         ) {
                             Text(text = stringResource(id = R.string.done))
@@ -307,10 +316,12 @@ fun GmsScreen(
                         TextButton(
                             enabled = ready,
                             onClick = {
-                                performAction { repo.clearGmsData(it) }
+                                performAction(dialogTarget, R.string.gms_reset_failed) {
+                                    repo.resetGmsEnvironment(it)
+                                }
                             }
                         ) {
-                            Text(text = stringResource(id = R.string.done))
+                            Text(text = stringResource(id = R.string.wipe_gms))
                         }
                     },
                     dismissButton = {

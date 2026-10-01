@@ -42,6 +42,7 @@ public class BPackage implements Parcelable {
     public ArrayList<String> usesLibraries;
     public ArrayList<String> usesOptionalLibraries;
     public int mVersionCode;
+    private volatile Long mLongVersionCode;
     public ApplicationInfo applicationInfo;
     public String mVersionName;
     public String baseCodePath;
@@ -127,12 +128,35 @@ public class BPackage implements Parcelable {
         this.usesLibraries = aPackage.usesLibraries;
         this.usesOptionalLibraries = aPackage.usesOptionalLibraries;
         this.mVersionCode = aPackage.mVersionCode;
+        try {
+            int major = aPackage.getClass().getField("mVersionCodeMajor").getInt(aPackage);
+            this.mLongVersionCode = ((long) major << 32) | Integer.toUnsignedLong(this.mVersionCode);
+        } catch (ReflectiveOperationException ignored) {
+            // Older serialized metadata retains its layout; recover the complete value
+            // from the installed APK once if this platform omits the parser field.
+        }
         this.applicationInfo = aPackage.applicationInfo;
         this.mVersionName = aPackage.mVersionName;
         this.baseCodePath = aPackage.baseCodePath;
         this.mSharedUserLabel = aPackage.mSharedUserLabel;
         this.configPreferences = aPackage.configPreferences;
         this.reqFeatures = aPackage.reqFeatures;
+    }
+
+    public long getLongVersionCode() {
+        Long version = mLongVersionCode;
+        if (version != null) return version;
+        synchronized (this) {
+            if (mLongVersionCode == null) {
+                android.content.pm.PackageInfo info = com.nexbox.core.NexBoxCore.getPackageManager()
+                        .getPackageArchiveInfo(baseCodePath, 0);
+                if (info == null || !packageName.equals(info.packageName)) {
+                    throw new IllegalStateException("Cannot read the installed package version");
+                }
+                mLongVersionCode = info.getLongVersionCode();
+            }
+            return mLongVersionCode;
+        }
     }
 
     protected BPackage(Parcel in) {

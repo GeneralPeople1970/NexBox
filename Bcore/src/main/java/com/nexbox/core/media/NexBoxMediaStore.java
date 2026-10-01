@@ -5,6 +5,7 @@ import com.nexbox.core.utils.OperationLog;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.database.MatrixCursor;
 import android.database.SQLException;
 import android.database.sqlite.SQLiteDatabase;
@@ -71,11 +72,25 @@ public final class NexBoxMediaStore {
         return new File(getSharedMediaRoot(), NexBoxMediaContract.ROOT_VIDEOS);
     }
 
+    public static File getDownloadsRoot() {
+        return new File(getSharedMediaRoot(), NexBoxMediaContract.ROOT_DOWNLOADS);
+    }
+
+    /** Preserve legacy user files before enabling shared filesystem aliases. */
+    public static void prepareSharedStorage() {
+        withStoreLockUnchecked(() -> {
+            prepareSharedStoreLocked();
+            return null;
+        });
+    }
+
     public static List<NexBoxMediaEntry> listMediaEntries(int userId) {
         ensureFresh(userId, MediaStore.Files.FileColumns.MEDIA_TYPE_NONE);
         synchronized (DB_LOCK) {
             return queryEntriesLocked(getDatabaseLocked(),
-                    NexBoxMediaContract.COL_USER_ID + "=?",
+                    NexBoxMediaContract.COL_USER_ID + "=? AND " + NexBoxMediaContract.COL_MEDIA_TYPE
+                            + " IN (" + MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + ","
+                            + MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")",
                     new String[]{String.valueOf(SHARED_USER_ID)},
                     NexBoxMediaContract.COL_DATE_MODIFIED + " DESC, " + NexBoxMediaContract.COL_ID + " DESC");
         }
@@ -327,26 +342,34 @@ public final class NexBoxMediaStore {
 
     private static Uri insertLocked(int userId, Uri uri, ContentValues values, NexBoxMediaOwner owner) throws IOException {
         int mediaType = resolveMediaType(uri);
-        if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_NONE) {
-            mediaType = values.getAsInteger(NexBoxMediaContract.COL_MEDIA_TYPE) != null
-                    ? values.getAsInteger(NexBoxMediaContract.COL_MEDIA_TYPE)
-                    : NexBoxMediaContract.mediaTypeForMime(values.getAsString(NexBoxMediaContract.COL_MIME_TYPE));
-        }
-        if (mediaType != MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE && mediaType != MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) {
-            throw new IOException("Unsupported media type");
-        }
+        if (NexBoxMediaContract.getIdFromUri(uri) > 0) throw new IllegalArgumentException("Insert requires a collection URI");
         ensureRoots(userId);
 
         String displayName = values.getAsString(NexBoxMediaContract.COL_DISPLAY_NAME);
         if (TextUtils.isEmpty(displayName)) {
-            displayName = "media_" + System.currentTimeMillis();
+            displayName = "file_" + System.currentTimeMillis();
         }
         String mimeType = values.getAsString(NexBoxMediaContract.COL_MIME_TYPE);
         if (TextUtils.isEmpty(mimeType)) {
             mimeType = guessMimeFromName(displayName);
         }
+        if (TextUtils.isEmpty(mimeType)) {
+            mimeType = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE ? "image/jpeg"
+                    : mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ? "video/mp4" : "application/octet-stream";
+        }
+        int actualType = NexBoxMediaContract.mediaTypeForMime(mimeType);
+        if (mediaType != MediaStore.Files.FileColumns.MEDIA_TYPE_NONE && mediaType != actualType) {
+            throw new IllegalArgumentException("MIME type does not match the media collection");
+        }
+        mediaType = actualType;
         String safeName = buildSafeDisplayName(displayName, mimeType, mediaType);
-        String relativePath = normalizeRelativePath(values.getAsString(NexBoxMediaContract.COL_RELATIVE_PATH), mediaType);
+        String requestedPath = values.getAsString(NexBoxMediaContract.COL_RELATIVE_PATH);
+        boolean downloads = NexBoxMediaContract.isDownloadsUri(uri);
+        if (downloads && TextUtils.isEmpty(requestedPath)) requestedPath = NexBoxMediaContract.ROOT_DOWNLOADS;
+        String relativePath = normalizeRelativePath(requestedPath, mediaType);
+        if (downloads && !relativePath.startsWith(NexBoxMediaContract.ROOT_DOWNLOADS)) {
+            throw new IllegalArgumentException("Downloads must stay inside the Download directory");
+        }
         File targetDir = resolveTargetDir(userId, relativePath, mediaType);
         BzFileUtils.mkdirs(targetDir);
         File targetFile = requireSharedFile(uniqueFile(targetDir, safeName));
@@ -397,7 +420,7 @@ public final class NexBoxMediaStore {
             SQLiteDatabase database = getDatabaseLocked();
             long rowId = database.insertOrThrow(NexBoxMediaContract.TABLE_MEDIA, null, rowValues);
             refreshStoredState(userId, mediaType);
-            return NexBoxMediaContract.buildPrivateItemUri(mediaType, rowId, userId);
+            return Uri.withAppendedPath(NexBoxMediaContract.toPrivateUri(uri, userId), String.valueOf(rowId));
         }
     }
 
@@ -456,7 +479,7 @@ public final class NexBoxMediaStore {
     }
 
     public static ParcelFileDescriptor openFile(int userId, Uri uri, String mode) throws IOException {
-        NexBoxMediaEntry entry = getEntry(userId, NexBoxMediaContract.getIdFromUri(uri));
+        NexBoxMediaEntry entry = getEntryForUri(userId, uri);
         if (entry == null) {
             throw new IOException("Media entry not found");
         }
@@ -484,8 +507,10 @@ public final class NexBoxMediaStore {
     }
 
     public static String getType(int userId, Uri uri) {
-        NexBoxMediaEntry entry = getEntry(userId, NexBoxMediaContract.getIdFromUri(uri));
+        NexBoxMediaEntry entry = getEntryForUri(userId, uri);
         if (entry == null) {
+            if (NexBoxMediaContract.getIdFromUri(uri) > 0) return null;
+            if (NexBoxMediaContract.isDownloadsUri(uri)) return "vnd.android.cursor.dir/download";
             int mediaType = resolveMediaType(uri);
             if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE) {
                 return "vnd.android.cursor.dir/image";
@@ -496,6 +521,18 @@ public final class NexBoxMediaStore {
             return "vnd.android.cursor.dir/file";
         }
         return entry.getMimeType();
+    }
+
+    private static NexBoxMediaEntry getEntryForUri(int userId, Uri uri) {
+        int mediaType = resolveMediaType(uri);
+        long id = NexBoxMediaContract.getIdFromUri(uri);
+        if (id <= 0) return null;
+        NexBoxMediaEntry entry = getEntry(userId, id);
+        if (entry == null || (mediaType != MediaStore.Files.FileColumns.MEDIA_TYPE_NONE
+                && entry.getMediaType() != mediaType)) return null;
+        if (NexBoxMediaContract.isDownloadsUri(uri)
+                && !getDownloadsRoot().getAbsolutePath().equals(entry.getRootPath())) return null;
+        return entry;
     }
 
     private static void ensureFresh(int userId, int mediaType) {
@@ -583,6 +620,10 @@ public final class NexBoxMediaStore {
             if (existing != null && existing.getSize() == file.length()
                     && existing.getDateModified() == Math.max(1L, file.lastModified() / 1000L)) return existing;
         }
+        if (existing != null) {
+            mediaType = existing.getMediaType();
+            if (TextUtils.isEmpty(forcedMimeType)) forcedMimeType = existing.getMimeType();
+        }
         String relativePath = buildRelativePath(userId, file, mediaType);
         MediaMetadata metadata = readMetadata(file, mediaType, forcedMimeType);
         long nowSeconds = Math.max(1L, file.lastModified() / 1000L);
@@ -631,7 +672,7 @@ public final class NexBoxMediaStore {
                 titleFromDisplayName(file.getName()),
                 metadata.mimeType,
                 file.length(),
-                nowSeconds,
+                existing != null ? existing.getDateAdded() : nowSeconds,
                 nowSeconds,
                 file.lastModified(),
                 relativePath,
@@ -640,7 +681,7 @@ public final class NexBoxMediaStore {
                 metadata.width,
                 metadata.height,
                 metadata.duration,
-                0,
+                existing != null ? existing.getIsPending() : 0,
                 file.getAbsolutePath(),
                 canonicalPath,
                 values.getAsString(NexBoxMediaContract.COL_ROOT_PATH),
@@ -716,8 +757,13 @@ public final class NexBoxMediaStore {
     }
 
     private static String buildSelection(Uri uri, int userId, int mediaType, String selection) {
+        requireSupportedUri(uri);
         StringBuilder builder = new StringBuilder();
         builder.append(NexBoxMediaContract.COL_USER_ID).append("=").append(SHARED_USER_ID);
+        if (NexBoxMediaContract.isDownloadsUri(uri)) {
+            builder.append(" AND ").append(NexBoxMediaContract.COL_ROOT_PATH).append("=")
+                    .append(DatabaseUtils.sqlEscapeString(getDownloadsRoot().getAbsolutePath()));
+        }
         if (mediaType != MediaStore.Files.FileColumns.MEDIA_TYPE_NONE) {
             builder.append(" AND ").append(NexBoxMediaContract.COL_MEDIA_TYPE).append("=").append(mediaType);
         }
@@ -736,6 +782,7 @@ public final class NexBoxMediaStore {
     }
 
     private static int resolveMediaType(Uri uri) {
+        requireSupportedUri(uri);
         if (NexBoxMediaContract.isImagesUri(uri)) {
             return MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE;
         }
@@ -743,6 +790,12 @@ public final class NexBoxMediaStore {
             return MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
         }
         return MediaStore.Files.FileColumns.MEDIA_TYPE_NONE;
+    }
+
+    private static void requireSupportedUri(Uri uri) {
+        if (!NexBoxMediaContract.isSupportedCollectionUri(uri)) {
+            throw new IllegalArgumentException("Unsupported media collection URI");
+        }
     }
 
     private static Long findRowIdByCanonicalPathLocked(SQLiteDatabase database, int userId, String canonicalPath) {
@@ -985,7 +1038,7 @@ public final class NexBoxMediaStore {
 
     private static File[] getScanRoots() {
         File[] roots = new File[]{new File(getSharedMediaRoot(), "DCIM"),
-                new File(getSharedMediaRoot(), "Pictures"), new File(getSharedMediaRoot(), "Movies")};
+                new File(getSharedMediaRoot(), "Pictures"), new File(getSharedMediaRoot(), "Movies"), getDownloadsRoot()};
         String base = canonicalPath(getSharedMediaRoot()) + File.separator;
         for (File root : roots) if (!canonicalPath(root).startsWith(base)) {
             throw new SecurityException("Media directory leaves the shared gallery");
@@ -1054,8 +1107,9 @@ public final class NexBoxMediaStore {
             if (onlyUserId != null && userId != onlyUserId) continue;
             if (userId < 0 || !userDir.isDirectory()
                     || !canonicalPath(userDir).equals(new File(canonicalPath(userRoot), userDir.getName()).getPath())) continue;
-            for (String root : new String[]{"DCIM", "Pictures", "Movies"}) {
-                for (File source : collectMediaFiles(new File(userDir, root), MediaStore.Files.FileColumns.MEDIA_TYPE_NONE)) {
+            for (String root : new String[]{"DCIM", "Pictures", "Movies", "Download"}) {
+                for (File source : collectMediaFiles(new File(userDir, root),
+                        MediaStore.Files.FileColumns.MEDIA_TYPE_NONE, "Download".equals(root))) {
                     migrateLegacyFileLocked(database, userId, source, null);
                 }
             }
@@ -1070,7 +1124,8 @@ public final class NexBoxMediaStore {
         String relative = null;
         String sourceKind = null;
         for (String legacyRoot : new String[]{NexBoxMediaContract.LEGACY_ROOT_IMAGES,
-                NexBoxMediaContract.LEGACY_ROOT_VIDEOS, "DCIM/", "Pictures/", "Movies/"}) {
+                NexBoxMediaContract.LEGACY_ROOT_VIDEOS, "DCIM/", "Pictures/", "Movies/",
+                NexBoxMediaContract.ROOT_DOWNLOADS}) {
             String root = new File(BEnvironment.getExternalUserDir(userId), legacyRoot).getCanonicalPath() + File.separator;
             if (sourcePath.startsWith(root)) {
                 relative = sourcePath.substring(root.length());
@@ -1085,7 +1140,8 @@ public final class NexBoxMediaStore {
         if (SharedMediaMigrationJournal.contains(database, sourcePath)) return;
         int mediaType = existing != null ? existing.getMediaType()
                 : NexBoxMediaContract.mediaTypeForMime(NexBoxMediaContract.inferMimeType(source));
-        File root = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ? getVideosRoot(SHARED_USER_ID) : getImagesRoot(SHARED_USER_ID);
+        File root = "Download".equals(sourceKind) ? getDownloadsRoot()
+                : mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ? getVideosRoot(SHARED_USER_ID) : getImagesRoot(SHARED_USER_ID);
         File target = requireSharedFile(new File(root, "Imported/user_" + userId + "/" + sourceKind + "/" + relative));
         ensureRootExists(target.getParentFile());
         // A crash can leave a completed copy before its database transaction commits.
@@ -1126,6 +1182,8 @@ public final class NexBoxMediaStore {
             context.getContentResolver().notifyChange(NexBoxMediaContract.buildPrivateCollectionUri(MediaStore.Files.FileColumns.MEDIA_TYPE_NONE, SHARED_USER_ID), null);
             context.getContentResolver().notifyChange(NexBoxMediaContract.buildPrivateCollectionUri(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE, SHARED_USER_ID), null);
             context.getContentResolver().notifyChange(NexBoxMediaContract.buildPrivateCollectionUri(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO, SHARED_USER_ID), null);
+            context.getContentResolver().notifyChange(NexBoxMediaContract.toPrivateUri(
+                    NexBoxMediaContract.buildPublicDownloadsUri(), SHARED_USER_ID), null);
         } catch (Exception failure) { Slog.w(TAG, "Could not notify gallery observers", failure); }
     }
 
@@ -1149,6 +1207,14 @@ public final class NexBoxMediaStore {
     }
 
     private static List<File> collectMediaFiles(File root, int mediaType) {
+        return collectMediaFiles(root, mediaType, isDownloadsRoot(root));
+    }
+
+    private static boolean isDownloadsRoot(File root) {
+        return root != null && canonicalPath(root).equals(canonicalPath(getDownloadsRoot()));
+    }
+
+    private static List<File> collectMediaFiles(File root, int mediaType, boolean includeOrdinaryFiles) {
         List<File> files = new ArrayList<>();
         if (root == null || !root.exists()) {
             return files;
@@ -1170,7 +1236,7 @@ public final class NexBoxMediaStore {
                 } else if (child.isFile()) {
                     String mimeType = NexBoxMediaContract.inferMimeType(child);
                     int actualType = NexBoxMediaContract.mediaTypeForMime(mimeType);
-                    if (actualType != MediaStore.Files.FileColumns.MEDIA_TYPE_NONE
+                    if ((includeOrdinaryFiles || actualType != MediaStore.Files.FileColumns.MEDIA_TYPE_NONE)
                             && (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_NONE || actualType == mediaType)) {
                         files.add(child);
                     }
@@ -1223,9 +1289,11 @@ public final class NexBoxMediaStore {
         if (TextUtils.isEmpty(cleaned) || cleaned.equals(".") || cleaned.equals("..")) {
             cleaned = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
                     ? "video_" + System.currentTimeMillis()
-                    : "image_" + System.currentTimeMillis();
+                    : mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE
+                    ? "image_" + System.currentTimeMillis() : "file_" + System.currentTimeMillis();
         }
         if (cleaned.startsWith(".")) cleaned = "media" + cleaned;
+        if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_NONE) return cleaned;
         if (NexBoxMediaContract.mediaTypeForMime(guessMimeFromName(cleaned)) != mediaType) {
             String extension = TextUtils.isEmpty(mimeType) ? null : MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType);
             if (TextUtils.isEmpty(extension)) extension = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ? "mp4" : "jpg";
@@ -1271,9 +1339,15 @@ public final class NexBoxMediaStore {
         if (!normalized.endsWith("/")) {
             normalized = normalized + "/";
         }
-        if ((!normalized.startsWith("DCIM/") && !normalized.startsWith("Pictures/") && !normalized.startsWith("Movies/"))
-                || normalized.contains("../") || normalized.contains("/./") || normalized.indexOf('\0') >= 0) {
-            return fallback;
+        boolean downloads = normalized.startsWith(NexBoxMediaContract.ROOT_DOWNLOADS);
+        boolean visualDirectory = normalized.startsWith("DCIM/") || normalized.startsWith("Pictures/")
+                || normalized.startsWith("Movies/");
+        if ((!downloads && (!visualDirectory || mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_NONE))
+                || normalized.indexOf('\0') >= 0 || normalized.contains("//")) {
+            throw new IllegalArgumentException("Unsupported shared file directory");
+        }
+        for (String segment : normalized.split("/")) {
+            if (segment.startsWith(".")) throw new IllegalArgumentException("Hidden or relative file directories are not supported");
         }
         return normalized;
     }
@@ -1319,6 +1393,7 @@ public final class NexBoxMediaStore {
     private static MediaMetadata readMetadata(File file, int mediaType, String forcedMimeType) {
         MediaMetadata metadata = new MediaMetadata();
         metadata.mimeType = !TextUtils.isEmpty(forcedMimeType) ? forcedMimeType : NexBoxMediaContract.inferMimeType(file);
+        if (TextUtils.isEmpty(metadata.mimeType)) metadata.mimeType = "application/octet-stream";
         if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE) {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
@@ -1327,6 +1402,8 @@ public final class NexBoxMediaStore {
             metadata.height = Math.max(options.outHeight, 0);
             return metadata;
         }
+
+        if (mediaType != MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) return metadata;
 
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         try {
@@ -1400,6 +1477,7 @@ public final class NexBoxMediaStore {
             }
             long maxModified = root.lastModified();
             int fileCount = 0;
+            boolean includeOrdinaryFiles = isDownloadsRoot(root);
             ArrayDeque<File> stack = new ArrayDeque<>();
             Set<String> visited = new HashSet<>();
             stack.push(root);
@@ -1416,7 +1494,7 @@ public final class NexBoxMediaStore {
                         stack.push(child);
                     } else if (child.isFile()) {
                         String mimeType = NexBoxMediaContract.inferMimeType(child);
-                        if (NexBoxMediaContract.isSupportedMime(mimeType)) {
+                        if (includeOrdinaryFiles || NexBoxMediaContract.isSupportedMime(mimeType)) {
                             fileCount++;
                             maxModified += child.lastModified() * 31L + child.length() * 17L + canonicalPath(child).hashCode();
                         }

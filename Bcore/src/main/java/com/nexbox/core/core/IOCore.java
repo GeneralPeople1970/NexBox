@@ -135,6 +135,10 @@ public class IOCore {
         Set<String> blackRule = new HashSet<>();
         String packageName = context.getPackageName();
 
+        // Prepare and preserve legacy files before exposing the shared Download path.
+        // Failure must not fall through to a partially configured storage mapping.
+        com.nexbox.core.media.NexBoxMediaStore.prepareSharedStorage();
+
         try {
             ApplicationInfo packageInfo = NexBoxCore.getBPackageManager().getApplicationInfo(packageName, PackageManager.GET_META_DATA, NexBoxCore.getUserId());
             int systemUserId = NexBoxCore.getHostUserId();
@@ -161,7 +165,7 @@ public class IOCore {
                 File external = BEnvironment.getExternalUserDir(NexBoxCore.getUserId());
                 File sharedMedia = com.nexbox.core.media.NexBoxMediaStore.getSharedMediaRoot();
                 for (String alias : new String[]{"/sdcard", String.format("/storage/emulated/%d", systemUserId), "/storage/self/primary"}) {
-                    for (String directory : new String[]{"DCIM", "Pictures", "Movies"}) {
+                    for (String directory : new String[]{"DCIM", "Pictures", "Movies", "Download"}) {
                         String from = alias + "/" + directory;
                         String to = new File(sharedMedia, directory).getAbsolutePath();
                         mSharedMediaRedirects.put(from, to);

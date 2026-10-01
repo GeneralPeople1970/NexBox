@@ -158,6 +158,10 @@ public class BEnvironment {
         return getAppDir("");
     }
 
+    public static File getPackageInstallerSessionsDir() {
+        return new File(sVirtualRoot, "data/package-installer-sessions");
+    }
+
     public static File getAppDir(String packageName) {
         return new File(sVirtualRoot, "data/app/" + packageName);
     }

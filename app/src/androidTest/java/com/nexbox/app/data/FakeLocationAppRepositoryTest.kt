@@ -170,6 +170,43 @@ class FakeLocationAppRepositoryTest {
         }
     }
 
+    @Test fun savingAGroupDraftKeepsTheGroupDisabledAndRetainsIndependentLocations() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        assertTrue(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+        assertTrue(fixture.repository.clearGlobalLocation(USER, GENERATION))
+
+        assertTrue(fixture.repository.saveGlobalPoint(USER, GENERATION, 31.2, 121.5))
+
+        val saved = fixture.store.read(USER, GENERATION)
+        assertFalse(saved.enabled)
+        assertEquals(FakeLocationPoint(31.2, 121.5), saved.point)
+        assertEquals(own(APP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, SECOND).pattern)
+    }
+
+    @Test fun savingAnAppDraftKeepsDisabledAndExcludedAppStates() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        assertTrue(fixture.repository.clearAppLocation(USER, FIRST, GENERATION))
+        assertTrue(fixture.repository.saveScope(USER, GENERATION, setOf(FIRST)))
+
+        assertTrue(fixture.repository.saveAppPoint(USER, FIRST, GENERATION, 22.3, 114.2))
+        assertTrue(fixture.repository.saveAppPoint(USER, SECOND, GENERATION, 31.2, 121.5))
+
+        val disabled = fixture.repository.loadAppLocation(USER, FIRST, GENERATION)
+        val excluded = fixture.repository.loadAppLocation(USER, SECOND, GENERATION)
+        assertFalse(disabled.enabled)
+        assertTrue(disabled.selected)
+        assertEquals(22.3 to 114.2, disabled.point)
+        assertTrue(excluded.enabled)
+        assertFalse(excluded.selected)
+        assertEquals(31.2 to 121.5, excluded.point)
+        assertEquals(GROUP_POINT, fixture.store.read(USER, GENERATION).point)
+        assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, FIRST).pattern)
+        assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, SECOND).pattern)
+    }
+
     private class Fixture {
         val backend = MemoryBackend()
         val store = MemoryStore()

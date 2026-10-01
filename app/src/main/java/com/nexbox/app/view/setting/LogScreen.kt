@@ -46,6 +46,7 @@ import com.nexbox.app.ui.components.LocalSettingsLayout
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxCompactActionButton
 import com.nexbox.app.ui.components.NexBoxEmptyState
+import com.nexbox.app.ui.components.NexBoxEmptyStateArrangement
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.NexBoxSearchField
 import com.nexbox.app.ui.components.rememberNexBoxSearchState
@@ -161,7 +162,8 @@ internal fun LogScreenContent(
         // Stable entry IDs retain the reading position when new logs arrive.
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(innerPadding).testTag("logs-list"),
-            contentPadding = PaddingValues(NexBoxSpacing.screenPadding)
+            contentPadding = PaddingValues(NexBoxSpacing.screenPadding),
+            verticalArrangement = if (visible.isEmpty()) NexBoxEmptyStateArrangement(setOf(2)) else Arrangement.Top
         ) {
             item(key = "controls", contentType = "controls") {
                 CompositionLocalProvider(LocalSettingsLayout provides true) {

@@ -90,6 +90,7 @@ fun DeviceSpoofingScreen(
     val page = editorEntry?.destination?.route?.let(DeviceEditorPage::valueOf) ?: DeviceEditorPage.MAIN
     var confirmLeave by rememberSaveable(userId, packageName) { mutableStateOf(false) }
     var error by rememberSaveable(userId, packageName) { mutableStateOf<Int?>(null) }
+    var validationAttempted by rememberSaveable(userId, packageName) { mutableStateOf(false) }
     var busy by remember(userId, packageName) { mutableStateOf(false) }
     var loadAttempt by remember(userId, packageName) { mutableStateOf(0) }
     var generation by rememberSaveable(userId, packageName) { mutableStateOf<Long?>(expectedGeneration) }
@@ -139,6 +140,7 @@ fun DeviceSpoofingScreen(
 
     fun leavePage() {
         confirmLeave = false
+        validationAttempted = false
         if (page != DeviceEditorPage.MAIN) editorNavigation.popBackStack() else onBack()
     }
 
@@ -157,7 +159,8 @@ fun DeviceSpoofingScreen(
         val invalid = current.validationError()
         if (invalid != null) {
             NexLog.w("DeviceProfile", "action=saveEditor rejected=invalid_profile userId=$userId fieldResource=$invalid")
-            error = invalid
+            error = null
+            validationAttempted = true
             confirmLeave = false
             scope.launch {
                 val scroll = when (page) {
@@ -188,6 +191,7 @@ fun DeviceSpoofingScreen(
                 saved = accepted
                 detailCheckpoint = accepted
                 confirmLeave = false
+                validationAttempted = false
                 if (leaveAfterSave) leavePage()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -347,7 +351,11 @@ fun DeviceSpoofingScreen(
                                     }
                                 }
 
-                                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                                val displayedError = error ?: if (validationAttempted) current.validationError() else null
+                                // The SIM editor already shows its current validation summary.
+                                displayedError?.takeUnless {
+                                    editorPage == DeviceEditorPage.SIM && it == R.string.sim_profile_invalid
+                                }?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)) {
                                     OutlinedButton(onClick = ::randomize, enabled = !busy, modifier = Modifier.weight(1f)) {
                                         Text(stringResource(R.string.device_randomize_ids))

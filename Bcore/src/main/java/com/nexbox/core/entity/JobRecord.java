@@ -12,6 +12,12 @@ public class JobRecord implements Parcelable {
 
     public JobInfo mJobInfo;
     public ServiceInfo mServiceInfo;
+    public int hostId;
+    public int userId;
+    public long generation;
+    public String packageName;
+    public String namespace;
+    public String nonce;
 
     public JobService mJobService;
 
@@ -27,11 +33,23 @@ public class JobRecord implements Parcelable {
     public void writeToParcel(Parcel dest, int flags) {
         dest.writeParcelable(this.mJobInfo, flags);
         dest.writeParcelable(this.mServiceInfo, flags);
+        dest.writeInt(hostId);
+        dest.writeInt(userId);
+        dest.writeLong(generation);
+        dest.writeString(packageName);
+        dest.writeString(namespace);
+        dest.writeString(nonce);
     }
 
     protected JobRecord(Parcel in) {
         this.mJobInfo = in.readParcelable(JobInfo.class.getClassLoader());
         this.mServiceInfo = in.readParcelable(ServiceInfo.class.getClassLoader());
+        hostId = in.readInt();
+        userId = in.readInt();
+        generation = in.readLong();
+        packageName = in.readString();
+        namespace = in.readString();
+        nonce = in.readString();
     }
 
     public static final Creator<JobRecord> CREATOR = new Creator<JobRecord>() {

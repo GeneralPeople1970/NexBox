@@ -40,6 +40,7 @@ object NexLog {
         val timeMillis: Long, val level: Level, val tag: String, val message: String,
         val id: Long = 0, val origin: LogOrigin? = null
     )
+    data class HistoryFile(val name: String, val text: String)
     const val LOGCAT_TAG = "NexBox"
     private const val PREFS_NAME = "app_prefs"
     private val session = UUID.randomUUID().toString().take(12)
@@ -129,6 +130,8 @@ object NexLog {
 
     fun setRecordingEnabled(enabled: Boolean): Boolean = changeSettings { recorder.setRecordingEnabled(enabled) }
     fun setAdbEnabled(enabled: Boolean): Boolean = changeSettings { recorder.setAdbEnabled(enabled) }
+    /** Enables or disables both local capture and the NexBox Logcat mirror as one setting change. */
+    fun setDebugEnabled(enabled: Boolean): Boolean = changeSettings { recorder.setDebugEnabled(enabled) }
     private fun changeSettings(change: () -> Boolean): Boolean {
         if (!mainProcess) return false
         val changed = change()
@@ -290,14 +293,14 @@ object NexLog {
     }
 
     /** Current snapshot only; all display levels, chronological, never appends a Logcat dump. */
-    fun exportForShare(snapshot: List<Entry> = entries.value): Uri? {
+    fun exportForShare(snapshot: List<Entry> = entries.value, scope: String = "all levels"): Uri? {
         val context = appContext ?: return null
         return try {
             val out = newExport(context, ".txt")
             out.bufferedWriter().use { writer ->
                 writer.appendLine("NexBox log export @ ${Date()}")
                 writer.appendLine(environmentSummary())
-                writer.appendLine("---- collected host logs (${snapshot.size}); all levels ----")
+                writer.appendLine("---- collected host logs (${snapshot.size}); $scope ----")
                 snapshot.sortedWith(compareBy<Entry> { it.timeMillis }.thenBy { it.id })
                     .forEach { writer.appendLine(format(it)) }
             }
@@ -328,6 +331,21 @@ object NexLog {
                 result
             }).get(30, TimeUnit.SECONDS)
         } catch (error: Exception) { storageFailure("diagnostic-export", error); null }
+    }
+
+    /** Sanitized rolling/crash history for the Debug CLI; never exposes raw diagnostic files. */
+    fun historyForDebug(): List<HistoryFile> {
+        if (!mainProcess) return emptyList()
+        return runCatching {
+            (fileStore?.files().orEmpty() + legacyDiagnostics())
+                .filter { it.isFile }
+                .distinctBy { it.canonicalPath }
+                .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
+                .map { HistoryFile(it.name, readSanitized(it)) }
+        }.getOrElse {
+            storageFailure("history", it)
+            throw it
+        }
     }
     private fun legacyDiagnostics(): List<File> {
         val directory = legacyCrashDirectory

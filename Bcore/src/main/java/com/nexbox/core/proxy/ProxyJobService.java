@@ -1,54 +1,91 @@
 package com.nexbox.core.proxy;
 
+import android.app.Service;
 import android.app.job.JobParameters;
-import android.app.job.JobService;
+import android.app.job.JobWorkItem;
 import android.content.Intent;
-import android.content.res.Configuration;
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.core.system.am.IBJobManagerService;
+import com.nexbox.core.utils.JobCompat;
+import com.nexbox.core.utils.Slog;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-import com.nexbox.core.app.dispatcher.AppJobServiceDispatcher;
+/** Host-only OS endpoint. The guest JobServiceEngine owns acknowledgements and completion. */
+public class ProxyJobService extends Service {
+    private static final String DESCRIPTOR = "android.app.job.IJobService";
+    private final ExecutorService bridge = Executors.newSingleThreadExecutor();
+    private final Map<Integer, String> transactions = loadTransactions();
 
-
-public class ProxyJobService extends JobService {
-    public static final String TAG = "StubJobService";
-
-    @Override
-    public boolean onStartJob(JobParameters params) {
-        return AppJobServiceDispatcher.get().onStartJob(params);
+    private static Map<Integer, String> loadTransactions() {
+        try {
+            return JobCompat.transactions(DESCRIPTOR + "$Stub");
+        } catch (RuntimeException unavailable) {
+            Slog.w("ProxyJobService", "Job endpoint protocol unavailable", unavailable);
+            return java.util.Collections.emptyMap();
+        }
     }
-
-    @Override
-    public boolean onStopJob(JobParameters params) {
-        return AppJobServiceDispatcher.get().onStopJob(params);
+    private final IBinder endpoint = new Binder() {
+        @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (code == INTERFACE_TRANSACTION) { if (reply != null) reply.writeString(DESCRIPTOR); return true; }
+            // Only system_server holds the JobScheduler endpoint. Guests never dispatch OS jobs.
+            if (Binder.getCallingUid() != android.os.Process.SYSTEM_UID) throw new SecurityException("Non-system Job caller");
+            String event = transactions.get(code);
+            boolean start = "startJob".equals(event);
+            boolean stop = "stopJob".equals(event);
+            boolean progress = "getTransferredDownloadBytes".equals(event) || "getTransferredUploadBytes".equals(event);
+            if (!start && !stop && !progress && !"onNetworkChanged".equals(event)) {
+                throw new UnsupportedOperationException("Unsupported OS Job event " + event);
+            }
+            data.enforceInterface(DESCRIPTOR);
+            JobParameters params = data.readInt() == 0 ? null : JobParameters.CREATOR.createFromParcel(data);
+            JobWorkItem work = progress && data.readInt() != 0 ? JobWorkItem.CREATOR.createFromParcel(data) : null;
+            if (params == null || data.dataAvail() != 0) throw new IllegalArgumentException("Malformed Job event");
+            bridge.execute(() -> {
+                try {
+                    IBJobManagerService jobs = NexBoxCore.getBJobManager().getService();
+                    if (start || stop) {
+                        int result = jobs == null ? 2 : jobs.dispatchJob(params, start);
+                        if (result == 2 && start) retry(params);
+                        else if (result != 1) JobCompat.acknowledge(params, start, false);
+                        else if (start) {
+                            android.content.SharedPreferences attempts = getSharedPreferences("job-bridge-retries", MODE_PRIVATE);
+                            String key = retryKey(params);
+                            if (attempts.contains(key)) attempts.edit().remove(key).apply();
+                        }
+                    } else if (jobs != null) jobs.dispatchJobEvent(params, work, event);
+                } catch (Exception failure) {
+                    Slog.w("ProxyJobService", "Job bridge failed for " + event, failure);
+                    if (start) retry(params);
+                    else if (stop) JobCompat.acknowledge(params, false, false);
+                }
+            });
+            if (reply != null) reply.writeNoException();
+            return true;
+        }
+    };
+    private void retry(JobParameters params) {
+        android.content.SharedPreferences attempts = getSharedPreferences("job-bridge-retries", MODE_PRIVATE);
+        String key = retryKey(params);
+        int count = attempts.getInt(key, 0) + 1;
+        // A backend outage must not silently complete one-shot work or loop forever across restarts.
+        boolean retry = count <= 3 && attempts.edit().putInt(key, count).commit();
+        JobCompat.acknowledge(params, true, retry);
+        if (retry) JobCompat.finish(params, true);
     }
-
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_NOT_STICKY;
+    private static String retryKey(JobParameters params) {
+        return params.getJobId() + ":" + params.getExtras().getString(com.nexbox.core.core.system.am.BJobManagerService.EXTRA_NONCE);
     }
-
-    @Override
-    public void onDestroy() {
-        super.onDestroy();
-        AppJobServiceDispatcher.get().onDestroy();
+    @Override public IBinder onBind(Intent intent) {
+        return transactions.containsValue("startJob") && transactions.containsValue("stopJob") ? endpoint : null;
     }
-
-    @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
-        AppJobServiceDispatcher.get().onConfigurationChanged(newConfig);
-    }
-
-    @Override
-    public void onLowMemory() {
-        super.onLowMemory();
-        AppJobServiceDispatcher.get().onLowMemory();
-    }
-
-    @Override
-    public void onTrimMemory(int level) {
-        super.onTrimMemory(level);
-        AppJobServiceDispatcher.get().onTrimMemory(level);
-    }
+    @Override public int onStartCommand(Intent intent, int flags, int startId) { return START_NOT_STICKY; }
+    @Override public void onDestroy() { bridge.shutdown(); super.onDestroy(); }
 
     public static class P0 extends ProxyJobService {
 

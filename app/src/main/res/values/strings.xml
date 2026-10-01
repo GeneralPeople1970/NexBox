@@ -75,9 +75,9 @@
     <string name="disable_gms">Disable Service</string>
     <string name="disable_gms_hint">Clear the current Google services environment? Its data will be erased.</string>
     <string name="wipe_gms">Reset</string>
-    <string name="wipe_gms_hint">Stops Google Play services and clears their component data in this group. Installed apps, other app data, and the group itself are kept.</string>
-    <string name="gms_reset_success">Google service data reset</string>
-    <string name="gms_reset_failed">Could not reset Google service data</string>
+    <string name="wipe_gms_hint">Stops Google services in this group and clears its Google accounts, sign-in tokens, and related component data.\n\nThe group, installed apps, and other app data are kept. Accounts on your device are not affected. Sign in again inside NexBox after resetting.</string>
+    <string name="gms_reset_success">Google environment reset</string>
+    <string name="gms_reset_failed">Reset incomplete. Some data may already be cleared.</string>
     <string name="about_title">About</string>
 
     <!-- App picker / cloning -->

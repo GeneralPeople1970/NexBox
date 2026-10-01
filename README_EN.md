@@ -133,6 +133,36 @@ The screen supports severity and keyword filtering.
   drops/recovery are reported. Review diagnostics before sharing them.
 - Use `adb logcat -s NexBox` for ADB capture. There is no automatic upload; diagnostics are excluded from Android backup/device transfer.
 
+### Debug ADB/CLI control plane
+
+Debug APKs include `scripts/nexbox-debug.ps1` for screen-free user/app, clone lifecycle, GMS, device/SIM/eSIM, location, and Xposed debugging. A single connected device is selected automatically; pass `-Serial` when more than one is connected. Commands return one-line JSON.
+
+```powershell
+.\scripts\nexbox-debug.ps1 users list
+.\scripts\nexbox-debug.ps1 apps host-list
+.\scripts\nexbox-debug.ps1 device randomize -UserId 1 -Part all
+.\scripts\nexbox-debug.ps1 logs enable
+.\scripts\nexbox-debug.ps1 logs list -MinLevel warn -Query "GMS" -Limit 200
+.\scripts\nexbox-debug.ps1 logs export -OutputPath .\nexbox-logs.txt
+.\scripts\nexbox-debug.ps1 logs logcat -MinLevel error -Limit 500
+.\scripts\nexbox-debug.ps1 logs clear-logcat -ConfirmLogcatClear
+```
+
+`logs enable` / `logs disable` (or `logs set -CliEnabled $true`) bind local recording and `adb logcat -s NexBox` output together;
+use `logs set -RecordingEnabled` or `-AdbEnabled` for independent control. `logs clear` removes
+the in-memory session, rolling files, backups and legacy diagnostic files. `logs list` supports
+severity, tag, keyword, time-range, count and ordering filters, while `logs export -Diagnostics $true`
+creates a historical diagnostic bundle; `logs logcat` reads the device's `NexBox` Logcat history with
+severity and keyword filtering. The CLI remains callable with logging disabled or while core
+services are unavailable; `logs clear-logcat -ConfirmLogcatClear` separately clears the system Logcat buffer without
+clearing the app's in-memory or rolling logs. Release builds do not package the provider.
+
+The CLI also covers bulk empty-group pruning, clone preflight checks, host/clone list filtering and sorting,
+app picker preferences, SIM shortcuts, Xposed module summaries/configuration launch, shared-gallery list/import/preview/delete/share,
+and `logs history` for searching rolling and crash history.
+
+User deletion, uninstall, data clearing, and GMS reset require the `-CreateTime` returned by the user list. Command activity remains available in the log screen and `adb logcat -s NexBox`.
+
 Build with `-PnexboxLogTest=true` for the separate `com.nexbox.app.logtest` host without replacing a release-signed installation.
 `DiagnosticRelayTest` exercises cross-process/native/crash/export paths there; `LogScreenUiTest` uses isolated state.
 Neither installs a test guest; guest behavior remains the responsibility of the separate probe application.

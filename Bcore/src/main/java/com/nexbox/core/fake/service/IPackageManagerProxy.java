@@ -47,6 +47,22 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static final String TAG = "PackageManagerStub";
     private static final String CLONE_INSTALLER_PACKAGE = "com.android.vending";
 
+    private static Object invokeOriginal(Object who, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(who, args);
+        } catch (java.lang.reflect.InvocationTargetException failure) {
+            throw failure.getCause() == null ? failure : failure.getCause();
+        }
+    }
+
+    @ProxyMethod("getPackageInstaller")
+    public static class GetPackageInstaller extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return GuestPackageInstallerProxy.create(method.getReturnType());
+        }
+    }
+
     private static final String PKG_SAMSUNG_HEALTH = "com.sec.android.app.shealth";
     private static final String PKG_SAMSUNG_ACCOUNT = "com.osp.app.signin";
 
@@ -352,18 +368,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 return packageInfo;
             }
 
-            if ("com.android.vending".equals(packageName)) {
-                PackageInfo fake = createFakeGooglePlayServicesPackageInfo();
-                // Retain the existing compatibility fallback only when no guest is installed.
-                // If needed for compatibility, allow an explicit opt-in fallback.
-                if (shouldAttachSigningInfo(flags) && isHostSigningFallbackEnabled()) {
-                    PackageInfo real = tryGetRealHostPackageInfo(who, method, args);
-                    if (real != null) {
-                        attachSigningInfo(fake, real);
-                    }
-                }
-                return fake;
-            }
+            if (com.nexbox.core.core.GmsCompat.isCorePackage(packageName)) return null;
             
             if (AppSystemEnv.isOpenPackage(packageName)) {
                 MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
@@ -372,84 +377,27 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             return null;
         }
 
-        private boolean shouldAttachSigningInfo(int flags) {
-            // GET_SIGNATURES is deprecated but still used by some libs.
-            final int GET_SIGNATURES = 0x00000040;
-            // GET_SIGNING_CERTIFICATES replaces GET_SIGNATURES on P+.
-            final int GET_SIGNING_CERTIFICATES = 0x08000000;
-            return (flags & (GET_SIGNATURES | GET_SIGNING_CERTIFICATES)) != 0;
-        }
-
-        private boolean isHostSigningFallbackEnabled() {
-            try {
-                Context context = NexBoxCore.getContext();
-                if (context == null) {
-                    return false;
-                }
-                String prefsName = context.getPackageName() + "_preferences";
-                return context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-                        .getBoolean("host_signing_fallback", false);
-            } catch (Throwable ignored) {
-            }
-            return false;
-        }
-
-        private PackageInfo tryGetRealHostPackageInfo(Object who, Method method, Object[] args) {
-            try {
-                Object[] argsCopy = args != null ? args.clone() : null;
-                if (argsCopy == null) {
-                    return null;
-                }
-                MethodParameterUtils.replaceUserIdIfNeeded(argsCopy, argsCopy.length - 1);
-                Object out = method.invoke(who, argsCopy);
-                return (out instanceof PackageInfo) ? (PackageInfo) out : null;
-            } catch (Throwable ignored) {
-            }
-            return null;
-        }
-
-        private void attachSigningInfo(PackageInfo target, PackageInfo source) {
-            if (target == null || source == null) {
-                return;
-            }
-            try {
-                if (source.signingInfo != null) {
-                    target.signingInfo = source.signingInfo;
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                if (source.signatures != null && source.signatures.length > 0) {
-                    target.signatures = source.signatures;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        
-        private PackageInfo createFakeGooglePlayServicesPackageInfo() {
-            PackageInfo packageInfo = new PackageInfo();
-            packageInfo.packageName = "com.android.vending";
-            packageInfo.versionName = "33.8.16-21";
-            packageInfo.versionCode = 83381621;
-            
-            ApplicationInfo appInfo = new ApplicationInfo();
-            appInfo.packageName = "com.android.vending";
-            appInfo.name = "Google Play Store";
-            appInfo.flags = ApplicationInfo.FLAG_SYSTEM;
-            appInfo.uid = 10001; 
-            packageInfo.applicationInfo = appInfo;
-            
-            Slog.d(TAG, "GetPackageInfo: Providing fake Google Play Services info");
-            return packageInfo;
-        }
     }
 
     @ProxyMethod("getPackageUid")
     public static class GetPackageUid extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return method.invoke(who, args);
+            String packageName = (String) args[0];
+            if (shouldHideHostSamsungAccountForSamsungHealth(packageName)) return -1;
+            IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
+            ApplicationInfo info = packages.getApplicationInfo(packageName, 0, BActivityThread.getUserId());
+            if (info != null) return info.uid;
+            if (com.nexbox.core.core.GmsCompat.isCorePackage(packageName)
+                    || !AppSystemEnv.isOpenPackage(packageName)) return -1;
+            Object[] request = args.clone();
+            MethodParameterUtils.replaceUserIdIfNeeded(request, request.length - 1);
+            try {
+                return method.invoke(who, request);
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                throw failure.getCause() == null ? failure : failure.getCause();
+            }
         }
     }
 
@@ -558,10 +506,13 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
 
 
-            ApplicationInfo applicationInfo = NexBoxCore.getBPackageManager().getApplicationInfo(packageName, flags, NexBoxCore.getUserId());
+            IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
+            ApplicationInfo applicationInfo = packages.getApplicationInfo(packageName, flags, NexBoxCore.getUserId());
             if (applicationInfo != null) {
                 return applicationInfo;
             }
+            if (com.nexbox.core.core.GmsCompat.isCorePackage(packageName)) return null;
             if (AppSystemEnv.isOpenPackage(packageName)) {
                 MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
                 return method.invoke(who, args);

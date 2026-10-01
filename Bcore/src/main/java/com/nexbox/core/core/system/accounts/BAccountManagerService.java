@@ -65,6 +65,8 @@ import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.pm.PackageMonitor;
 import com.nexbox.core.core.system.user.BUserHandle;
+import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.utils.BzArrayUtils;
 import com.nexbox.core.utils.CloseUtils;
 import com.nexbox.core.utils.BzFileUtils;
@@ -75,6 +77,9 @@ import com.nexbox.core.utils.compat.AccountManagerCompat;
 @SuppressLint("InlinedApi")
 public class BAccountManagerService extends IBAccountManagerService.Stub implements ISystemService , PackageMonitor {
     private static final String TAG = "AccountManagerService";
+    private static final String GOOGLE_ACCOUNT_TYPE = "com.google";
+    private final Object mAccountsLock = BUserAccounts.REGISTRY_LOCK;
+    private final ThreadLocal<Session> mAccountCallback = new ThreadLocal<>();
 
     private static BAccountManagerService sService = new BAccountManagerService();
 
@@ -122,19 +127,172 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     }
 
     public void removeUser(int userId) {
+        List<Session> sessions;
         synchronized (mSessions) {
-            for (Session session : new ArrayList<>(mSessions.values())) {
-                if (session.mAccounts.userId == userId) session.close();
-            }
+            sessions = new ArrayList<>(mSessions.values());
+        }
+        for (Session session : sessions) {
+            if (session.mAccounts.userId == userId) session.close();
         }
         synchronized (mTokenCaches) { mTokenCaches.removeIf(token -> token.userId == userId); }
-        synchronized (mUserAccountsMap) {
+        synchronized (mAccountsLock) {
             BUserAccounts previous = mUserAccountsMap.remove(userId);
             if (!saveAllAccounts()) {
                 if (previous != null) mUserAccountsMap.put(userId, previous);
                 throw new IllegalStateException("Could not clear user accounts");
             }
         }
+    }
+
+    @Override
+    public boolean isAccountServiceProcess(int pid, int uid) {
+        return Binder.getCallingUid() == android.os.Process.myUid()
+                && pid == android.os.Process.myPid() && uid == android.os.Process.myUid();
+    }
+
+    public boolean beginGoogleAccountReset(int userId, long generation) {
+        requirePackageLifecycleLock();
+        boolean started = false;
+        try {
+            List<Session> sessions = new ArrayList<>();
+            synchronized (mAccountsLock) {
+                BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+                if (userId < 0 || generation <= 0 || user == null
+                        || user.createTime != generation) return false;
+                BUserAccounts accounts = getOrCreateUserAccounts(userId);
+                if (accounts.googleResetInProgress) return false;
+                if (accounts.googleResetEpoch == Long.MAX_VALUE) {
+                    throw new IllegalStateException("Account reset generation exhausted");
+                }
+                accounts.googleResetEpoch++;
+                accounts.googleResetInProgress = true;
+                started = true;
+                synchronized (mSessions) {
+                    for (Session session : mSessions.values()) {
+                        if (session.mAccounts == accounts
+                                && GOOGLE_ACCOUNT_TYPE.equals(session.mAccountType)) {
+                            sessions.add(session);
+                        }
+                    }
+                }
+            }
+            for (Session session : sessions) {
+                session.cancelForReset();
+            }
+            Slog.i(TAG, "Google account reset started: user=" + userId
+                    + ", generation=" + generation + ", sessions=" + sessions.size());
+            return true;
+        } catch (RuntimeException | Error failure) {
+            if (started) endGoogleAccountReset(userId, generation);
+            throw failure;
+        }
+    }
+
+    public boolean clearGoogleAccountsForReset(int userId, long generation) {
+        requirePackageLifecycleLock();
+        BUserAccounts accounts;
+        int removed;
+        synchronized (mAccountsLock) {
+            if (mAccountsLoadError != null) throw mAccountsLoadError;
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            accounts = mUserAccountsMap.get(userId);
+            if (user == null || generation <= 0 || user.createTime != generation
+                    || accounts == null || accounts.userGeneration != generation
+                    || !accounts.googleResetInProgress) return false;
+            List<BAccount> previous = new ArrayList<>(accounts.accounts);
+            accounts.accounts.removeIf(entry -> GOOGLE_ACCOUNT_TYPE.equals(entry.account.type));
+            removed = previous.size() - accounts.accounts.size();
+            if (!saveAllAccounts()) {
+                accounts.accounts.clear();
+                accounts.accounts.addAll(previous);
+                return false;
+            }
+            synchronized (mTokenCaches) {
+                mTokenCaches.removeIf(token -> token.userId == userId
+                        && GOOGLE_ACCOUNT_TYPE.equals(token.account.type));
+            }
+        }
+        if (removed > 0) notifyAccountsChanged(accounts);
+        Slog.i(TAG, "Google account reset persisted: user=" + userId
+                + ", generation=" + generation + ", accounts=" + removed);
+        return true;
+    }
+
+    public void endGoogleAccountReset(int userId, long generation) {
+        synchronized (mAccountsLock) {
+            BUserAccounts accounts = mUserAccountsMap.get(userId);
+            if (accounts != null && accounts.userGeneration == generation) {
+                accounts.googleResetInProgress = false;
+            }
+        }
+    }
+
+    public boolean hasGoogleAccountsForUser(int userId, long generation) {
+        synchronized (mAccountsLock) {
+            if (mAccountsLoadError != null) throw mAccountsLoadError;
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (userId < 0 || generation <= 0 || user == null
+                    || user.createTime != generation) return false;
+            BUserAccounts accounts = mUserAccountsMap.get(userId);
+            if (accounts == null) return false;
+            if (accounts.userGeneration != 0 && accounts.userGeneration != generation) {
+                throw new IllegalStateException("Account registry belongs to a different user generation");
+            }
+            for (BAccount account : accounts.accounts) {
+                if (GOOGLE_ACCOUNT_TYPE.equals(account.account.type)) return true;
+            }
+            return false;
+        }
+    }
+
+    private void requirePackageLifecycleLock() {
+        if (!Thread.holdsLock(mPms.getLifecycleLock())) {
+            throw new IllegalStateException("Account reset requires the package lifecycle lock");
+        }
+    }
+
+    private void notifyAccountsChanged(BUserAccounts accounts) {
+        BUserInfo user = BUserManagerService.get().getUserInfo(accounts.userId);
+        synchronized (mAccountsLock) {
+            if (user == null || mUserAccountsMap.get(accounts.userId) != accounts) return;
+        }
+        mHandler.post(() -> {
+            try {
+                com.nexbox.core.core.system.am.BActivityManagerService.get().sendSystemBroadcast(
+                        new Intent(AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION), accounts.userId, user.createTime);
+            } catch (RuntimeException failure) {
+                Slog.w(TAG, "Could not deliver virtual account update event", failure);
+            }
+        });
+    }
+
+    private ProcessRecord accountCaller(int userId) {
+        int pid = Binder.getCallingPid();
+        if (pid == android.os.Process.myPid() && Binder.getCallingUid() == android.os.Process.myUid()) return null;
+        ProcessRecord caller = BProcessManagerService.get().findProcessByPid(pid);
+        BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+        if (Binder.getCallingUid() != android.os.Process.myUid() || caller == null || caller.info == null
+                || caller.userId != userId || user == null || caller.userGeneration != user.createTime
+                || caller.bActivityThread == null || !caller.bActivityThread.asBinder().isBinderAlive()) {
+            throw new SecurityException("Account caller does not belong to the current profile");
+        }
+        return caller;
+    }
+
+    /** Must be checked inside the shared registry lock before touching account state. */
+    private void requireAccountStateAvailableLocked(BUserAccounts accounts) {
+        BUserInfo user = BUserManagerService.get().getUserInfo(accounts.userId);
+        if (mAccountsLoadError != null) throw mAccountsLoadError;
+        if (user == null || user.createTime != accounts.userGeneration
+                || mUserAccountsMap.get(accounts.userId) != accounts
+                || accounts.googleResetInProgress) {
+            throw new IllegalStateException("The account environment is changing");
+        }
+        Session callback = mAccountCallback.get();
+        if (callback != null && (callback.mAccounts != accounts || !callback.isActive())) {
+            throw new IllegalStateException("The account callback is no longer current");
+        }
+        if (callback == null) accountCaller(accounts.userId);
     }
 
     private void loadAccounts() {
@@ -159,7 +317,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                 }
                 metadata.finish(userInfoConf, bytes);
             }
-            synchronized (mUserAccountsMap) {
+            synchronized (mAccountsLock) {
                 mUserAccountsMap.clear();
                 mUserAccountsMap.putAll(accountsMap);
             }
@@ -174,7 +332,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     }
 
     private boolean saveAllAccounts() {
-        synchronized (mUserAccountsMap) {
+        synchronized (mAccountsLock) {
             if (mAccountsLoadError != null) return false;
             Parcel parcel = Parcel.obtain();
             AtomicFile atomicFile = new AtomicFile(BEnvironment.getAccountsConf());
@@ -230,6 +388,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         BUserAccounts userAccounts = getUserAccounts(userId);
         List<AuthenticatorDescription> authenticatorDescriptions = new ArrayList<>();
         synchronized (userAccounts.lock) {
+            requireAccountStateAvailableLocked(userAccounts);
             for (BAccount account : userAccounts.accounts) {
                 AuthenticatorInfo authenticatorInfo = mAuthenticatorCache.authenticators.get(account.account.type);
                 if (authenticatorInfo != null) {
@@ -246,6 +405,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         BUserAccounts userAccounts = getUserAccounts(userId);
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
+            requireAccountStateAvailableLocked(userAccounts);
             for (BAccount account : userAccounts.accounts) {
                 Integer visibility = account.visibility.get(packageName);
                 if (visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE) {
@@ -262,6 +422,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         BUserAccounts userAccounts = getUserAccounts(userId);
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
+            requireAccountStateAvailableLocked(userAccounts);
             for (BAccount account : userAccounts.accounts) {
                 if (account.account.type.equals(type)) {
                     Integer visibility = account.visibility.get(packageName);
@@ -279,6 +440,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         BUserAccounts userAccounts = getUserAccounts(userId);
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
+            requireAccountStateAvailableLocked(userAccounts);
             for (BAccount account : userAccounts.accounts) {
                 if (account.account.type.equals(accountType)) {
                     accounts.add(account.account);
@@ -428,6 +590,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
             @Override
             public void onResult(Bundle result) {
+            if (!isActive()) return;
                 if (result != null
                         && result.getBoolean(AccountManager.KEY_BOOLEAN_RESULT, false)) {
                     
@@ -443,6 +606,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     public void invalidateAuthToken(String accountType, String authToken, int userId) throws RemoteException {
         BUserAccounts accounts = getUserAccounts(userId);
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             boolean changed = false;
             for (BAccount account : accounts.accounts) {
                 if (account.account.type.equals(accountType)) {
@@ -474,6 +638,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accounts == null)
             return null;
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             return accounts.getAuthToken(account).get(authTokenType);
         }
     }
@@ -487,6 +652,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accounts == null)
             return;
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             accounts.getAuthToken(account).put(authTokenType, authToken);
             saveAllAccounts();
         }
@@ -499,6 +665,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accounts == null)
             return;
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             BAccount bAccount = accounts.getAccount(account);
             bAccount.password = password;
             bAccount.authTokens.clear();
@@ -529,6 +696,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accounts == null)
             return;
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             accounts.getAccountUserData(account).put(key, value);
             saveAllAccounts();
         }
@@ -635,6 +803,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
             @Override
             public void onResult(Bundle result) {
+            if (!isActive()) return;
                 if (result != null) {
                     String authToken = result.getString(AccountManager.KEY_AUTHTOKEN);
                     if (authToken != null) {
@@ -800,6 +969,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
             @Override
             public void onResult(Bundle result) {
+            if (!isActive()) return;
                 if (result != null) {
                     String label = result.getString(AccountManager.KEY_AUTH_TOKEN_LABEL);
                     Bundle bundle = new Bundle();
@@ -823,12 +993,15 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                                    String tokenType,
                                    String token,
                                    long expiryMillis) {
-        if (account == null || tokenType == null || callerPkg == null) {
-            return;
-        }
-        TokenCache cache = new TokenCache(accounts.userId, account, callerPkg, tokenType, token, expiryMillis);
-        synchronized (mTokenCaches) {
-            mTokenCaches.add(cache);
+        synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
+            if (account == null || tokenType == null || callerPkg == null) {
+                return;
+            }
+            TokenCache cache = new TokenCache(accounts.userId, account, callerPkg, tokenType, token, expiryMillis);
+            synchronized (mTokenCaches) {
+                mTokenCaches.add(cache);
+            }
         }
     }
 
@@ -837,6 +1010,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accounts == null)
             return;
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             accounts.getAuthToken(account).put(authTokenType, authToken);
             saveAllAccounts();
         }
@@ -871,6 +1045,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             return null;
         
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             Map<String, String> authToken = accounts.getAuthToken(account);
             return authToken.get(authTokenType);
         }
@@ -902,6 +1077,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
             @Override
             public void onResult(Bundle result) {
+            if (!isActive()) return;
                 
                 
                 
@@ -975,6 +1151,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         Map<Account, Integer> hashMap = new HashMap<>();
         BUserAccounts userAccounts = getUserAccounts(userId);
         synchronized (userAccounts.lock) {
+            requireAccountStateAvailableLocked(userAccounts);
             for (BAccount account : userAccounts.accounts) {
                 if (account.account.type.equals(accountType)) {
                     Integer integer = userAccounts.getVisibility(account.account).get(packageName);
@@ -998,10 +1175,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     private boolean addAccountInternal(BUserAccounts accounts, Account account, String password,
                                        Bundle extras, Map<String, Integer> packageToVisibility) {
-        if (accounts == null) {
-            accounts = new BUserAccounts();
-        }
+        if (accounts == null) return false;
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             BAccount bAccount = accounts.getAccount(account);
             if (bAccount != null) {
                 Slog.d(TAG, "skipping since insertExtra failed for key " + account);
@@ -1023,13 +1199,18 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                             accounts);
                 }
             }
+            if (!saveAllAccounts()) {
+                accounts.accounts.remove(bAccount);
+                return false;
+            }
         }
-        saveAllAccounts();
+        notifyAccountsChanged(accounts);
         return true;
     }
 
     private boolean setAccountVisibility(Account account, String packageName, int newVisibility, BUserAccounts accounts) {
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             BAccount bAccount = accounts.getAccount(account);
             if (bAccount == null)
                 return false;
@@ -1043,6 +1224,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accountType != null) {
             Account[] accounts;
             synchronized (userAccounts.lock) {
+                requireAccountStateAvailableLocked(userAccounts);
                 accounts = userAccounts.getAccountsByType(accountType);
             }
             if (accounts == null) {
@@ -1053,7 +1235,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         } else {
             int totalLength = 0;
             Account[] accountsArray;
-            synchronized (mUserAccountsMap) {
+            synchronized (mAccountsLock) {
                 for (BUserAccounts bUserAccounts : mUserAccountsMap.values()) {
                     totalLength += bUserAccounts.toAccounts().length;
                 }
@@ -1119,6 +1301,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     private int getAccountVisibilityFromCache(Account account, String packageName,
                                               BUserAccounts accounts) {
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             Map<String, Integer> accountVisibility =
                     getPackagesAndVisibilityForAccountLocked(account, accounts);
             Integer visibility = accountVisibility.get(packageName);
@@ -1167,6 +1350,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accounts == null)
             return null;
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             Map<String, String> accountUserData = accounts.getAccountUserData(account);
             return accountUserData.get(key);
         }
@@ -1176,6 +1360,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (accounts == null)
             return null;
         synchronized (accounts.lock) {
+            requireAccountStateAvailableLocked(accounts);
             BAccount bAccount = accounts.getAccount(account);
             if (bAccount == null)
                 return null;
@@ -1184,15 +1369,29 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     }
 
     public BUserAccounts getUserAccounts(int userId) {
+        synchronized (mAccountsLock) {
+            BUserAccounts accounts = getOrCreateUserAccounts(userId);
+            requireAccountStateAvailableLocked(accounts);
+            return accounts;
+        }
+    }
+
+    private BUserAccounts getOrCreateUserAccounts(int userId) {
         if (mAccountsLoadError != null) throw mAccountsLoadError;
-        synchronized (mUserAccountsMap) {
+        synchronized (mAccountsLock) {
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null || user.createTime <= 0) throw new IllegalStateException("Account user no longer exists");
             BUserAccounts bUserAccounts = mUserAccountsMap.get(userId);
             if (bUserAccounts == null) {
                 bUserAccounts = new BUserAccounts();
                 bUserAccounts.userId = userId;
                 mUserAccountsMap.put(userId, bUserAccounts);
             }
-            return mUserAccountsMap.get(userId);
+            if (bUserAccounts.userGeneration == 0) bUserAccounts.userGeneration = user.createTime;
+            if (bUserAccounts.userGeneration != user.createTime) {
+                throw new IllegalStateException("Account registry belongs to a different user generation");
+            }
+            return bUserAccounts;
         }
     }
 
@@ -1206,13 +1405,24 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     }
 
     private boolean removeAccountInternal(BUserAccounts accounts, Account account) {
+        boolean deleted;
         synchronized (accounts.lock) {
-            boolean del = accounts.delAccount(account);
-            if (del) {
-                saveAllAccounts();
+            requireAccountStateAvailableLocked(accounts);
+            BAccount previous = accounts.getAccount(account);
+            int index = accounts.accounts.indexOf(previous);
+            deleted = accounts.delAccount(account);
+            if (deleted && !saveAllAccounts()) {
+                accounts.accounts.add(index, previous);
+                return false;
             }
-            return del;
+            if (deleted) {
+                synchronized (mTokenCaches) {
+                    mTokenCaches.removeIf(token -> token.userId == accounts.userId && token.account.equals(account));
+                }
+            }
         }
+        if (deleted) notifyAccountsChanged(accounts);
+        return deleted;
     }
 
     private class RemoveAccountSession extends Session {
@@ -1238,6 +1448,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
         @Override
         public void onResult(Bundle result) {
+            if (!isActive()) return;
             if (result != null && result.containsKey(AccountManager.KEY_BOOLEAN_RESULT)
                     && !result.containsKey(AccountManager.KEY_INTENT)) {
                 final boolean removalAllowed = result.getBoolean(AccountManager.KEY_BOOLEAN_RESULT);
@@ -1324,6 +1535,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
         @Override
         public void onResult(Bundle result) {
+            if (!isActive()) return;
             mNumResults++;
             if (result == null) {
                 onError(AccountManager.ERROR_CODE_INVALID_RESPONSE, "null bundle");
@@ -1442,7 +1654,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     private abstract class Session extends IAccountAuthenticatorResponse.Stub
             implements IBinder.DeathRecipient, ServiceConnection {
-        IAccountManagerResponse mResponse;
+        volatile IAccountManagerResponse mResponse;
         final String mAccountType;
         final boolean mExpectActivityLaunch;
         final long mCreationTime;
@@ -1463,6 +1675,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
         private final boolean mStripAuthTokenFromResult;
         protected final BUserAccounts mAccounts;
+        private final long mGoogleResetEpoch;
+        private volatile boolean mClosed;
+        private boolean mBound;
+        private boolean mResponseLinked;
 
         public Session(BUserAccounts accounts, IAccountManagerResponse response, String accountType,
                        boolean expectActivityLaunch, boolean stripAuthTokenFromResult, String accountName,
@@ -1487,12 +1703,22 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             mAuthDetailsRequired = authDetailsRequired;
             mUpdateLastAuthenticatedTime = updateLastAuthenticatedTime;
 
-            synchronized (mSessions) {
-                mSessions.put(toString(), this);
+            synchronized (accounts.lock) {
+                requireAccountStateAvailableLocked(accounts);
+                mGoogleResetEpoch = accounts.googleResetEpoch;
+                synchronized (mSessions) {
+                    mSessions.put(toString(), this);
+                }
             }
             if (response != null) {
                 try {
                     response.asBinder().linkToDeath(this, 0 );
+                    boolean closed;
+                    synchronized (mSessions) {
+                        closed = mClosed;
+                        if (!closed) mResponseLinked = true;
+                    }
+                    if (closed) response.asBinder().unlinkToDeath(this, 0);
                 } catch (RemoteException e) {
                     mResponse = null;
                     binderDied();
@@ -1500,13 +1726,49 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             }
         }
 
-        IAccountManagerResponse getResponseAndClose() {
-            if (mResponse == null) {
-                
-                return null;
+        protected final boolean isActive() {
+            synchronized (mAccounts.lock) {
+                BUserInfo user = BUserManagerService.get().getUserInfo(mAccounts.userId);
+                return !mClosed && user != null && user.createTime == mAccounts.userGeneration
+                        && mUserAccountsMap.get(mAccounts.userId) == mAccounts
+                        && (!GOOGLE_ACCOUNT_TYPE.equals(mAccountType)
+                        || (!mAccounts.googleResetInProgress && mGoogleResetEpoch == mAccounts.googleResetEpoch));
             }
+        }
+
+        @Override
+        public boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (code < IBinder.FIRST_CALL_TRANSACTION || code > IBinder.LAST_CALL_TRANSACTION) {
+                return super.onTransact(code, data, reply, flags);
+            }
+            if (!isActive()) {
+                if (reply != null) reply.writeNoException();
+                return true;
+            }
+            Session previous = mAccountCallback.get();
+            mAccountCallback.set(this);
+            try {
+                return super.onTransact(code, data, reply, flags);
+            } finally {
+                if (previous == null) mAccountCallback.remove();
+                else mAccountCallback.set(previous);
+            }
+        }
+
+        void cancelForReset() {
+            IAccountManagerResponse response = getResponseAndClose();
+            if (response != null) mHandler.post(() -> {
+                try {
+                    response.onError(AccountManager.ERROR_CODE_CANCELED, "The Google environment was reset");
+                } catch (RemoteException ignored) {
+                    // The caller may already have been stopped by the reset coordinator.
+                }
+            });
+        }
+
+        IAccountManagerResponse getResponseAndClose() {
             IAccountManagerResponse response = mResponse;
-            close(); 
+            close();
             return response;
         }
 
@@ -1535,19 +1797,18 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }
 
         private void close() {
+            IAccountManagerResponse response;
+            boolean linked;
             synchronized (mSessions) {
-                if (mSessions.remove(toString()) == null) {
-                    
-                    return;
-                }
-            }
-            if (mResponse != null) {
-                
-                mResponse.asBinder().unlinkToDeath(this, 0 );
-
-                
+                if (mClosed) return;
+                mClosed = true;
+                mSessions.remove(toString());
+                response = mResponse;
                 mResponse = null;
+                linked = mResponseLinked;
+                mResponseLinked = false;
             }
+            if (response != null && linked) response.asBinder().unlinkToDeath(this, 0);
             cancelTimeout();
             unbind();
         }
@@ -1571,6 +1832,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }
 
         void bind() {
+            if (!isActive()) return;
             if (Slog.isLoggable(TAG, Log.VERBOSE)) {
                 Slog.v(TAG, "initiating bind to authenticator type " + mAccountType);
             }
@@ -1581,10 +1843,13 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }
 
         private void unbind() {
-            if (mAuthenticator != null) {
-                mAuthenticator = null;
-                mContext.unbindService(this);
+            mAuthenticator = null;
+            boolean bound;
+            synchronized (this) {
+                bound = mBound;
+                mBound = false;
             }
+            if (bound) mContext.unbindService(this);
         }
 
         public void cancelTimeout() {
@@ -1593,6 +1858,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
+            if (!isActive()) { unbind(); return; }
             mAuthenticator = IAccountAuthenticator.Stub.asInterface(service);
             try {
                 run();
@@ -1638,6 +1904,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
         @Override
         public void onResult(Bundle result) {
+            if (!isActive()) return;
             mNumResults++;
             Intent intent = null;
             if (result != null) {
@@ -1790,7 +2057,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
 
 
-            if (!mContext.bindService(intent, this, flags)) {
+            boolean bound = mContext.bindService(intent, this, flags);
+            synchronized (this) { mBound = bound; }
+            if (mClosed) { unbind(); return false; }
+            if (!bound) {
                 if (Slog.isLoggable(TAG, Log.VERBOSE)) {
                     Slog.v(TAG, "bindService to " + componentName + " failed");
                 }
@@ -1822,8 +2092,11 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
 
     private boolean updateLastAuthenticatedTime(BUserAccounts userAccounts, Account account) {
-        userAccounts.updateLastAuthenticatedTime(account);
-        return true;
+        synchronized (userAccounts.lock) {
+            requireAccountStateAvailableLocked(userAccounts);
+            userAccounts.updateLastAuthenticatedTime(account);
+            return true;
+        }
     }
 
     private String getCallingPackageName() {

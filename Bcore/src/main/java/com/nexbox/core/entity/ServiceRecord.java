@@ -15,11 +15,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class ServiceRecord {
     private Service mService;
     private Map<Intent.FilterComparison, BoundInfo> mBounds = new HashMap<>();
-    private boolean rebind;
     private int mStartId;
+    private Intent mProxyIntent;
+
+    public Intent getProxyIntent() {
+        return mProxyIntent;
+    }
+
+    public void setProxyIntent(Intent proxyIntent) {
+        mProxyIntent = new Intent(proxyIntent);
+    }
 
     public class BoundInfo {
         private IBinder mIBinder;
+        private boolean hasBinder;
+        private boolean rebind;
         private AtomicInteger mBindCount = new AtomicInteger(0);
 
         public int incrementAndGetBindCount() {
@@ -36,6 +46,7 @@ public class ServiceRecord {
 
         public void setIBinder(IBinder IBinder) {
             mIBinder = IBinder;
+            hasBinder = true;
         }
     }
 
@@ -62,7 +73,7 @@ public class ServiceRecord {
 
     public boolean hasBinder(Intent intent) {
         BoundInfo boundInfo = getOrCreateBoundInfo(intent);
-        return boundInfo.getIBinder() != null;
+        return boundInfo.hasBinder;
     }
 
     public void addBinder(Intent intent, final IBinder iBinder) {
@@ -73,6 +84,7 @@ public class ServiceRecord {
             mBounds.put(filterComparison, boundInfo);
         }
         boundInfo.setIBinder(iBinder);
+        if (iBinder == null) return;
         try {
             iBinder.linkToDeath(new IBinder.DeathRecipient() {
                 @Override
@@ -114,11 +126,11 @@ public class ServiceRecord {
         return boundInfo;
     }
 
-    public boolean isRebind() {
-        return rebind;
+    public boolean isRebind(Intent intent) {
+        return getOrCreateBoundInfo(intent).rebind;
     }
 
-    public void setRebind(boolean rebind) {
-        this.rebind = rebind;
+    public void setRebind(Intent intent, boolean rebind) {
+        getOrCreateBoundInfo(intent).rebind = rebind;
     }
 }

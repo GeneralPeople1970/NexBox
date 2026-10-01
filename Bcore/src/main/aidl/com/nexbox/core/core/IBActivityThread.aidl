@@ -10,11 +10,17 @@ import java.util.List;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ActivityInfo;
 import com.nexbox.core.entity.am.ReceiverData;
+import com.nexbox.core.entity.JobRecord;
+import android.app.job.JobParameters;
+import android.app.job.JobWorkItem;
 
 interface IBActivityThread {
     IBinder getActivityThread();
     void bindApplication();
     void restartJobService(String selfId);
+    void dispatchJobStart(in JobRecord record, in JobParameters params);
+    void dispatchJobStop(in JobRecord record, in JobParameters params);
+    void dispatchJobEvent(in JobRecord record, in JobParameters params, in JobWorkItem work, String event);
     IBinder acquireContentProviderClient(in ProviderInfo providerInfo);
 
     IBinder peekService(in Intent intent);

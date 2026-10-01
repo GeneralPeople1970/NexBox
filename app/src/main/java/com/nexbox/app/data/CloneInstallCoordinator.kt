@@ -63,6 +63,11 @@ object CloneInstallCoordinator {
         return CloneTarget(userId, user?.createTime ?: 0L)
     }
 
+    fun captureDefaultTarget(): CloneTarget = synchronized(UsersRepository.mutationLock) {
+        val userZero = captureTarget(0)
+        if (userZero.createTime > 0L) userZero else CloneTarget(UsersRepository.nextId(), 0L)
+    }
+
     fun validateTarget(target: CloneTarget) {
         val actual = captureTarget(target.userId)
         if (target != actual) NexLog.w("Install", "action=validateTarget userId=${target.userId} expectedGeneration=${target.createTime} actualGeneration=${actual.createTime}")

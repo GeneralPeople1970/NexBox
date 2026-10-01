@@ -33,14 +33,9 @@ public class CopyExecutor implements Executor {
                 }
             }
 
-            NativeUtils.copyNativeLib(base, BEnvironment.getAppLibDir(ps.pkg.packageName));
-            if (splitPaths != null) {
-                for (String split : splitPaths) {
-                    // Missing or unreadable native splits must fail the installation, not
-                    // silently become a successful clone that crashes on first launch.
-                    NativeUtils.copyNativeLib(new File(split), BEnvironment.getAppLibDir(ps.pkg.packageName));
-                }
-            }
+            File libraryRoot = BEnvironment.getAppLibDir(ps.pkg.packageName);
+            File packageSource = splitPaths != null && splitPaths.length > 0 ? base.getParentFile() : base;
+            NativeUtils.prepareNativeLibraries(packageSource, ps.pkg.applicationInfo, libraryRoot);
 
             File copiedBase = BEnvironment.getBaseApkDir(ps.pkg.packageName);
             copyChecked(base, copiedBase);
@@ -66,6 +61,7 @@ public class CopyExecutor implements Executor {
                 ps.pkg.applicationInfo.publicSourceDir = copiedBase.getAbsolutePath();
                 ps.pkg.applicationInfo.splitSourceDirs = copiedSplits;
                 ps.pkg.applicationInfo.splitPublicSourceDirs = copiedSplits;
+                NativeUtils.configureNativeLibraryPaths(ps.pkg.applicationInfo, libraryRoot);
             }
             Slog.i(TAG, "action=copyPackage package=" + ps.pkg.packageName
                     + " splits=" + (copiedSplits == null ? 0 : copiedSplits.length) + " success=true");

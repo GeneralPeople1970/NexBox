@@ -9,6 +9,11 @@ public final class ProviderRoutePolicy {
     public static boolean isReservedSystemAuthority(String authority) {
         return "settings".equals(authority) || "media".equals(authority)
                 || "telephony".equals(authority)
+                // GMS account enrollment reads this immutable SetupWizard partner
+                // configuration before contacting the account backend. It is a
+                // platform provider, not an account or credential store, so the
+                // container must use the system instance when GMS has no guest copy.
+                || "com.google.android.setupwizard.partner".equals(authority)
                 || "com.huawei.android.launcher.settings".equals(authority)
                 || "com.hihonor.android.launcher.settings".equals(authority);
     }
@@ -16,6 +21,7 @@ public final class ProviderRoutePolicy {
     public static boolean isContainerAuthority(String authority, String hostPackage, int proxyCount) {
         if (authority == null || hostPackage == null || hostPackage.isEmpty()) return false;
         if ((hostPackage + ".diagnostics").equals(authority)
+                || (hostPackage + ".nexbox.MediaProvider").equals(authority)
                 || (hostPackage + ".nexbox.SystemCallProvider").equals(authority)) return true;
         String prefix = hostPackage + ".proxy_content_provider_";
         if (!authority.startsWith(prefix)) return false;

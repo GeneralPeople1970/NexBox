@@ -56,7 +56,10 @@ object UsersRepository {
         groups
     }
 
-    fun nextId(): Int = firstAvailableUserId(users().map { it.id })
+    fun nextId(): Int = readUserServiceWithSingleReconnect(
+        read = { service().nextAvailableUserId.also { check(it >= 0) { "No free user ID is available" } } },
+        invalidate = { BUserManager.get().clearServiceCache() }
+    )
 
     fun rename(user: BUserInfo, name: String) = synchronized(mutationLock) {
       NexLog.trace("Users", "rename", "userId=${user.id} generation=${user.createTime} nameLength=${name.length}") {
@@ -128,10 +131,3 @@ internal fun <T> readUserServiceWithSingleReconnect(read: () -> T, invalidate: (
         // The caller obtains the service again; a second failure must remain visible.
         read()
     }
-
-internal fun firstAvailableUserId(ids: List<Int>): Int {
-    val used = ids.toHashSet()
-    var candidate = 0
-    while (candidate in used) candidate++
-    return candidate
-}

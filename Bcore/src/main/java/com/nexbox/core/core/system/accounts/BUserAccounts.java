@@ -11,10 +11,16 @@ import java.util.Map;
 
 
 public class BUserAccounts implements Parcelable {
-    public final Object lock = new Object();
+    // All profiles share accounts.conf; a write must snapshot every profile atomically.
+    static final Object REGISTRY_LOCK = new Object();
+    public final Object lock = REGISTRY_LOCK;
 
     public int userId;
     public List<BAccount> accounts = new ArrayList<>();
+    // Runtime guards only. Keep the existing on-disk Parcel format unchanged.
+    long userGeneration;
+    long googleResetEpoch;
+    boolean googleResetInProgress;
 
     public Account[] toAccounts() {
         List<Account> local = new ArrayList<>();

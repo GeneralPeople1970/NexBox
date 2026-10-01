@@ -10,10 +10,12 @@ import com.nexbox.reflection.annotation.BStaticMethod;
 @BClassName("com.android.internal.content.NativeLibraryHelper")
 public interface NativeLibraryHelper {
     @BStaticMethod
-    Integer copyNativeBinaries(Handle Handle0, File File1, String String2);
+    Integer copyNativeBinaries(@BParamClassName("com.android.internal.content.NativeLibraryHelper$Handle") Object handle,
+                              File directory, String abi);
 
     @BStaticMethod
-    Integer findSupportedAbi(Handle Handle0, @BParamClassName("[Ljava.lang.String;") String[] strings);
+    Integer findSupportedAbi(@BParamClassName("com.android.internal.content.NativeLibraryHelper$Handle") Object handle,
+                             @BParamClassName("[Ljava.lang.String;") String[] abis);
 
     @BClassName("com.android.internal.content.NativeLibraryHelper$Handle")
     interface Handle {

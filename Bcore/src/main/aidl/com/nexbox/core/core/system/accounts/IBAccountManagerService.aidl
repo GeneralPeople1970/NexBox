@@ -74,4 +74,5 @@ interface IBAccountManagerService {
 //        String packageName, in UserHandle userHandle);
 
 //    void onAccountAccessed(String token);
+    boolean isAccountServiceProcess(int pid, int uid);
 }

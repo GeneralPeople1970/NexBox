@@ -63,6 +63,9 @@
         <activity
             android:name=".view.gallery.NexBoxGalleryActivity"
             android:exported="false" />
+        <activity
+            android:name=".view.gallery.NexBoxMediaPickerActivity"
+            android:exported="false" />
 
         <activity
             android:name=".view.gallery.NexBoxGalleryImportActivity"

@@ -26,6 +26,24 @@ public class PendingResultData implements Parcelable {
     public boolean mFinished;
     public String mBToken;
 
+    public PendingResultData() {
+        mBToken = UUID.randomUUID().toString();
+    }
+
+    public PendingResultData copyForReceiver(IBinder token) {
+        PendingResultData copy = new PendingResultData();
+        copy.mType = 0; // Component results always call finishReceiver, including unordered.
+        copy.mOrderedHint = mOrderedHint;
+        copy.mInitialStickyHint = mInitialStickyHint;
+        copy.mToken = token;
+        copy.mSendingUser = mSendingUser;
+        copy.mFlags = mFlags;
+        copy.mResultCode = mResultCode;
+        copy.mResultData = mResultData;
+        copy.mResultExtras = mResultExtras == null ? null : new Bundle(mResultExtras);
+        return copy;
+    }
+
     public PendingResultData(BroadcastReceiver.PendingResult pendingResult) {
         mBToken = UUID.randomUUID().toString();
         BroadcastReceiverPendingResultMContext resultMContext = BRBroadcastReceiverPendingResultM.get(pendingResult);
@@ -35,6 +53,7 @@ public class PendingResultData implements Parcelable {
         mToken = resultMContext.mToken();
         mSendingUser = resultMContext.mSendingUser();
         mFlags = resultMContext.mFlags();
+        mResultCode = pendingResult.getResultCode();
         mResultData = resultMContext.mResultData();
         mResultExtras = resultMContext.mResultExtras();
         mAbortBroadcast = resultMContext.mAbortBroadcast();
@@ -115,12 +134,11 @@ public class PendingResultData implements Parcelable {
                 "mType=" + mType +
                 ", mOrderedHint=" + mOrderedHint +
                 ", mInitialStickyHint=" + mInitialStickyHint +
-                ", mToken=" + mToken +
                 ", mSendingUser=" + mSendingUser +
                 ", mFlags=" + mFlags +
                 ", mResultCode=" + mResultCode +
-                ", mResultData='" + mResultData + '\'' +
-                ", mResultExtras=" + mResultExtras +
+                ", hasResultData=" + (mResultData != null) +
+                ", hasResultExtras=" + (mResultExtras != null) +
                 ", mAbortBroadcast=" + mAbortBroadcast +
                 ", mFinished=" + mFinished +
                 '}';

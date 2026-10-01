@@ -19,9 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
 import com.nexbox.app.ui.components.AlertDialog
@@ -61,7 +59,7 @@ import com.nexbox.app.data.sortHostApps
 import com.nexbox.app.data.filterHostApps
 import com.nexbox.app.ui.components.NexBoxCompactActionButton
 import com.nexbox.app.ui.components.rememberUserDisplayName
-import com.nexbox.app.ui.components.NexBoxEmptyState
+import com.nexbox.app.ui.components.NexBoxScrollableEmptyState
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.NexBoxSearchField
 import com.nexbox.app.ui.components.NexBoxPullToRefresh
@@ -209,7 +207,7 @@ fun AppPickerScreen(
                                 permission.retry else null)
                     }
                     loadError != null -> {
-                        NexBoxEmptyState(modifier = Modifier.verticalScroll(rememberScrollState()),
+                        NexBoxScrollableEmptyState(
                             message = stringResource(R.string.load_failed, loadError.orEmpty()),
                             action = { Button(onClick = permission.refresh) { Text(stringResource(R.string.xp_refresh)) } })
                     }
@@ -218,8 +216,7 @@ fun AppPickerScreen(
                         Box(Modifier.fillMaxSize())
                     }
                     visible.isEmpty() -> {
-                        NexBoxEmptyState(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                        NexBoxScrollableEmptyState(
                             message = stringResource(if (query.isNotBlank()) R.string.search_no_result else R.string.app_picker_empty)
                         )
                     }
@@ -311,8 +308,8 @@ internal fun AppListPermissionEmptyState(
     onRequest: (() -> Unit)? = null
 ) {
     val denied = permission == AppListPermissionState.DENIED
-    NexBoxEmptyState(
-        modifier = modifier.verticalScroll(rememberScrollState()),
+    NexBoxScrollableEmptyState(
+        modifier = modifier,
         message = stringResource(if (denied) R.string.app_list_permission_required_title else R.string.app_list_permission_check_title),
         action = {
             Column(horizontalAlignment = Alignment.CenterHorizontally,

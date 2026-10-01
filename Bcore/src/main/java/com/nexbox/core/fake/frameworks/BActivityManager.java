@@ -174,38 +174,17 @@ public class BActivityManager extends CoreServiceManager<IBActivityManagerServic
     }
 
     public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
-        int retryCount = 0;
-        final int maxRetries = 3;
-        
-        while (retryCount < maxRetries) {
-            try {
-                IBActivityManagerService service = getService();
-                if (service != null) {
-                    return service.startService(intent, resolvedType, requireForeground, userId);
-                } else {
-                    Slog.w(TAG, "ActivityManager service is null, retry " + (retryCount + 1) + "/" + maxRetries);
-                }
-            } catch (DeadObjectException e) {
-                Slog.w(TAG, "ActivityManager service died, clearing cache and retrying " + (retryCount + 1) + "/" + maxRetries);
-                clearServiceCache();
-                try {
-                    Thread.sleep(100);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            } catch (RemoteException e) {
-                Slog.e(TAG, "RemoteException in startService", e);
-                break;
-            } catch (Exception e) {
-                Slog.e(TAG, "Unexpected error in startService", e);
-                break;
-            }
-            retryCount++;
+        IBActivityManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Virtual activity service unavailable");
+        try {
+            // A lost reply does not prove the start was rejected. Never replay this mutation.
+            return service.startService(intent, resolvedType, requireForeground, userId);
+        } catch (DeadObjectException e) {
+            clearServiceCache();
+            throw new IllegalStateException("Virtual activity service died during service start", e);
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Could not deliver the virtual service start", e);
         }
-        
-        Slog.e(TAG, "Failed to start service after " + maxRetries + " retries");
-        return null;
     }
 
     public int stopService(Intent intent, String resolvedType, int userId) {

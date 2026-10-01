@@ -594,8 +594,13 @@ public final class DeviceSpoofManager {
     }
 
     public static void resetToDefaults(int userId) {
-        OperationLog.call(TAG, "resetProfile", "userId=" + userId, () -> {
-            if (!prefs(userId).edit()
+        resetToDefaults(userId, identity(userId));
+    }
+
+    public static void resetToDefaults(int userId, long created) {
+        OperationLog.call(TAG, "resetProfile", "userId=" + userId + " generation=" + created, () -> {
+            validateUserGeneration(userId, created);
+            if (!prefs(userId, created).edit()
                     .remove(KEY_MANUFACTURER + userId)
                     .remove(KEY_BRAND + userId)
                     .remove(KEY_MODEL + userId)
@@ -613,6 +618,20 @@ public final class DeviceSpoofManager {
                     .commit()) {
                 throw new IllegalStateException("Could not reset device profile");
             }
+            validateUserGeneration(userId, created);
+            return null;
+        });
+    }
+
+    /** Remove a generation-scoped app override so the app inherits the group profile again. */
+    public static void resetAppProfile(String packageName, int userId, long created) {
+        OperationLog.call(TAG, "resetAppProfile", "userId=" + userId + " package=" + packageName, () -> {
+            validateAppProfileTarget(packageName, userId, created);
+            String prefix = APP_PREFIX + packageName + "_" + userId + "_";
+            SharedPreferences.Editor edit = prefs(userId, created).edit();
+            for (String key : PROFILE_KEYS) edit.remove(prefix + key);
+            validateAppProfileTarget(packageName, userId, created);
+            if (!edit.commit()) throw new IllegalStateException("Could not reset app device profile");
             return null;
         });
     }

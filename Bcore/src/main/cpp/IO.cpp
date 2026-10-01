@@ -22,41 +22,7 @@ static bool insidePath(const char *path, const char *root) {
 
 std::string IO::redirectPath(const char *__path) {
     if (__path == nullptr) return {};
-    
-    if (strstr(__path, "resource-cache")) {
-        ALOGD("Blocking resource-cache path: %s", __path);
-        return "/dev/null";
-    }
-    
-    
-    if (strstr(__path, "@idmap")) {
-        ALOGD("Blocking idmap path: %s", __path);
-        return "/dev/null";
-    }
-    
-    
-    if (strstr(__path, "systemui") && (strstr(__path, ".frro") || strstr(__path, "-accent-") || strstr(__path, "-dynamic-") || strstr(__path, "-neutral-"))) {
-        ALOGD("Blocking systemui problematic path: %s", __path);
-        return "/dev/null";
-    }
-    
-    
-    if (strstr(__path, "data@resource-cache@")) {
-        ALOGD("Blocking data@resource-cache@ pattern: %s", __path);
-        return "/dev/null";
-    }
-    
-    
-    if (strstr(__path, ".frro")) {
-        ALOGD("Blocking .frro file: %s", __path);
-        return "/dev/null";
-    }
-    
-    
-    if (strstr(__path, "systemui")) {
-        ALOGD("Blocking systemui path: %s", __path);
-        return "/dev/null";
-    }
+    if (__path[0] != '/') return __path;
 
     // Recognize already-relocated destinations structurally, not by a product-name
     // substring. Historical root aliases can then reach the new root exactly once.
@@ -64,11 +30,12 @@ std::string IO::redirectPath(const char *__path) {
     for (const IO::RelocateInfo &info : relocate_rule) {
         if (insidePath(__path, info.relocatePath.c_str())) return __path;
     }
+    const IO::RelocateInfo *match = nullptr;
     for (const IO::RelocateInfo &info : relocate_rule) {
-        if (insidePath(__path, info.targetPath.c_str())) {
-            return info.relocatePath + (__path + info.targetPath.size());
-        }
+        if (insidePath(__path, info.targetPath.c_str())
+                && (match == nullptr || info.targetPath.size() > match->targetPath.size())) match = &info;
     }
+    if (match != nullptr) return match->relocatePath + (__path + match->targetPath.size());
     return __path;
 }
 

@@ -126,6 +126,26 @@ public class ActivityManagerCommonProxy {
                 intent = webSdkRewritten;
             }
 
+            if (Intent.ACTION_CHOOSER.equals(intent.getAction())
+                    && !intent.hasExtra(Intent.EXTRA_INITIAL_INTENTS)) {
+                Object candidate = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (candidate instanceof Intent) {
+                    Intent target = (Intent) candidate;
+                    if (target.getComponent() != null
+                            && (Intent.ACTION_GET_CONTENT.equals(target.getAction())
+                            || Intent.ACTION_PICK.equals(target.getAction()))) {
+                        ResolveInfo guestTarget = NexBoxCore.getBPackageManager().resolveActivity(
+                                target, GET_META_DATA, target.getType(), BActivityThread.getUserId());
+                        if (guestTarget != null) {
+                            Intent explicitGuest = new Intent(target);
+                            replaceIntentArg(args, intent, explicitGuest);
+                            args[StartActivityCompat.getResolvedTypeIndex()] = explicitGuest.getType();
+                            intent = explicitGuest;
+                        }
+                    }
+                }
+            }
+
             ResolveInfo resolveInfo = NexBoxCore.getBPackageManager().resolveActivity(
                     intent,
                     GET_META_DATA,
@@ -165,6 +185,15 @@ public class ActivityManagerCommonProxy {
                 }
                 if (resolveInfo == null) {
                     intent.setPackage(origPackage);
+
+                    Intent mediaPicker = MediaPickerRouting.redirect(intent, NexBoxCore.getHostPkg());
+                    if (mediaPicker != null) {
+                        replaceIntentArg(args, intent, mediaPicker);
+                        args[StartActivityCompat.getResolvedTypeIndex()] = null;
+                        Slog.d(TAG, "Routing media selection to shared library");
+                        // Preserve the system result token and request code of the guest window.
+                        return method.invoke(who, args);
+                    }
 
                     // Default behavior for Samsung Health should not use the phone's Samsung
                     // Account app. If the app attempts the SamsungAccount SIGNIN_POPUP flow and

@@ -67,6 +67,7 @@ import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.LinearProgressIndicator
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxEmptyState
+import com.nexbox.app.ui.components.NexBoxEmptyStateArrangement
 import com.nexbox.app.ui.components.NexBoxPullToRefresh
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
@@ -169,13 +170,18 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
             }
         }
     ) { padding ->
+        val emptyContent = state.entries.isEmpty()
+        val emptyArrangement = emptyContent && (state.loadFailed || !state.loading)
         NexBoxPullToRefresh(refreshing = state.loading, onRefresh = model::refresh,
             enabled = !state.busy, modifier = Modifier.fillMaxSize().padding(padding)) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(128.dp), state = gridState, modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = NexBoxSpacing.screenPadding, top = NexBoxSpacing.screenPadding,
-                    end = NexBoxSpacing.screenPadding, bottom = if (state.selecting) NexBoxSpacing.screenPadding else 96.dp),
-                horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm), verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)
+                    end = NexBoxSpacing.screenPadding, bottom = if (state.selecting || emptyContent) NexBoxSpacing.screenPadding else 96.dp),
+                horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm),
+                verticalArrangement = if (emptyArrangement) {
+                    NexBoxEmptyStateArrangement(setOf(if (state.busy) 1 else 0), NexBoxSpacing.sm)
+                } else Arrangement.spacedBy(NexBoxSpacing.sm)
             ) {
                 if (state.busy) item(key = "progress", span = { GridItemSpan(maxLineSpan) }) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), progress = { state.processed.toFloat() / state.total.coerceAtLeast(1) })

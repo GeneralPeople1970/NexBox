@@ -57,6 +57,9 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
             if (ConnectivityCallPolicy.isRegistration(name)) {
                 logRegistrationResult(name, method.getReturnType() == void.class || result != null);
             }
+            if ("getActiveNetwork".equals(name) || "getActiveNetworkForUid".equals(name)) {
+                logNetworkSelection(name, result);
+            }
             return result;
         } catch (InvocationTargetException failure) {
             Throwable cause = failure.getCause() == null ? failure : failure.getCause();
@@ -71,6 +74,20 @@ public class IConnectivityManagerProxy extends BinderInvocationStub {
     private static boolean isVpnAdapter(String name) {
         return "setVpnPackageAuthorization".equals(name) || "prepareVpn".equals(name)
                 || "establishVpn".equals(name);
+    }
+
+    private static void logNetworkSelection(String method, Object result) {
+        try {
+            android.net.ConnectivityManager connectivity = NexBoxCore.getContext()
+                    .getSystemService(android.net.ConnectivityManager.class);
+            android.net.Network bound = connectivity.getBoundNetworkForProcess();
+            Slog.d(TAG, "action=" + method + " selectedNetwork=" + result + " boundNetwork=" + bound
+                    + " guest=" + BActivityThread.getAppPackageName()
+                    + " virtualUser=" + BActivityThread.getUserId()
+                    + " transportUid=" + NexBoxCore.getHostUid());
+        } catch (Throwable ignored) {
+            // Network diagnostics must not alter the query result.
+        }
     }
 
     private static void logRegistrationResult(String method, boolean accepted) {

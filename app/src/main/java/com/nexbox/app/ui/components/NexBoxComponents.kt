@@ -181,9 +181,8 @@ fun NexBoxNavRow(
 }
 
 /**
- * 统一的空状态。
- *
- * 此前三个屏幕各写了一份空状态且用了三种不同字体层级，这里是唯一实现。
+ * 统一的空状态。Lazy 容器须提供 fillParentMaxSize 或 NexBoxEmptyStateArrangement；
+ * 独立滚动空页使用 NexBoxScrollableEmptyState，避免无限高度约束使垂直居中失效。
  */
 @Composable
 fun NexBoxEmptyState(

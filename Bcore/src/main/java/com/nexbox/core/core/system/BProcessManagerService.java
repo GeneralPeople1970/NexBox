@@ -177,12 +177,12 @@ public class BProcessManagerService implements ISystemService {
     }
 
     private int getUsingBPidL() {
-        ActivityManager manager = (ActivityManager) NexBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
-        List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager.getRunningAppProcesses();
+        List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = runningHostProcesses();
         Set<Integer> usingPs = new HashSet<>();
         for (ActivityManager.RunningAppProcessInfo runningAppProcess : runningAppProcesses) {
+            if (runningAppProcess == null || runningAppProcess.uid != Process.myUid()) continue;
             int i = parseBPid(runningAppProcess.processName);
-            usingPs.add(i);
+            if (i >= 0) usingPs.add(i);
         }
         for (int i = 0; i < ProxyManifest.FREE_COUNT; i++) {
             if (usingPs.contains(i)) {
@@ -208,20 +208,26 @@ public class BProcessManagerService implements ISystemService {
     }
 
     private int parseBPid(String stubProcessName) {
-        String prefix;
-        if (stubProcessName == null) {
-            return -1;
-        } else {
-            prefix = NexBoxCore.getHostPkg() + ":p";
-        }
-        if (stubProcessName.startsWith(prefix)) {
+        return parseGuestSlot(NexBoxCore.getHostPkg(), stubProcessName);
+    }
+
+    static int parseGuestSlot(String hostPackage, String processName) {
+        if (hostPackage == null || hostPackage.isEmpty() || processName == null) return -1;
+        String prefix = hostPackage + ":p";
+        if (processName.startsWith(prefix)) {
             try {
-                return Integer.parseInt(stubProcessName.substring(prefix.length()));
-            } catch (NumberFormatException e) {
-                
+                int slot = Integer.parseInt(processName.substring(prefix.length()));
+                if (slot >= 0 && slot < ProxyManifest.FREE_COUNT && processName.equals(prefix + slot)) return slot;
+            } catch (NumberFormatException ignored) {
             }
         }
         return -1;
+    }
+
+    static boolean isGuestRecoveryCandidate(String hostPackage, int hostUid, int serverPid,
+                                             int pid, int uid, String processName) {
+        return hostUid >= 0 && pid > 0 && pid != serverPid && uid == hostUid
+                && parseGuestSlot(hostPackage, processName) >= 0;
     }
 
     private boolean initAppProcessL(ProcessRecord record) {
@@ -301,6 +307,7 @@ public class BProcessManagerService implements ISystemService {
             BXposedManagerService.get().onProcessDied(record.pid);
             // A late callback for a removed record must not clear its replacement's state.
             if (current) BNotificationManagerService.get().deletePackageNotification(record.getPackageName(), record.userId);
+            mProcessLock.notifyAll();
         }
     }
 
@@ -379,6 +386,67 @@ public class BProcessManagerService implements ISystemService {
                 mPidsSelfLocked.remove(value);
             }
             mProcessMap.remove(buid);
+        }
+    }
+
+    /** A destructive GMS reset needs confirmed exits, not only successful kill requests. */
+    public boolean stopPackagesForGmsReset(List<String> packageNames, int userId, long userGeneration) {
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null || userGeneration <= 0 || user.createTime != userGeneration) return false;
+            synchronized (mProcessLock) {
+                List<ProcessRecord> stopping = new ArrayList<>();
+                for (String packageName : packageNames) {
+                    mGoogleRestarts.clearPackage(packageName, userId);
+                    for (ProcessRecord record : getPackageProcessAsUser(packageName, userId)) {
+                        if (record.userId != userId || record.userGeneration != userGeneration
+                                || record.pid <= 0 || record.pid == Process.myPid()
+                                || record.bActivityThread == null) {
+                            Slog.w(TAG, "stage=gmsResetStopRejected reason=unverified_process userId=" + userId);
+                            return false;
+                        }
+                        if (!stopping.contains(record)) stopping.add(record);
+                    }
+                }
+                try {
+                    for (ProcessRecord record : stopping) {
+                        if (record.bActivityThread.asBinder().isBinderAlive()) Process.killProcess(record.pid);
+                    }
+                } catch (RuntimeException failure) {
+                    Slog.w(TAG, "stage=gmsResetStopRejected reason=kill_failed userId=" + userId, failure);
+                    return false;
+                }
+                // Keep process identities registered until linkToDeath retires them. A
+                // failed/timed-out stop must remain visible to a subsequent reset attempt.
+                long deadline = SystemClock.elapsedRealtime() + 3000L;
+                while (true) {
+                    boolean pending = false;
+                    for (ProcessRecord record : stopping) {
+                        if (record.bActivityThread.asBinder().isBinderAlive()
+                                || mPidsSelfLocked.contains(record)) {
+                            pending = true;
+                            break;
+                        }
+                    }
+                    if (!pending) {
+                        for (String packageName : packageNames) mGoogleRestarts.clearPackage(packageName, userId);
+                        return true;
+                    }
+                    long remaining = deadline - SystemClock.elapsedRealtime();
+                    if (remaining <= 0) {
+                        Slog.w(TAG, "stage=gmsResetStopRejected reason=exit_unconfirmed userId=" + userId
+                                + " generation=" + userGeneration);
+                        return false;
+                    }
+                    try {
+                        // Releases mProcessLock so the existing death cleanup can finish.
+                        mProcessLock.wait(Math.min(remaining, 50L));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+            }
         }
     }
 
@@ -565,6 +633,74 @@ public class BProcessManagerService implements ISystemService {
 
     @Override
     public void systemReady() {
+        // This runs before package/user state is loaded or service Binders are published.
+        // Old guests may have survived an earlier core process and still own file handles.
+        synchronized (mProcessLock) {
+            Map<Integer, String> orphans = untrackedGuestProcesses();
+            for (Map.Entry<Integer, String> orphan : orphans.entrySet()) {
+                // Re-read AMS identity immediately before signaling. Do not use the guest's
+                // renamed /proc command line, a package-name guess, or same UID alone.
+                if (orphan.getValue().equals(untrackedGuestProcesses().get(orphan.getKey()))) {
+                    Process.killProcess(orphan.getKey());
+                }
+            }
+            if (!orphans.isEmpty()) {
+                long deadline = SystemClock.elapsedRealtime() + 3000L;
+                while (true) {
+                    Map<Integer, String> current = untrackedGuestProcesses();
+                    boolean pending = false;
+                    for (Map.Entry<Integer, String> orphan : orphans.entrySet()) {
+                        if (orphan.getValue().equals(current.get(orphan.getKey()))) {
+                            pending = true;
+                            break;
+                        }
+                    }
+                    if (!pending) break;
+                    long remaining = deadline - SystemClock.elapsedRealtime();
+                    if (remaining <= 0) {
+                        throw new IllegalStateException("Previous guest processes have not exited; user data was preserved");
+                    }
+                    try {
+                        Thread.sleep(Math.min(remaining, 50L));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Guest process recovery was interrupted", interrupted);
+                    }
+                }
+                Slog.i(TAG, "action=recoverOrphanProcesses exited=" + orphans.size());
+            }
+        }
         BzFileUtils.deleteDir(BEnvironment.getProcDir());
+    }
+
+    private Map<Integer, String> untrackedGuestProcesses() {
+        Map<Integer, String> result = new HashMap<>();
+        for (ActivityManager.RunningAppProcessInfo process : runningHostProcesses()) {
+            if (process == null || !isGuestRecoveryCandidate(NexBoxCore.getHostPkg(), Process.myUid(),
+                    Process.myPid(), process.pid, process.uid, process.processName)) continue;
+            boolean tracked = false;
+            for (ProcessRecord record : mPidsSelfLocked) {
+                if (record.pid == process.pid) {
+                    tracked = true;
+                    break;
+                }
+            }
+            if (!tracked) result.put(process.pid, process.processName);
+        }
+        return result;
+    }
+
+    private static List<ActivityManager.RunningAppProcessInfo> runningHostProcesses() {
+        long identity = Binder.clearCallingIdentity();
+        try {
+            ActivityManager manager = (ActivityManager) NexBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            List<ActivityManager.RunningAppProcessInfo> processes = manager == null ? null : manager.getRunningAppProcesses();
+            if (processes == null || processes.isEmpty()) {
+                throw new IllegalStateException("Cannot inspect container process lifetimes");
+            }
+            return processes;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
     }
 }

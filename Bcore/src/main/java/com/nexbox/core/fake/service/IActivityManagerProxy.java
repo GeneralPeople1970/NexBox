@@ -9,18 +9,17 @@ import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.os.IBinder;
+import android.os.Bundle;
+import android.os.RemoteException;
 import android.os.IInterface;
 import android.text.TextUtils;
 
-import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Objects;
 
 import black.android.app.BRActivityManagerOreo;
-import black.android.app.BRLoadedApkReceiverDispatcher;
-import black.android.app.BRLoadedApkReceiverDispatcherInnerReceiver;
 import black.android.content.BRContentProviderHolderOreo;
 import black.android.content.BRContentProviderNative;
 import black.android.content.pm.BRUserInfo;
@@ -48,7 +47,6 @@ import com.nexbox.core.fake.hook.ScanClass;
 import com.nexbox.core.fake.service.base.PkgMethodProxy;
 import com.nexbox.core.media.NexBoxMediaContract;
 import com.nexbox.core.proxy.ProxyManifest;
-import com.nexbox.core.proxy.record.ProxyBroadcastRecord;
 import com.nexbox.core.proxy.record.ProxyPendingRecord;
 import com.nexbox.core.utils.MethodParameterUtils;
 import com.nexbox.core.utils.Reflector;
@@ -101,8 +99,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         // A default result or replay can hide a denial or register a second service binding.
         String name = method.getName();
         if ("getContentProvider".equals(name) || ServiceBindingPolicy.isBindMethod(name)
+                || name.startsWith("startActivit") || "startNextMatchingActivity".equals(name)
                 || "unbindService".equals(name) || "updateServiceGroup".equals(name)
-                || "checkPermission".equals(name) || "checkPermissionForDevice".equals(name)) {
+                || "checkPermission".equals(name) || "checkPermissionForDevice".equals(name)
+                || "getUidProcessState".equals(name) || "startService".equals(name)
+                || "stopService".equals(name) || "stopServiceToken".equals(name)
+                || "broadcastIntent".equals(name) || "broadcastIntentWithFeature".equals(name)
+                || "registerReceiver".equals(name) || "registerReceiverWithFeature".equals(name)
+                || "unregisterReceiver".equals(name) || "finishReceiver".equals(name)) {
             return super.invoke(proxy, method, args);
         }
         try {
@@ -130,21 +134,45 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
+    @ProxyMethod("getUidProcessState")
+    public static class GetUidProcessState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object[] mapped = args == null ? null : args.clone();
+            if (mapped != null && mapped.length == 2 && mapped[0] instanceof Integer
+                    && mapped[1] instanceof String) {
+                if ((Integer) mapped[0] == BActivityThread.getBUid()) mapped[0] = NexBoxCore.getHostUid();
+                if (BActivityThread.getAppPackageName().equals(mapped[1])) mapped[1] = NexBoxCore.getHostPkg();
+            }
+            try {
+                return method.invoke(who, mapped);
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                throw failure.getCause() == null ? failure : failure.getCause();
+            }
+        }
+    }
+
     @ProxyMethod("getContentProvider")
     public static class GetContentProvider extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            int authIndex = getAuthIndex();
-            if (args == null || args.length <= getUserIndex() || !(args[authIndex] instanceof String)) {
+            int authIndex = getAuthIndex(method);
+            if (authIndex < 0) {
                 return invokeProvider(who, method, args, "", "UNCLASSIFIED");
+            }
+            int userIndex = authIndex + 1;
+            if (args == null || args.length != method.getParameterTypes().length
+                    || !(args[authIndex] instanceof String)) {
+                throw new IllegalArgumentException("Invalid content provider request");
             }
             String authority = (String) args[authIndex];
             String callerPackage = BActivityThread.getAppPackageName();
-            if (TextUtils.isEmpty(callerPackage)) callerPackage = args[1] instanceof String ? (String) args[1] : NexBoxCore.getHostPkg();
+            if (TextUtils.isEmpty(callerPackage)) callerPackage = authIndex == 2 && args[1] instanceof String
+                    ? (String) args[1] : NexBoxCore.getHostPkg();
             int userId = BActivityThread.getUserId();
             Object[] hostRequest = args.clone();
-            hostRequest[1] = NexBoxCore.getHostPkg();
-            hostRequest[getUserIndex()] = NexBoxCore.getHostUserId();
+            if (authIndex == 2) hostRequest[1] = NexBoxCore.getHostPkg();
+            hostRequest[userIndex] = NexBoxCore.getHostUserId();
 
             if (ProviderRoutePolicy.isContainerAuthority(authority, NexBoxCore.getHostPkg(), ProxyManifest.FREE_COUNT)) {
                 return acquireSystem(who, method, hostRequest, authority, callerPackage, userId);
@@ -212,7 +240,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (binder == null) return null;
             IInterface guest = BRContentProviderNative.get().asInterface(binder);
             if (guest == null) return null;
-            hostRequest[getAuthIndex()] = ProxyManifest.getProxyAuthorities(config.bpid);
+            hostRequest[getAuthIndex(method)] = ProxyManifest.getProxyAuthorities(config.bpid);
             Object holder = invokeProvider(who, method, hostRequest, authority, "GUEST_TRANSPORT");
             if (holder == null) return null;
             Reflector.with(holder).field("info").set(new ProviderInfo(providerInfo));
@@ -250,13 +278,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
         }
 
-        protected int getAuthIndex() {
-            
-            return 2;
-        }
-
-        protected int getUserIndex() {
-            return getAuthIndex() + 1;
+        protected int getAuthIndex(Method method) {
+            Class<?>[] types = method.getParameterTypes();
+            // Android 8-9 omit callingPackage; newer platforms include it before authority.
+            int authority = types.length == 4 ? 1 : types.length == 5 ? 2 : -1;
+            if (authority < 0 || !"android.app.IApplicationThread".equals(types[0].getName())
+                    || types[authority] != String.class || types[authority + 1] != int.class
+                    || types[authority + 2] != boolean.class || (authority == 2 && types[1] != String.class)) return -1;
+            return authority;
         }
     }
 
@@ -300,11 +329,24 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class StartService extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args == null || args.length < 4 || !(args[1] instanceof Intent)
+                    || !(args[3] instanceof Boolean)) {
+                throw new IllegalArgumentException("Unsupported startService arguments");
+            }
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
-            ResolveInfo resolveInfo = NexBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
+            IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
+            ResolveInfo resolveInfo = packages.resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
             if (resolveInfo == null) {
-                return method.invoke(who, args);
+                String targetPackage = intent.getComponent() == null ? intent.getPackage()
+                        : intent.getComponent().getPackageName();
+                if (targetPackage != null && (com.nexbox.core.core.GmsCompat.isCorePackage(targetPackage)
+                        || packages.isInstalled(targetPackage, BActivityThread.getUserId()))) return null;
+                Object[] request = args.clone();
+                MethodParameterUtils.replaceFirstAppPkg(request);
+                MethodParameterUtils.replaceUserIdIfNeeded(request, request.length - 1);
+                return invokeServiceMethod(who, method, request);
             }
 
             int requireForegroundIndex = getRequireForeground();
@@ -337,17 +379,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                             if (!servicePackage.equals(currentPackage)) {
                                 Slog.w(TAG, "StopService: Attempting to stop service from different package: " +
                                         servicePackage + " (current: " + currentPackage + "), returning false");
-                                return false;
+                                return 0;
                             }
                         }
                 
                 return NexBoxCore.getBActivityManager().stopService(intent, resolvedType, BActivityThread.getUserId());
             } catch (SecurityException e) {
-                Slog.w(TAG, "StopService: SecurityException caught, returning false", e);
-                return false;
+                throw e;
             } catch (Exception e) {
                 Slog.e(TAG, "StopService: Error stopping service", e);
-                return false;
+                throw e;
             }
         }
     }
@@ -356,32 +397,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class StopServiceToken extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            try {
-                ComponentName componentName = (ComponentName) args[0];
-                IBinder token = (IBinder) args[1];
-                
-                                        
-                        if (componentName != null) {
-                            String servicePackage = componentName.getPackageName();
-                            String currentPackage = BActivityThread.getAppPackageName();
-
-                            
-                            if (!servicePackage.equals(currentPackage)) {
-                                Slog.w(TAG, "StopServiceToken: Attempting to stop service from different package: " +
-                                        servicePackage + " (current: " + currentPackage + "), returning true");
-                                return true;
-                            }
-                        }
-                
-                NexBoxCore.getBActivityManager().stopServiceToken(componentName, token, BActivityThread.getUserId());
-                return true;
-            } catch (SecurityException e) {
-                Slog.w(TAG, "StopServiceToken: SecurityException caught, returning true", e);
-                return true;
-            } catch (Exception e) {
-                Slog.e(TAG, "StopServiceToken: Error stopping service token", e);
-                return true;
-            }
+            if (args == null || args.length != 3 || !(args[0] instanceof ComponentName)
+                    || !(args[1] instanceof IBinder) || !(args[2] instanceof Integer)) return false;
+            ComponentName componentName = (ComponentName) args[0];
+            if (!componentName.getPackageName().equals(BActivityThread.getAppPackageName())) return false;
+            IBActivityManagerService activities = BActivityManager.get().getService();
+            if (activities == null) throw new IllegalStateException("Virtual activity service unavailable");
+            return activities.stopServiceTokenIfCurrent(componentName, (IBinder) args[1],
+                    (Integer) args[2], BActivityThread.getUserId());
         }
     }
 
@@ -451,7 +474,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 // A failed virtual lookup is not evidence that the service lives on the host.
                 IBPackageManagerService packages = BPackageManager.get().getService();
                 if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
-                ResolveInfo resolved = packages.resolveService(intent, 0, resolvedType, userId);
+                ResolveInfo resolved = packages.resolveService(intent, GET_META_DATA, resolvedType, userId);
                 if (resolved != null) {
                     route = "GUEST_PROXY";
                     if (resolved.serviceInfo == null || TextUtils.isEmpty(resolved.serviceInfo.packageName)
@@ -562,6 +585,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
     @ProxyMethod("unbindService")
     public static class UnbindService extends MethodHook {
+
+        @Override
+        protected boolean isEnable() {
+            return NexBoxCore.get().isGuestProcess() || NexBoxCore.get().isServerProcess();
+        }
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
@@ -707,74 +735,87 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
     @ProxyMethod("broadcastIntent")
     public static class BroadcastIntent extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            int hostUserId = NexBoxCore.getHostUserId();
-            if (hostUserId != 0 && args != null && args.length > 0) {
-                int lastIndex = args.length - 1;
-                if (args[lastIndex] instanceof Integer) {
-                    int userId = (int) args[lastIndex];
-                    if (userId == 0) {
-                        args[lastIndex] = hostUserId;
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            Object[] request = args.clone();
+            int index = -1;
+            for (int i = 0; i < request.length; i++) if (request[i] instanceof Intent) { index = i; break; }
+            if (index < 0) throw new IllegalArgumentException("Missing broadcast intent");
+            Intent original = new Intent((Intent) request[index]);
+            String[] permissions = null;
+            String[] excludedPermissions = null;
+            String[] excludedPackages = null;
+            int permissionArrays = 0;
+            for (int i = index + 2; i < request.length; i++) {
+                if (method.getParameterTypes()[i] == String[].class) {
+                    String[] values = (String[]) request[i];
+                    if (permissionArrays == 0) permissions = values;
+                    else if (permissionArrays == 1) excludedPermissions = values;
+                    else if (permissionArrays == 2) excludedPackages = values;
+                    else throw new UnsupportedOperationException("Unknown broadcast permission signature");
+                    permissionArrays++;
+                    request[i] = null; // Enforced against virtual receivers by the server.
+                }
+            }
+            int userIndex = request.length - 1;
+            if (method.getParameterTypes()[userIndex] != int.class
+                    || method.getParameterTypes()[userIndex - 1] != boolean.class
+                    || method.getParameterTypes()[userIndex - 2] != boolean.class) {
+                throw new UnsupportedOperationException("Unknown broadcast signature");
+            }
+            if (Boolean.TRUE.equals(request[userIndex - 1])) throw new SecurityException("Virtual sticky broadcasts are unsupported");
+            request[index] = NexBoxCore.getBActivityManager().getService().prepareBroadcast(
+                    original, (String) request[index + 1], permissions, excludedPermissions, excludedPackages, BActivityThread.getUserId());
+            request[index + 1] = null; // Carrier has no MIME type; original type stays on the server.
+            request[userIndex] = NexBoxCore.getHostUserId();
+            if (request[index + 2] instanceof IIntentReceiver) {
+                IIntentReceiver result = (IIntentReceiver) request[index + 2];
+                request[index + 2] = new IIntentReceiver.Stub() {
+                    @Override public void performReceive(Intent ignored, int code, String data, Bundle extras,
+                            boolean ordered, boolean sticky, int user) throws RemoteException {
+                        black.android.content.BRIIntentReceiver.get(result).performReceive(original, code, data, extras,
+                                ordered, sticky, BActivityThread.getUserId());
                     }
-                }
+                };
             }
-
-            int intentIndex = getIntentIndex(args);
-            Intent intent = (Intent) args[intentIndex];
-            String resolvedType = (String) args[intentIndex + 1];
-            Intent proxyIntent = NexBoxCore.getBActivityManager().sendBroadcast(intent, resolvedType, BActivityThread.getUserId());
-            if (proxyIntent != null) {
-                // The guest Application may not exist yet when an app broadcasts from a very early
-                // init path (e.g. a ContentProvider or static initializer that runs before
-                // makeApplication). getApplication() is null there, so fall back to the thread's
-                // context ClassLoader (the guest LoadedApk's loader during bootstrap) instead of
-                // dereferencing null and crashing the whole guest process.
-                android.app.Application application = BActivityThread.getApplication();
-                ClassLoader extrasLoader = application != null
-                        ? application.getClassLoader()
-                        : Thread.currentThread().getContextClassLoader();
-                if (extrasLoader != null) {
-                    proxyIntent.setExtrasClassLoader(extrasLoader);
-                }
-                ProxyBroadcastRecord.saveStub(proxyIntent, intent, BActivityThread.getUserId());
-                args[intentIndex] = proxyIntent;
-            }
-            
-            for (int i = 0; i < args.length; i++) {
-                Object o = args[i];
-                if (o instanceof String[]) {
-                    args[i] = null;
-                }
-            }
-            return method.invoke(who, args);
-        }
-
-        int getIntentIndex(Object[] args) {
-            for (int i = 0; i < args.length; i++) {
-                Object arg = args[i];
-                if (arg instanceof Intent) {
-                    return i;
-                }
-            }
-            return 1;
+            try { return method.invoke(who, request); }
+            catch (java.lang.reflect.InvocationTargetException failure) { throw failure.getCause(); }
         }
     }
 
     @ProxyMethod("unregisterReceiver")
     public static class unregisterReceiver extends MethodHook {
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return method.invoke(who, args);
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            IIntentReceiver receiver = args[0] instanceof IIntentReceiver ? (IIntentReceiver) args[0] : null;
+            InnerReceiverDelegate delegate = receiver == null ? null : InnerReceiverDelegate.getDelegate(receiver.asBinder());
+            Object[] request = args.clone();
+            Throwable virtualFailure = null;
+            if (delegate != null) {
+                try { delegate.unregisterVirtual(); }
+                catch (Throwable failure) { virtualFailure = failure; }
+                request[0] = delegate;
+            }
+            Object result;
+            try {
+                result = invokeServiceMethod(who, method, request);
+            } catch (Throwable failure) {
+                if (virtualFailure != null) failure.addSuppressed(virtualFailure);
+                throw failure;
+            }
+            if (virtualFailure != null) throw virtualFailure;
+            return result;
         }
     }
-
     @ProxyMethod("finishReceiver")
     public static class finishReceiver extends MethodHook {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args.length >= 5 && args[0] instanceof IBinder
+                    && com.nexbox.core.app.GuestBroadcastCompletion.finish(
+                            (IBinder) args[0], (Integer) args[1], (String) args[2],
+                            (android.os.Bundle) args[3], (Boolean) args[4])) {
+                return null;
+            }
             return method.invoke(who, args);
         }
     }
@@ -813,100 +854,56 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
     
     @ProxyMethod("registerReceiverWithFeature")
-    public static class RegisterReceiverWithFeature extends MethodHook{
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-
-            int hostUserId = NexBoxCore.getHostUserId();
-            int userIdIndex = getUserIdIndex();
-            if (hostUserId != 0 && userIdIndex >= 0 && userIdIndex < args.length && args[userIdIndex] instanceof Integer) {
-                int userId = (int) args[userIdIndex];
-                if (userId == 0 || userId == -1) {
-                    args[userIdIndex] = hostUserId;
-                }
-            }
-
-            int receiverIndex = getReceiverIndex();
-            if (args[receiverIndex] != null) {
-                IIntentReceiver intentReceiver = (IIntentReceiver) args[receiverIndex];
-                IIntentReceiver proxy = InnerReceiverDelegate.createProxy(intentReceiver);
-
-                WeakReference<?> weakReference = BRLoadedApkReceiverDispatcherInnerReceiver.get(intentReceiver).mDispatcher();
-                if (weakReference != null) {
-                    BRLoadedApkReceiverDispatcher.get(weakReference.get())._set_mIIntentReceiver(proxy);
-                }
-
-                args[receiverIndex] = proxy;
-            }
-            
-            if (args[getPermissionIndex()] != null) {
-                args[getPermissionIndex()] = null;
-            }
-
-            // These flags were introduced in Android 13, not Android 14 (U).
-            if (BuildCompat.isTiramisu()) {
-                int flagsIndex = args.length - 1;
-                int flags = (int)args[flagsIndex];
-                if((flags & RECEIVER_NOT_EXPORTED) == 0 && (flags & RECEIVER_EXPORTED) == 0){
-                    flags |= RECEIVER_NOT_EXPORTED;
-                }
-                args[flagsIndex] = flags;
-            }
-
-            return method.invoke(who, args);
-        }
-
-        public int getReceiverIndex() {
-            return 4;
-        }
-
-        public int getPermissionIndex() {
-            return 6;
-        }
-
-        public int getUserIdIndex() {
-            return getPermissionIndex() + 1;
+    public static class RegisterReceiverWithFeature extends MethodHook {
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return registerBroadcast(who, method, args, 4, 6);
         }
     }
 
-    
     @ProxyMethod("registerReceiver")
     public static class RegisterReceiver extends MethodHook {
-
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            int receiverIndex = 2;
-            if (args[receiverIndex] != null) {
-                IIntentReceiver intentReceiver = (IIntentReceiver) args[receiverIndex];
-                IIntentReceiver proxy = InnerReceiverDelegate.createProxy(intentReceiver);
-
-                WeakReference<?> weakReference = BRLoadedApkReceiverDispatcherInnerReceiver.get(intentReceiver).mDispatcher();
-                if (weakReference != null) {
-                    BRLoadedApkReceiverDispatcher.get(weakReference.get())._set_mIIntentReceiver(proxy);
-                }
-
-                args[receiverIndex] = proxy;
-            }
-            int permissionIndex = 4;
-            
-            if (args[permissionIndex] != null) {
-                args[permissionIndex] = null;
-            }
-
-            int hostUserId = NexBoxCore.getHostUserId();
-            int userIdIndex = permissionIndex + 1;
-            if (hostUserId != 0 && userIdIndex < args.length && args[userIdIndex] instanceof Integer) {
-                int userId = (int) args[userIdIndex];
-                if (userId == 0 || userId == -1) {
-                    args[userIdIndex] = hostUserId;
-                }
-            }
-            return method.invoke(who, args);
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return registerBroadcast(who, method, args, 2, 4);
         }
     }
 
+    private static Object registerBroadcast(Object who, Method method, Object[] args, int receiverIndex, int permissionIndex) throws Throwable {
+        Object[] request = args.clone();
+        MethodParameterUtils.replaceFirstAppPkg(request);
+        request[permissionIndex + 1] = NexBoxCore.getHostUserId();
+        int flags = 0;
+        if (request.length > permissionIndex + 2 && request[request.length - 1] instanceof Integer) flags = (Integer) request[request.length - 1];
+        if (BuildCompat.isTiramisu() && (flags & (RECEIVER_EXPORTED | RECEIVER_NOT_EXPORTED)) == 0) {
+            flags |= RECEIVER_NOT_EXPORTED;
+            request[request.length - 1] = flags;
+        } else if (!BuildCompat.isTiramisu()) {
+            flags |= RECEIVER_EXPORTED; // The pre-33 registration API is exported by default.
+        }
+        InnerReceiverDelegate delegate = null;
+        if (request[receiverIndex] != null) {
+            IIntentReceiver original = (IIntentReceiver) request[receiverIndex];
+            delegate = (InnerReceiverDelegate) InnerReceiverDelegate.createProxy(original);
+            request[receiverIndex] = delegate;
+        }
+        Object result;
+        try { result = method.invoke(who, request); }
+        catch (java.lang.reflect.InvocationTargetException failure) {
+            if (delegate != null) delegate.discardIfUnregistered();
+            throw failure.getCause();
+        }
+        if (delegate != null) {
+            try {
+                delegate.registerVirtual((android.content.IntentFilter) request[receiverIndex + 1], (String) request[permissionIndex], flags);
+            } catch (Throwable failure) {
+                try { who.getClass().getMethod("unregisterReceiver", IIntentReceiver.class).invoke(who, delegate); }
+                catch (Throwable cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+                try { delegate.unregisterVirtual(); }
+                catch (Throwable cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+                throw failure;
+            }
+        }
+        return result;
+    }
     @ProxyMethod("grantUriPermission")
     public static class GrantUriPermission extends MethodHook {
         @Override
