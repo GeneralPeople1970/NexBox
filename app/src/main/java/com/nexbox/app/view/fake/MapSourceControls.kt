@@ -26,7 +26,6 @@ import com.nexbox.app.R
 import com.nexbox.app.data.MapTileProvider
 import com.nexbox.app.data.MapTileSettings
 import com.nexbox.app.data.XyzMapSource
-import com.nexbox.app.data.parseWgs84Point
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.OutlinedTextField
@@ -63,10 +62,9 @@ internal fun MapSourceDialog(
         title = { Text(stringResource(R.string.map_tile_source)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.map_source_help), style = MaterialTheme.typography.bodySmall)
                 MapTileProvider.entries.forEach { choice ->
                     val label = stringResource(when (choice) {
-                        MapTileProvider.CARTO -> R.string.map_source_carto
+                        MapTileProvider.OPEN_STREET_MAP_DE -> R.string.map_source_osm_de
                         MapTileProvider.OPEN_STREET_MAP -> R.string.map_source_osm
                         MapTileProvider.CUSTOM -> R.string.map_source_custom
                     })
@@ -98,7 +96,7 @@ internal fun MapSourceDialog(
                         attribution, { attribution = it; invalid = false }, Modifier.fillMaxWidth(), enabled = !saving,
                         label = { Text(stringResource(R.string.map_source_attribution)) }, singleLine = true
                     )
-                    Text(stringResource(R.string.map_source_custom_notice), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.map_source_help), style = MaterialTheme.typography.bodySmall)
                 }
                 if (invalid || saveFailed) Text(
                     stringResource(if (invalid) R.string.map_source_invalid else R.string.map_source_save_failed),
@@ -113,41 +111,5 @@ internal fun MapSourceDialog(
             }) { Text(stringResource(R.string.done)) }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.cancel)) } }
-    )
-}
-
-@Composable
-internal fun CoordinateDialog(
-    latitude: Double,
-    longitude: Double,
-    onSelected: (Double, Double) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var lat by rememberSaveable { mutableStateOf(latitude.toString()) }
-    var lon by rememberSaveable { mutableStateOf(longitude.toString()) }
-    var invalid by rememberSaveable { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        contentScrollable = false,
-        title = { Text(stringResource(R.string.map_manual_coordinates)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.map_coordinate_help), style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(lat, { lat = it; invalid = false }, Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.map_latitude)) }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = invalid)
-                OutlinedTextField(lon, { lon = it; invalid = false }, Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.map_longitude)) }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = invalid)
-                if (invalid) Text(stringResource(R.string.map_coordinates_invalid), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val point = parseWgs84Point(lat, lon)
-                if (point == null) invalid = true else onSelected(point.first, point.second)
-            }) { Text(stringResource(R.string.done)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
     )
 }

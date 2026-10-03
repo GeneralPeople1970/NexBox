@@ -14,7 +14,7 @@
     <string name="search_apps_hint">Search name</string>
     <string name="user_prefix">User %d</string>
     <string name="fake_location">Fake Location</string>
-    <string name="fake_location_pick">Pick fake location</string>
+    <string name="fake_location_pick">Selected location</string>
     <string name="device_spoofing">Device Spoofing</string>
     <string name="nexbox_gallery_title">Gallery</string>
     <string name="nexbox_gallery_refresh">Refresh</string>

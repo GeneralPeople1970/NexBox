@@ -8,9 +8,8 @@
     <string name="location_scope_required_title">No apps selected</string>
     <string name="location_scope_load_failed">Could not load location scope</string>
     <string name="location_scope_save_failed">Could not save location scope</string>
-    <string name="location_app_title">Individual simulation</string>
     <string name="location_app_independent">Independent</string>
-    <string name="location_app_inherited">Using group location</string>
-    <string name="location_app_outside_scope">This app is not enabled in the scope</string>
+    <string name="location_app_inherited">From group</string>
+    <string name="location_app_outside_scope">Outside scope</string>
     <string name="location_save_position">Save location</string>
 </resources>

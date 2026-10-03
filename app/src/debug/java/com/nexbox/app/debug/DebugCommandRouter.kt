@@ -6,8 +6,10 @@ import com.nexbox.app.util.NexLog
 import com.nexbox.core.NexBoxCore
 import org.json.JSONObject
 
-private val DEBUG_LOG_COMMANDS = setOf(
-    "help", "logs.get", "logs.set", "logs.enable", "logs.disable", "logs.clear", "logs.list", "logs.history", "logs.export"
+private val DEBUG_HOST_COMMANDS = setOf(
+    "help", "logs.get", "logs.set", "logs.enable", "logs.disable", "logs.clear", "logs.list", "logs.history", "logs.export",
+    "location.current", "location.favorites-list", "location.favorite-add", "location.favorite-rename", "location.favorite-delete",
+    "location.map-source-get", "location.map-source-set"
 )
 
 internal class DebugCommandRouter(context: Context) {
@@ -23,8 +25,8 @@ internal class DebugCommandRouter(context: Context) {
 
     fun execute(command: String, payload: JSONObject): JSONObject {
         require(command.isNotBlank()) { "Command is required" }
-        // Diagnostics remain usable while virtualization services are starting or unavailable.
-        if (command !in DEBUG_LOG_COMMANDS) {
+        // Host settings and diagnostics remain usable while virtualization services are unavailable.
+        if (command !in DEBUG_HOST_COMMANDS) {
             check(NexBoxCore.get().waitForServicesAvailable(10_000L)) { "NexBox services are unavailable" }
         }
         // Clearing the diagnostic recorder must be the final event in that session. If it were
@@ -80,6 +82,13 @@ internal class DebugCommandRouter(context: Context) {
                 "location.scope-set" -> location.locationScopeSet(payload)
                 "location.map-source-get" -> location.mapSourceGet()
                 "location.map-source-set" -> location.mapSourceSet(payload)
+                "location.current" -> location.currentLocation()
+                "location.favorites-list" -> location.favoritesList()
+                "location.favorite-add" -> location.favoriteAdd(payload)
+                "location.favorite-rename" -> location.favoriteRename(payload)
+                "location.favorite-delete" -> location.favoriteDelete(payload)
+                "location.favorite-apply" -> location.favoriteApply(payload, saveOnly = false)
+                "location.favorite-save-point" -> location.favoriteApply(payload, saveOnly = true)
                 "modules.list" -> modules.modulesList(payload)
                 "modules.host-list" -> modules.modulesHostList()
                 "modules.set" -> modules.modulesSet(payload)
@@ -128,7 +137,9 @@ internal class DebugCommandRouter(context: Context) {
         "device.scope-set", "device.esim-get", "device.esim-set", "sim.get", "sim.set", "sim.enable", "sim.disable", "sim.randomize", "sim.reset",
         "location.get", "location.get-app",
         "location.apply", "location.save-point", "location.disable", "location.reset-app", "location.scope-get",
-        "location.scope-set", "location.map-source-get", "location.map-source-set", "modules.list",
+        "location.scope-set", "location.map-source-get", "location.map-source-set", "location.current",
+        "location.favorites-list", "location.favorite-add", "location.favorite-rename", "location.favorite-delete",
+        "location.favorite-apply", "location.favorite-save-point", "modules.list",
         "modules.host-list", "modules.list-all", "modules.set", "modules.restart", "modules.open-config", "modules.install-existing", "modules.import-host",
         "modules.import-apk", "gallery.list", "gallery.rescan", "gallery.get", "gallery.preview", "gallery.import", "gallery.delete", "gallery.export",
         "runtime.get", "runtime.set", "logs.get", "logs.set", "logs.enable",

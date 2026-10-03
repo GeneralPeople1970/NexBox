@@ -4,20 +4,101 @@ import android.content.Context
 import com.nexbox.app.data.FakeLocationAppSnapshot
 import com.nexbox.app.data.FakeLocationRepository
 import com.nexbox.app.data.FakeLocationScopeSnapshot
+import com.nexbox.app.data.HostLocationRepository
+import com.nexbox.app.data.LocationFavorite
+import com.nexbox.app.data.LocationFavoritesRepository
 import com.nexbox.app.data.MapTilePreferences
 import com.nexbox.app.data.MapTileProvider
 import com.nexbox.app.data.MapTileSettings
+import com.nexbox.app.data.isValidWgs84Point
 import com.nexbox.app.debug.DebugCommandJson.jsonArray
 import com.nexbox.app.debug.DebugCommandJson.optionalPackage
 import com.nexbox.app.debug.DebugCommandJson.requiredPackage
 import com.nexbox.app.debug.DebugCommandJson.scopeAppJson
 import com.nexbox.app.debug.DebugCommandJson.stringSet
 import com.nexbox.app.debug.DebugCommandTargets.target
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal class DebugLocationCommands(private val context: Context) {
     private val locations = FakeLocationRepository()
+    private val favorites = LocationFavoritesRepository(context)
+
+    fun currentLocation(): JSONObject {
+        val host = HostLocationRepository(context)
+        val fix = runBlocking(Dispatchers.IO) { host.locate() }
+        val point = fix?.let { it.latitude to it.longitude }
+        val permission = host.hasPermission()
+        return JSONObject().put("permissionGranted", permission).put("available", fix != null)
+            .put("approximate", fix?.approximate ?: JSONObject.NULL)
+            .put("point", pointJson(point))
+            .put("displayPoint", pointJson(point ?: (HostLocationRepository.DEFAULT_LATITUDE to HostLocationRepository.DEFAULT_LONGITUDE)))
+            .put("source", if (fix == null) "default" else "device")
+            .put("reason", when {
+                !permission -> "permission_required"
+                fix == null -> "location_unavailable"
+                else -> JSONObject.NULL
+            })
+    }
+
+    fun favoritesList(): JSONObject = favoritesJson(runBlocking(Dispatchers.IO) { favorites.load() })
+
+    fun favoriteAdd(payload: JSONObject): JSONObject {
+        val name = favoriteName(payload)
+        val latitude = payload.optDouble("latitude", Double.NaN)
+        val longitude = payload.optDouble("longitude", Double.NaN)
+        require(isValidWgs84Point(latitude, longitude)) { "Valid latitude and longitude are required" }
+        val saved = runBlocking(Dispatchers.IO) { favorites.save(null, name, latitude, longitude) }
+        return JSONObject().put("favorite", favoriteJson(saved.first { it.matches(latitude, longitude) }))
+    }
+
+    fun favoriteRename(payload: JSONObject): JSONObject {
+        val place = favorite(payload)
+        val name = favoriteName(payload)
+        val saved = runBlocking(Dispatchers.IO) { favorites.save(place.id, name, place.latitude, place.longitude) }
+        return JSONObject().put("favorite", favoriteJson(saved.first { it.id == place.id }))
+    }
+
+    fun favoriteDelete(payload: JSONObject): JSONObject {
+        require(payload.optBoolean("confirm")) { "Favorite deletion requires confirm=true" }
+        val place = favorite(payload)
+        val remaining = runBlocking(Dispatchers.IO) { favorites.delete(place.id) }
+        return favoritesJson(remaining).put("favoriteId", place.id).put("deleted", true)
+    }
+
+    fun favoriteApply(payload: JSONObject, saveOnly: Boolean): JSONObject {
+        val owner = target(payload, destructive = true)
+        val place = favorite(payload)
+        val request = JSONObject().put("userId", owner.userId).put("createTime", owner.createTime)
+            .put("latitude", place.latitude).put("longitude", place.longitude)
+        optionalPackage(payload)?.let { request.put("packageName", it) }
+        return locationApply(request, saveOnly).put("favoriteId", place.id)
+    }
+
+    private fun favorite(payload: JSONObject): LocationFavorite {
+        val id = (payload.opt("favoriteId") as? String)?.trim().orEmpty()
+        require(id.isNotEmpty()) { "favoriteId is required" }
+        return checkNotNull(runBlocking(Dispatchers.IO) { favorites.load().firstOrNull { it.id == id } }) {
+            "Favorite no longer exists"
+        }
+    }
+
+    private fun favoriteName(payload: JSONObject): String {
+        val name = (payload.opt("name") as? String)?.trim().orEmpty()
+        require(name.isNotEmpty() && name.length <= LocationFavoritesRepository.MAX_NAME_LENGTH) {
+            "name must contain 1 to ${LocationFavoritesRepository.MAX_NAME_LENGTH} characters"
+        }
+        return name
+    }
+
+    private fun favoritesJson(places: List<LocationFavorite>): JSONObject = JSONObject()
+        .put("favorites", JSONArray().apply { places.forEach { put(favoriteJson(it)) } }).put("count", places.size)
+
+    private fun favoriteJson(place: LocationFavorite): JSONObject = JSONObject()
+        .put("favoriteId", place.id).put("name", place.name)
+        .put("latitude", place.latitude).put("longitude", place.longitude)
 
     fun locationGet(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
@@ -79,10 +160,17 @@ internal class DebugLocationCommands(private val context: Context) {
     }
 
     fun mapSourceSet(payload: JSONObject): JSONObject {
-        val provider = MapTileProvider.fromPreference(payload.optString("provider", "carto"))
-        val settings = MapTileSettings(provider, payload.optString("template"), payload.optString("attribution"))
-        check(MapTilePreferences(context).save(settings)) { "Map source was not saved" }
-        return mapSourceJson(settings)
+        val provider = requireNotNull(MapTileProvider.entries.firstOrNull {
+            it.preferenceValue == payload.optString("provider")
+        }) { "provider must be osm_de, osm or custom" }
+        val preferences = MapTilePreferences(context)
+        val current = preferences.read()
+        val settings = MapTileSettings(provider,
+            payload.optString("template", current.customTemplate).trim(),
+            payload.optString("attribution", current.customAttribution).trim())
+        require(settings.isValid()) { "A valid HTTPS XYZ template and attribution are required" }
+        check(preferences.save(settings)) { "Map source was not saved" }
+        return mapSourceJson(preferences.read())
     }
 
     private fun scopeJson(snapshot: FakeLocationScopeSnapshot): JSONObject = JSONObject()
@@ -101,7 +189,11 @@ internal class DebugLocationCommands(private val context: Context) {
         JSONObject().put("latitude", it.first).put("longitude", it.second)
     } ?: JSONObject.NULL
 
-    private fun mapSourceJson(settings: MapTileSettings): JSONObject = JSONObject()
-        .put("provider", settings.provider.preferenceValue).put("template", settings.customTemplate)
-        .put("attribution", settings.customAttribution)
+    private fun mapSourceJson(settings: MapTileSettings): JSONObject {
+        val source = settings.source()
+        return JSONObject().put("provider", settings.provider.preferenceValue).put("template", settings.customTemplate)
+            .put("attribution", settings.customAttribution).put("activeTemplate", source.template)
+            .put("activeAttribution", source.attribution).put("maxZoom", source.maxZoom)
+            .put("availableProviders", jsonArray(MapTileProvider.entries.map { it.preferenceValue }))
+    }
 }

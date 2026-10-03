@@ -3,7 +3,6 @@ package com.nexbox.app.data
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -11,39 +10,30 @@ import org.junit.Test
 /** Pure source/coordinate contracts only: no Context, network, map view or device is needed. */
 class MapTileSourcesTest {
     @Test
-    fun providerValuesRoundTripAndUnknownPreferencesFallBackToCarto() {
+    fun providerValuesRoundTripAndOldOrUnknownPreferencesUseGermanOsm() {
         MapTileProvider.entries.forEach { provider ->
             assertEquals(provider, MapTileProvider.fromPreference(provider.preferenceValue))
         }
-        listOf(null, "", "unknown", "OSM").forEach { value ->
-            assertEquals(MapTileProvider.CARTO, MapTileProvider.fromPreference(value))
+        listOf(null, "", "unknown", "OSM", "carto").forEach { value ->
+            assertEquals(MapTileProvider.OPEN_STREET_MAP_DE, MapTileProvider.fromPreference(value))
         }
-        assertEquals(MapTileProvider.CARTO, MapTileSettings().provider)
+        assertEquals(MapTileProvider.OPEN_STREET_MAP_DE, MapTileSettings().provider)
     }
 
     @Test
-    fun cartoSelectsLightAndDarkXyzSourcesWithSeparateCaches() {
-        val settings = MapTileSettings()
-        val light = settings.source(darkTheme = false)
-        val dark = settings.source(darkTheme = true)
-
-        assertEquals("https://basemaps.cartocdn.com/rastertiles/voyager/3/2/4.png", light.tileUrl(3, 2, 4))
-        assertEquals("https://basemaps.cartocdn.com/dark_all/3/2/4.png", dark.tileUrl(3, 2, 4))
-        assertEquals(20, light.maxZoom)
-        assertEquals(20, dark.maxZoom)
-        assertEquals("© OpenStreetMap contributors · © CARTO", light.attribution)
-        assertEquals(light.attribution, dark.attribution)
-        assertNotEquals(light.cacheName, dark.cacheName)
-        assertTrue(isValidXyzTemplate(light.template))
-        assertTrue(isValidXyzTemplate(dark.template))
+    fun germanOsmUsesTheRequestedEndpointAndSupportedZoomRange() {
+        val source = MapTileSettings().source()
+        assertEquals("https://tile.openstreetmap.de/3/2/4.png", source.tileUrl(3, 2, 4))
+        assertEquals(18, source.maxZoom)
+        assertEquals("© OpenStreetMap contributors", source.attribution)
+        assertTrue(isValidXyzTemplate(source.template))
     }
 
     @Test
-    fun osmUsesTheSameXyzCoordinateOrderInBothThemes() {
+    fun officialOsmKeepsXyzCoordinateOrderAndUsesASeparateCache() {
         val settings = MapTileSettings(provider = MapTileProvider.OPEN_STREET_MAP)
         val source = settings.source()
 
-        assertEquals(source, settings.source(darkTheme = true))
         assertEquals("https://tile.openstreetmap.org/12/2048/1024.png", source.tileUrl(12, 2048, 1024))
         assertEquals("© OpenStreetMap contributors", source.attribution)
         assertEquals(19, source.maxZoom)
@@ -64,7 +54,6 @@ class MapTileSourcesTest {
         assertEquals(TEMPLATE, settings.source().template)
         assertEquals("© Custom tiles", settings.source().attribution)
         assertEquals(19, settings.source().maxZoom)
-        assertEquals(settings.source(), settings.source(darkTheme = true))
     }
 
     @Test
@@ -148,13 +137,13 @@ class MapTileSourcesTest {
     @Test
     fun tileUrlEnforcesZoomAndTileIndexBounds() {
         val source = MapTileSettings().source()
-        assertTrue(source.tileUrl(20, 1_048_575, 1_048_575).endsWith("/20/1048575/1048575.png"))
+        assertTrue(source.tileUrl(18, 262_143, 262_143).endsWith("/18/262143/262143.png"))
         listOf(
-            Triple(-1, 0, 0), Triple(21, 0, 0),
+            Triple(-1, 0, 0), Triple(19, 0, 0),
             Triple(0, 1, 0), Triple(0, 0, 1),
             Triple(3, -1, 0), Triple(3, 0, -1),
             Triple(3, 8, 0), Triple(3, 0, 8),
-            Triple(20, 1_048_576, 0)
+            Triple(18, 262_144, 0)
         ).forEach { (zoom, x, y) ->
             try {
                 source.tileUrl(zoom, x, y)
@@ -187,23 +176,19 @@ class MapTileSourcesTest {
     }
 
     @Test
-    fun wgs84InputIsTrimmedButNotSwappedOrShiftedToGcj02() {
-        assertEquals(39.9042 to 116.4074, parseWgs84Point(" 39.9042 ", " 116.4074 "))
-        assertEquals(-33.8688 to 151.2093, parseWgs84Point("-33.8688", "151.2093"))
-        assertEquals(10.0 to -120.0, parseWgs84Point("1e1", "-1.2e2"))
-        assertEquals(-90.0 to -180.0, parseWgs84Point("-90", "-180"))
-        assertEquals(90.0 to 180.0, parseWgs84Point("90", "180"))
-        assertEquals(0.0 to 0.0, parseWgs84Point("0", "0"))
+    fun wgs84PointsAllowBothHemispheresAndCoordinateBoundaries() {
+        listOf(39.9042 to 116.4074, -33.8688 to 151.2093, 10.0 to -120.0,
+            -90.0 to -180.0, 90.0 to 180.0, 0.0 to 0.0
+        ).forEach { (lat, lon) -> assertTrue(isValidWgs84Point(lat, lon)) }
     }
 
     @Test
-    fun wgs84InputRejectsNonFiniteOutOfRangeAndUnparseableCoordinates() {
+    fun wgs84PointsRejectNonFiniteAndOutOfRangeCoordinates() {
         listOf(
-            "" to "0", "0" to " ", "39,9" to "116.4", "north" to "east",
-            "NaN" to "0", "0" to "NaN", "Infinity" to "0", "0" to "-Infinity",
-            "1e309" to "0", "0" to "-1e309", "90.000001" to "0", "-90.000001" to "0",
-            "0" to "180.000001", "0" to "-180.000001"
-        ).forEach { (lat, lon) -> assertNull("($lat,$lon)", parseWgs84Point(lat, lon)) }
+            Double.NaN to 0.0, 0.0 to Double.NaN, Double.POSITIVE_INFINITY to 0.0,
+            0.0 to Double.NEGATIVE_INFINITY, 90.000001 to 0.0, -90.000001 to 0.0,
+            0.0 to 180.000001, 0.0 to -180.000001
+        ).forEach { (lat, lon) -> assertFalse(isValidWgs84Point(lat, lon)) }
     }
 
     private companion object {

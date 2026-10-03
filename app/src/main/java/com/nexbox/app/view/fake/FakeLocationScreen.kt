@@ -15,10 +15,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.nexbox.app.ui.components.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,17 +46,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.MapTileProviderBase
@@ -62,20 +72,23 @@ import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import com.nexbox.app.R
 import com.nexbox.app.data.FakeLocationRepository
+import com.nexbox.app.data.HostLocationRepository.Companion.DEFAULT_LATITUDE as DEFAULT_LAT
+import com.nexbox.app.data.HostLocationRepository.Companion.DEFAULT_LONGITUDE as DEFAULT_LON
 import com.nexbox.app.data.MapTilePreferences
+import com.nexbox.app.data.isValidWgs84Point
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.NexBoxCard
+import com.nexbox.app.ui.components.CircularProgressIndicator
+import com.nexbox.app.ui.components.IconButton
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import com.nexbox.app.ui.navigation.NexBoxBackGuard
 import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
 import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.ui.theme.NexBoxSpacing
-import com.nexbox.app.ui.theme.LocalNexBoxDarkTheme
 import java.util.Locale
 
-private const val DEFAULT_LAT = 39.9042
-private const val DEFAULT_LON = 116.4074
+private enum class LocationPointOrigin { DEFAULT, CURRENT, APPROXIMATE, SELECTED, SAVED }
 
 /**
  * 虚拟定位。
@@ -142,14 +155,16 @@ private fun FakeLocationContent(
     var profileRefresh by remember(userId, packageName, expectedGeneration) { mutableIntStateOf(0) }
     var serviceUnavailable by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     var restoredIdentity by rememberSaveable(userId, packageName, expectedGeneration) { mutableLongStateOf(0L) }
+    var selectionEdited by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
+    val selectionVersion = rememberSaveable(userId, packageName, expectedGeneration) { mutableIntStateOf(0) }
+    var automaticSelectionHandled by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
+    var pointOrigin by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(LocationPointOrigin.DEFAULT) }
     val busy = remember(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     var stopFailure by remember(userId, packageName, expectedGeneration) { mutableStateOf<ConfigurationStopException?>(null) }
     val mapPreferences = remember(context.applicationContext) { MapTilePreferences(context) }
     var mapSettings by remember { mutableStateOf(mapPreferences.read()) }
-    val darkTheme = LocalNexBoxDarkTheme.current
-    val mapSource = remember(mapSettings, darkTheme) { mapSettings.source(darkTheme) }
+    val mapSource = remember(mapSettings) { mapSettings.source() }
     var showSourceDialog by rememberSaveable { mutableStateOf(false) }
-    var showCoordinateDialog by rememberSaveable { mutableStateOf(false) }
     var savingSource by remember { mutableStateOf(false) }
     var sourceSaveFailed by remember { mutableStateOf(false) }
     var mapUnavailable by remember { mutableStateOf(false) }
@@ -169,6 +184,44 @@ private fun FakeLocationContent(
     val marker = remember(mapView) {
         Marker(mapView).apply {
             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+            setInfoWindow(null)
+        }
+    }
+
+    fun selectPoint(
+        latitude: Double,
+        longitude: Double,
+        edited: Boolean = true,
+        origin: LocationPointOrigin = LocationPointOrigin.SELECTED
+    ) {
+        latState.value = latitude
+        lonState.value = longitude
+        selectionEdited = edited
+        selectionVersion.intValue++
+        automaticSelectionHandled = true
+        pointOrigin = origin
+        mapView.controller.animateTo(GeoPoint(latitude, longitude))
+    }
+
+    val hostLocation = rememberHostLocation(refreshLifecycle, selectionVersion) { fix, explicit ->
+        if (!busy.value && (explicit || !automaticSelectionHandled)) {
+            selectPoint(fix?.latitude ?: DEFAULT_LAT, fix?.longitude ?: DEFAULT_LON, edited = explicit,
+                origin = when {
+                    fix == null -> LocationPointOrigin.DEFAULT
+                    fix.approximate -> LocationPointOrigin.APPROXIMATE
+                    else -> LocationPointOrigin.CURRENT
+                })
+        }
+    }
+    val favorites = rememberLocationFavorites(refreshLifecycle, latState.value, lonState.value) { place ->
+        if (!busy.value && !restoring) selectPoint(place.latitude, place.longitude)
+    }
+
+    LaunchedEffect(mapPreferences, refreshLifecycle) {
+        refreshLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            MapTilePreferences.changes.collectLatest {
+                mapSettings = withContext(Dispatchers.IO) { mapPreferences.read() }
+            }
         }
     }
 
@@ -193,14 +246,23 @@ private fun FakeLocationContent(
                 }
             }
             val sameIdentity = (restored.identity ?: 0L) == restoredIdentity
-            val hasDraft = restoredSelection &&
+            val hasDraft = restoredSelection && selectionEdited &&
                 (latState.value != savedLatitude || lonState.value != savedLongitude)
-            savedLatitude = restored.point?.first ?: DEFAULT_LAT
-            savedLongitude = restored.point?.second ?: DEFAULT_LON
-            if (!sameIdentity || !hasDraft) {
+            val nextLatitude = restored.point?.first ?: DEFAULT_LAT
+            val nextLongitude = restored.point?.second ?: DEFAULT_LON
+            val savedPointChanged = nextLatitude != savedLatitude || nextLongitude != savedLongitude
+            savedLatitude = nextLatitude
+            savedLongitude = nextLongitude
+            // Initial host positioning is a preview. Only user-selected points become unsaved changes.
+            if (restoredSelection && (!sameIdentity || (!hasDraft && savedPointChanged))) {
                 latState.value = savedLatitude
                 lonState.value = savedLongitude
-                if (!sameIdentity) confirmLeave = false
+                selectionEdited = false
+                selectionVersion.intValue++
+                automaticSelectionHandled = true
+                pointOrigin = if (restored.point == null) LocationPointOrigin.DEFAULT else LocationPointOrigin.SAVED
+                confirmLeave = false
+                mapView.controller.setCenter(GeoPoint(latState.value, lonState.value))
             }
             restoredSelection = true
             restoredIdentity = restored.identity ?: 0L
@@ -209,7 +271,6 @@ private fun FakeLocationContent(
             serviceUnavailable = restored.failed
             selectedInScope = restored.selected
             independent = restored.independent
-            mapView.controller.setCenter(GeoPoint(latState.value, lonState.value))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -239,9 +300,8 @@ private fun FakeLocationContent(
     DisposableEffect(mapView, refreshLifecycle) {
         val events = MapEventsOverlay(object : MapEventsReceiver {
             override fun singleTapConfirmedHelper(point: GeoPoint): Boolean {
-                if (busy.value) return true
-                latState.value = point.latitude
-                lonState.value = point.longitude
+                if (busy.value || restoring || !isValidWgs84Point(point.latitude, point.longitude)) return true
+                selectPoint(point.latitude, point.longitude)
                 return true
             }
 
@@ -296,6 +356,8 @@ private fun FakeLocationContent(
 
     fun applyLocation(leaveAfterSave: Boolean = false) {
         if (busy.value || restoring) return
+        automaticSelectionHandled = true
+        selectionVersion.intValue++
         val latitude = latState.value
         val longitude = lonState.value
         busy.value = true
@@ -315,6 +377,8 @@ private fun FakeLocationContent(
                     serviceUnavailable = false
                     savedLatitude = latitude
                     savedLongitude = longitude
+                    selectionEdited = false
+                    pointOrigin = LocationPointOrigin.SAVED
                     confirmLeave = false
                     profileRefresh++
                     if (leaveAfterSave) onBack()
@@ -348,6 +412,8 @@ private fun FakeLocationContent(
                     if (!leaveAfterSave) enabled = true
                     savedLatitude = latitude
                     savedLongitude = longitude
+                    selectionEdited = false
+                    pointOrigin = LocationPointOrigin.SAVED
                     confirmLeave = false
                     if (leaveAfterSave) onBack()
                 }
@@ -360,6 +426,8 @@ private fun FakeLocationContent(
                 if (packageName != null) independent = true
                 savedLatitude = latitude
                 savedLongitude = longitude
+                selectionEdited = false
+                pointOrigin = LocationPointOrigin.SAVED
                 confirmLeave = false
                 profileRefresh++
             } catch (error: Exception) {
@@ -374,6 +442,8 @@ private fun FakeLocationContent(
 
     fun clearLocation() {
         if (busy.value || restoring) return
+        automaticSelectionHandled = true
+        selectionVersion.intValue++
         busy.value = true
         scope.launch {
             try {
@@ -408,6 +478,8 @@ private fun FakeLocationContent(
 
     fun useGroupLocation() {
         if (packageName == null || busy.value || restoring) return
+        automaticSelectionHandled = true
+        selectionVersion.intValue++
         busy.value = true
         scope.launch {
             try {
@@ -420,6 +492,8 @@ private fun FakeLocationContent(
                 lonState.value = restored.point?.second ?: DEFAULT_LON
                 savedLatitude = latState.value
                 savedLongitude = lonState.value
+                selectionEdited = false
+                pointOrigin = if (restored.point == null) LocationPointOrigin.DEFAULT else LocationPointOrigin.SAVED
                 enabled = restored.enabled
                 independent = restored.independent
                 selectedInScope = restored.selected
@@ -431,7 +505,10 @@ private fun FakeLocationContent(
                 stopFailure = error
                 serviceUnavailable = false
                 independent = false
-                restoredSelection = false
+                latState.value = savedLatitude
+                lonState.value = savedLongitude
+                selectionEdited = false
+                pointOrigin = LocationPointOrigin.SAVED
                 confirmLeave = false
                 profileRefresh++
             } catch (error: Exception) {
@@ -444,7 +521,7 @@ private fun FakeLocationContent(
         }
     }
 
-    val hasUnsavedPoint = restoredSelection &&
+    val hasUnsavedPoint = restoredSelection && selectionEdited &&
         (latState.value != savedLatitude || lonState.value != savedLongitude)
     fun requestBack() {
         if (busy.value || restoring) return
@@ -460,9 +537,18 @@ private fun FakeLocationContent(
                     else appLabel?.takeIf { it.isNotBlank() } ?: packageName,
                 onBack = ::requestBack,
                 actions = {
+                    val locationDescription = stringResource(
+                        if (hostLocation.locating) R.string.location_locating else R.string.location_current
+                    )
+                    IconButton(onClick = hostLocation.request,
+                        enabled = !busy.value && !restoring && !hostLocation.locating,
+                        modifier = Modifier.size(NexBoxSpacing.touchTarget).semantics { contentDescription = locationDescription }) {
+                        if (hostLocation.locating) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Default.MyLocation, contentDescription = null)
+                    }
                     FakeLocationMoreMenu(enabled = !busy.value && !restoring,
                         onMapSource = { sourceSaveFailed = false; showSourceDialog = true },
-                        onCoordinates = { showCoordinateDialog = true })
+                        onFavorites = favorites.open)
                 }
             )
         }
@@ -493,27 +579,41 @@ private fun FakeLocationContent(
             NexBoxCard(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .heightIn(max = maxHeight * 0.64f)
+                    .heightIn(max = maxHeight * 0.5f)
                     .padding(NexBoxSpacing.screenPadding)
             ) {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(NexBoxSpacing.cardPadding)) {
-                    Text(
-                        text = stringResource(if (packageName == null) R.string.fake_location_pick
-                            else R.string.location_app_title),
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(mapSource.attribution, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.height(NexBoxSpacing.xs))
-                    Text(
-                        text = stringResource(
-                            id = R.string.fake_location_coords,
-                            String.format(Locale.US, "%.4f", lonState.value),
-                            String.format(Locale.US, "%.4f", latState.value)
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = favorites.selected?.name ?: stringResource(when (pointOrigin) {
+                                    LocationPointOrigin.DEFAULT -> R.string.location_default
+                                    LocationPointOrigin.CURRENT -> R.string.location_current
+                                    LocationPointOrigin.APPROXIMATE -> R.string.location_approximate
+                                    LocationPointOrigin.SELECTED -> R.string.fake_location_pick
+                                    LocationPointOrigin.SAVED -> R.string.location_saved
+                                }),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                            val coordinateDescription = stringResource(R.string.fake_location_coords,
+                                String.format(Locale.US, "%.5f", lonState.value),
+                                String.format(Locale.US, "%.5f", latState.value))
+                            Text(locationCoordinates(latState.value, lonState.value),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clearAndSetSemantics { contentDescription = coordinateDescription })
+                        }
+                        IconButton(onClick = {
+                            automaticSelectionHandled = true
+                            selectionVersion.intValue++
+                            favorites.editCurrent()
+                        }, enabled = favorites.ready && !busy.value && !restoring) {
+                            Icon(if (favorites.selected == null) Icons.Outlined.StarBorder else Icons.Default.Star,
+                                stringResource(if (favorites.selected == null) R.string.location_favorite_add else R.string.location_favorite_edit),
+                                tint = if (favorites.selected == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                        }
+                    }
 
                     if (!restoring && noClonedApps) {
                         Text(stringResource(R.string.scope_apps_empty), style = MaterialTheme.typography.bodySmall,
@@ -538,12 +638,10 @@ private fun FakeLocationContent(
                         )
                     }
 
-                    // One dedicated navigation row; the action controls never share its line.
                     if (packageName == null) ListItem(
                         headlineContent = { Text(stringResource(R.string.location_scope_title)) },
                         trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
                         modifier = Modifier.fillMaxWidth().padding(top = NexBoxSpacing.sm)
-                            .testTag("location-open-scope")
                             .clickable(enabled = !busy.value && !restoring) {
                                 onOpenScope()
                             }
@@ -559,10 +657,13 @@ private fun FakeLocationContent(
                     )
                     if (packageName != null && independent) {
                         OutlinedButton(onClick = ::useGroupLocation, enabled = !busy.value && !restoring,
-                            modifier = Modifier.fillMaxWidth().testTag("location-use-group")) {
+                            modifier = Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.device_restore_global))
                         }
                     }
+                    Text(mapSource.attribution, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = NexBoxSpacing.sm))
                 }
             }
         }
@@ -574,7 +675,6 @@ private fun FakeLocationContent(
         scope.launch {
             try {
                 if (withContext(Dispatchers.IO) { mapPreferences.save(candidate) }) {
-                    mapSettings = candidate
                     showSourceDialog = false
                 } else sourceSaveFailed = true
             } finally {
@@ -582,13 +682,6 @@ private fun FakeLocationContent(
             }
         }
     }, onDismiss = { showSourceDialog = false })
-
-    if (showCoordinateDialog) CoordinateDialog(latState.value, lonState.value, onSelected = { latitude, longitude ->
-        latState.value = latitude
-        lonState.value = longitude
-        mapView.controller.animateTo(GeoPoint(latitude, longitude))
-        showCoordinateDialog = false
-    }, onDismiss = { showCoordinateDialog = false })
 
     ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
 

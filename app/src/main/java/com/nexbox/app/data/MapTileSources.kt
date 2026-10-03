@@ -2,32 +2,35 @@ package com.nexbox.app.data
 
 import android.content.Context
 import com.nexbox.app.util.NexLog
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.net.URI
 import java.security.MessageDigest
 
 enum class MapTileProvider(val preferenceValue: String) {
-    CARTO("carto"), OPEN_STREET_MAP("osm"), CUSTOM("custom");
+    OPEN_STREET_MAP_DE("osm_de"), OPEN_STREET_MAP("osm"), CUSTOM("custom");
 
     companion object {
-        fun fromPreference(value: String?) = entries.firstOrNull { it.preferenceValue == value } ?: CARTO
+        // Existing CARTO selections move to the new default; saved custom sources stay intact.
+        fun fromPreference(value: String?) = entries.firstOrNull { it.preferenceValue == value } ?: OPEN_STREET_MAP_DE
     }
 }
 
 /** Every supported source uses XYZ Web Mercator tiles with WGS-84 geographic coordinates. */
 data class MapTileSettings(
-    val provider: MapTileProvider = MapTileProvider.CARTO,
+    val provider: MapTileProvider = MapTileProvider.OPEN_STREET_MAP_DE,
     val customTemplate: String = "",
     val customAttribution: String = ""
 ) {
     fun isValid(): Boolean = provider != MapTileProvider.CUSTOM ||
         (isValidXyzTemplate(customTemplate) && customAttribution.isNotBlank() && customAttribution.length <= 250)
 
-    fun source(darkTheme: Boolean = false): XyzMapSource = when (provider) {
-        MapTileProvider.CARTO -> XyzMapSource(
-            template = if (darkTheme) "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png"
-                else "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
-            attribution = "© OpenStreetMap contributors · © CARTO",
-            maxZoom = 20
+    fun source(): XyzMapSource = when (provider) {
+        MapTileProvider.OPEN_STREET_MAP_DE -> XyzMapSource(
+            template = "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+            attribution = "© OpenStreetMap contributors",
+            maxZoom = 18
         )
         MapTileProvider.OPEN_STREET_MAP -> XyzMapSource(
             template = "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -66,12 +69,9 @@ fun isValidXyzTemplate(template: String): Boolean {
     }.getOrDefault(false)
 }
 
-/** No coordinate transformation: Android locations and these tile sources agree on WGS-84. */
-fun parseWgs84Point(latitude: String, longitude: String): Pair<Double, Double>? {
-    val lat = latitude.trim().toDoubleOrNull() ?: return null
-    val lon = longitude.trim().toDoubleOrNull() ?: return null
-    return if (lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0) lat to lon else null
-}
+/** Android fixes, map selections and bookmarks all use WGS-84 without an offset conversion. */
+internal fun isValidWgs84Point(latitude: Double, longitude: Double): Boolean =
+    latitude.isFinite() && longitude.isFinite() && latitude in -90.0..90.0 && longitude in -180.0..180.0
 
 class MapTilePreferences(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("map_tiles", Context.MODE_PRIVATE)
@@ -96,8 +96,14 @@ class MapTilePreferences(context: Context) {
                 .putString("custom_attribution", settings.customAttribution).commit()
         }.onFailure { NexLog.e("Map", "action=saveTileSettings failed", it) }
             .getOrDefault(false).also { saved ->
+                if (saved) revision.update { it + 1 }
                 val message = "action=saveTileSettings provider=${settings.provider} success=$saved"
                 if (saved) NexLog.i("Map", message) else NexLog.w("Map", message)
             }
+    }
+
+    companion object {
+        private val revision = MutableStateFlow(0L)
+        val changes = revision.asStateFlow()
     }
 }

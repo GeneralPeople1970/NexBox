@@ -17,7 +17,7 @@
     <string name="user_prefix">用户 %d</string>
     <!-- 虚拟定位 -->
     <string name="fake_location">虚拟定位</string>
-    <string name="fake_location_pick">选择虚拟定位地点</string>
+    <string name="fake_location_pick">已选位置</string>
     <!-- 设备伪装 -->
     <string name="device_spoofing">设备伪装</string>
     <string name="device_spoofing_android_id">Android ID</string>
