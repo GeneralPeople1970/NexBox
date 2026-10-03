@@ -41,7 +41,7 @@ internal fun HomeHeader(
                 LargeTopAppBar(title = {
                     Text(stringResource(R.string.app_name), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.semantics { heading() })
-                }, colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     scrollBehavior = scrollBehavior)
             }
             NexBoxSearchField(searchState, stringResource(R.string.search_apps_hint),

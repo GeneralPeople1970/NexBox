@@ -3,7 +3,6 @@ package com.nexbox.app.debug
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
-import android.content.ClipData
 import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
@@ -31,11 +30,13 @@ import com.nexbox.app.data.MapTilePreferences
 import com.nexbox.app.data.MapTileProvider
 import com.nexbox.app.data.MapTileSettings
 import com.nexbox.app.data.UsersRepository
+import com.nexbox.app.data.RuntimeSettingsSaveException
 import com.nexbox.app.data.XpModuleRepository
 import com.nexbox.app.data.prepareCloneSource
 import com.nexbox.app.util.AppListPermission
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.view.gallery.NexBoxGalleryPreviewActivity
+import com.nexbox.app.view.gallery.GalleryMediaExporter
 import com.nexbox.core.media.NexBoxMediaContract
 import com.nexbox.core.media.NexBoxMediaEntry
 import com.nexbox.core.media.NexBoxMediaStore
@@ -46,6 +47,10 @@ import com.nexbox.core.entity.pm.XposedRuntimeStatus
 import com.nexbox.core.fake.device.DeviceSpoofManager
 import com.nexbox.core.fake.device.DeviceSpoofProfile
 import com.nexbox.core.fake.device.SimProfile
+import com.nexbox.core.utils.ConfigurationStopException
+import com.nexbox.app.data.RuntimeSettingsChanges
+import com.nexbox.app.data.RuntimeSettingsRepository
+import com.nexbox.core.utils.ConfigurationAppStopper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -83,10 +88,29 @@ class DebugCommandProvider : ContentProvider() {
             command = wire.optString("command").trim()
             val payload = wire.optJSONObject("request") ?: JSONObject()
             val result = engine.execute(command, payload)
-            response(command, true, result, null)
+            val batchFailed = result.optInt("failureCount", 0) > 0
+            response(command, !batchFailed, result,
+                if (batchFailed) java.io.IOException("Some items failed; see data.failures") else null)
         } catch (failure: Throwable) {
             NexLog.e("DebugCLI", "command=$command stage=failed", failure)
-            response(command, false, null, failure)
+            val saved = if (failure is ConfigurationStopException) {
+                val targets = JSONArray().apply {
+                    failure.failedTargets.forEach { target ->
+                        put(JSONObject().put("packageName", target.packageName).put("userId", target.userId)
+                            .put("createTime", target.generation))
+                    }
+                }
+                JSONObject().put("configurationSaved", true).put("retryCommand", "config.retry-stops")
+                    .put("failedTargets", targets).put("retryRequest", JSONObject().put("targets", targets))
+            } else if (failure is RuntimeSettingsSaveException) {
+                if (failure.unconfirmedKeys.isEmpty()) {
+                    JSONObject().put("configurationSaved", false).put("previousConfigurationRestored", true)
+                } else {
+                    JSONObject().put("configurationSaved", JSONObject.NULL).put("partialSavePossible", true)
+                        .put("unconfirmedKeys", JSONArray(failure.unconfirmedKeys.toList()))
+                }
+            } else null
+            response(command, false, saved, failure)
         } finally {
             Binder.restoreCallingIdentity(callingIdentity)
         }
@@ -127,8 +151,8 @@ class DebugCommandProvider : ContentProvider() {
             .put("ok", ok)
             .put("command", command)
             .put("requestId", UUID.randomUUID().toString())
-        if (ok) envelope.put("data", data ?: JSONObject())
-        else envelope.put("error", JSONObject()
+        if (data != null || ok) envelope.put("data", data ?: JSONObject())
+        if (!ok) envelope.put("error", JSONObject()
             .put("code", errorCode(failure))
             .put("message", failure?.message?.take(512) ?: "Debug command failed"))
         val json = envelope.toString()
@@ -154,6 +178,8 @@ class DebugCommandProvider : ContentProvider() {
     }
 
     private fun errorCode(failure: Throwable?): String = when (failure) {
+        is ConfigurationStopException -> "config_saved_stop_failed"
+        is RuntimeSettingsSaveException -> "runtime_settings_save_failed"
         is SecurityException -> "permission_denied"
         is IllegalArgumentException -> "invalid_request"
         is IllegalStateException -> "state_unavailable"
@@ -198,6 +224,7 @@ private class DebugCommandEngine(private val context: Context) {
         return NexLog.trace("DebugCLI", command, logFields(command, payload)) {
             when (command) {
                 "help" -> help()
+                "config.retry-stops" -> retryConfigurationStops(payload)
                 "users.list" -> usersList()
                 "users.clones" -> cloneGroups()
                 "users.rename" -> renameUser(payload)
@@ -258,8 +285,8 @@ private class DebugCommandEngine(private val context: Context) {
                 "gallery.preview" -> galleryPreview(payload)
                 "gallery.import" -> galleryImport(payload)
                 "gallery.delete" -> galleryDelete(payload)
-                "gallery.share" -> galleryShare(payload)
-                "runtime.get" -> runtimeGet()
+                "gallery.export" -> galleryExport(payload)
+                "runtime.get" -> runtimeGet(payload)
                 "runtime.set" -> runtimeSet(payload)
                 "logs.get" -> logsGet()
                 "logs.set" -> logsSet(payload)
@@ -290,7 +317,7 @@ private class DebugCommandEngine(private val context: Context) {
     })
 
     private fun renameUser(payload: JSONObject): JSONObject {
-        val user = currentUser(payload)
+        val user = guardedUser(payload)
         val name = payload.optString("name").trim()
         require(name.isNotEmpty() && name.length <= 32) { "name must contain 1..32 characters" }
         UsersRepository.rename(user, name)
@@ -534,7 +561,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun deviceGet(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val profile = if (packageName == null) DeviceSpoofManager.getProfile(target.userId, target.createTime)
         else DeviceSpoofManager.getAppProfile(packageName, target.userId, target.createTime)
         return profileJson(profile).put("userId", target.userId).put("createTime", target.createTime)
@@ -544,7 +571,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun deviceSave(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val profileObject = if (payload.has("profile")) payload.getJSONObject("profile") else payload
         val base = if (packageName == null) DeviceSpoofManager.getProfile(target.userId, target.createTime)
         else DeviceSpoofManager.getAppProfile(packageName, target.userId, target.createTime)
@@ -557,7 +584,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun deviceRandomize(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val part = payload.optString("part", "all")
         val profile = if (packageName != null && part == "all") {
             DeviceSpoofManager.randomizeAppProfile(packageName, target.userId, target.createTime)
@@ -566,7 +593,7 @@ private class DebugCommandEngine(private val context: Context) {
             else DeviceSpoofManager.getAppProfile(packageName, target.userId, target.createTime)
             val next = when (part) {
                 "ids" -> DeviceSpoofManager.randomizeIdentifiers(base)
-                "model" -> DeviceSpoofManager.randomizeModel(base, false)
+                "model" -> DeviceSpoofManager.randomizeModel(base)
                 "sim" -> {
                     require(base.simProfile.enabled && base.simProfile.cards.isNotEmpty()) {
                         "Enable at least one virtual SIM before randomizing SIM fields"
@@ -586,7 +613,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun deviceReset(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         if (packageName == null) DeviceSpoofManager.resetToDefaults(target.userId, target.createTime)
         else DeviceSpoofManager.resetAppProfile(packageName, target.userId, target.createTime)
         return deviceGet(JSONObject().put("userId", target.userId).put("createTime", target.createTime)
@@ -615,7 +642,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun simGet(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val profile = if (packageName == null) DeviceSpoofManager.getProfile(target.userId, target.createTime)
         else DeviceSpoofManager.getAppProfile(packageName, target.userId, target.createTime)
         return JSONObject().put("userId", target.userId).put("createTime", target.createTime)
@@ -625,7 +652,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun simSet(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val profileObject = when {
             payload.has("simProfile") -> payload.getJSONObject("simProfile")
             payload.has("profile") -> payload.getJSONObject("profile")
@@ -645,7 +672,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun simReset(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val base = if (packageName == null) DeviceSpoofManager.getProfile(target.userId, target.createTime)
         else DeviceSpoofManager.getAppProfile(packageName, target.userId, target.createTime)
         val next = base.withSimProfile(SimProfile.disabled())
@@ -657,7 +684,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun simToggle(payload: JSONObject, enabled: Boolean): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val base = if (packageName == null) DeviceSpoofManager.getProfile(target.userId, target.createTime)
         else DeviceSpoofManager.getAppProfile(packageName, target.userId, target.createTime)
         val next = base.withSimProfile(base.simProfile.withEnabled(enabled))
@@ -683,7 +710,7 @@ private class DebugCommandEngine(private val context: Context) {
         val target = target(payload, destructive = false)
         val latitude = payload.getDouble("latitude")
         val longitude = payload.getDouble("longitude")
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val success = if (packageName == null) {
             if (saveOnly) locations.saveGlobalPoint(target.userId, target.createTime, latitude, longitude)
             else locations.applyGlobalLocation(target.userId, latitude, longitude, target.createTime) >= 0
@@ -697,7 +724,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun locationDisable(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         val success = if (packageName == null) locations.clearGlobalLocation(target.userId, target.createTime)
         else locations.clearAppLocation(target.userId, packageName, target.createTime)
         check(success) { "Location disable was not confirmed" }
@@ -899,50 +926,23 @@ private class DebugCommandEngine(private val context: Context) {
             .put("failures", failures).put("failureCount", failures.length())
     }
 
-    private fun galleryShare(payload: JSONObject): JSONObject {
-        val packageName = payload.optString("targetPackage").trim()
-            .ifBlank { payload.optString("packageName").trim() }
-        val chooser = payload.optBoolean("launchChooser", false)
-        require(packageName.isNotEmpty() || chooser) { "targetPackage or launchChooser=true is required" }
-        require(packageName.isNotEmpty() || payload.optString("targetActivity").isBlank()) {
-            "targetActivity requires targetPackage"
-        }
-        val target = packageName.takeIf { it.isNotEmpty() }?.let { guardedTarget(payload) }
+    private fun galleryExport(payload: JSONObject): JSONObject {
         val ids = mutableListOf<Long>()
         if (payload.has("mediaId")) ids += payload.getLong("mediaId")
         payload.optJSONArray("mediaIds")?.let { array -> for (index in 0 until array.length()) ids += array.getLong(index) }
         require(ids.isNotEmpty()) { "mediaId or mediaIds is required" }
-        val entries = ids.distinct().map { id -> checkNotNull(NexBoxMediaStore.getEntry(
-            NexBoxMediaContract.SHARED_USER_ID, id)) { "Media entry does not exist: $id" } }
-        val uris = ArrayList(entries.map { it.privateUri })
-        val mimeTypes = entries.map { it.mimeType ?: if (it.isVideo) "video/*" else "image/*" }.distinct()
-        val mime = when {
-            mimeTypes.size == 1 -> mimeTypes.single()
-            mimeTypes.all { it.startsWith("image/") } -> "image/*"
-            mimeTypes.all { it.startsWith("video/") } -> "video/*"
-            else -> "*/*"
-        }
-        val intent = Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
-            type = mime
-            if (uris.size == 1) putExtra(Intent.EXTRA_STREAM, uris.single())
-            else putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            clipData = ClipData.newRawUri("NexBox media", uris.first()).apply {
-                uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+        val exported = JSONArray()
+        val failures = JSONArray()
+        ids.distinct().forEach { id ->
+            try {
+                val uri = runBlocking(Dispatchers.IO) { GalleryMediaExporter.export(context, id) }
+                exported.put(JSONObject().put("mediaId", id).put("uri", uri.toString()))
+            } catch (failure: Exception) {
+                failures.put(JSONObject().put("mediaId", id).put("message", failure.message ?: failure.javaClass.simpleName))
             }
-            if (payload.optString("targetActivity").isNotBlank()) {
-                setClassName(packageName, payload.getString("targetActivity"))
-            } else if (packageName.isNotEmpty()) setPackage(packageName)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (target != null) {
-            NexBoxCore.get().startActivity(intent, target.userId)
-            return JSONObject().put("requestAccepted", true).put("userId", target.userId)
-                .put("createTime", target.createTime).put("packageName", packageName)
-                .put("mediaIds", jsonArray(ids.distinct()))
-        }
-        context.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        return JSONObject().put("requestAccepted", true).put("chooser", true)
-            .put("mediaIds", jsonArray(ids.distinct()))
+        return JSONObject().put("exported", exported).put("exportedCount", exported.length())
+            .put("failures", failures).put("failureCount", failures.length())
     }
 
     private fun mediaEntryJson(entry: NexBoxMediaEntry): JSONObject = JSONObject()
@@ -959,7 +959,7 @@ private class DebugCommandEngine(private val context: Context) {
             .put("hideRoot", AppManager.mNexBoxLoader.hideRoot())
             .put("autoFreeze", AppFreezeManager.isGlobalAutoFreezeEnabled())
             .put("instantFreezeButton", AppFreezeManager.isInstantFreezeButtonEnabled())
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
+        val packageName = optionalPackage(payload)
         if (packageName != null) {
             val owner = target(payload, destructive = false)
             result.put("freezeExcluded", AppFreezeManager.isExcludedFromAutoFreeze(packageName, owner.userId))
@@ -969,7 +969,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun logsGet(): JSONObject {
         val settings = NexLog.settings.value
-        val entries = NexLog.entries.value
+        val entries = NexLog.snapshot()
         val levelCounts = JSONObject()
         NexLog.Level.entries.forEach { level ->
             levelCounts.put(level.name, entries.count { it.level == level })
@@ -1020,7 +1020,7 @@ private class DebugCommandEngine(private val context: Context) {
     }
 
     private fun logsClear(): JSONObject {
-        val before = NexLog.entries.value.size
+        val before = NexLog.snapshot().size
         NexLog.i("DebugCLI", "action=clear-logs entries=$before")
         check(NexLog.clear()) { "Could not clear diagnostic logs" }
         return logsGet()
@@ -1029,7 +1029,7 @@ private class DebugCommandEngine(private val context: Context) {
     }
 
     private fun logsList(payload: JSONObject): JSONObject {
-        val all = NexLog.entries.value
+        val all = NexLog.snapshot()
         val filtered = filterLogEntries(all, payload)
         val limit = logLimit(payload)
         val selected = if (payload.optBoolean("newestFirst", true)) {
@@ -1090,7 +1090,7 @@ private class DebugCommandEngine(private val context: Context) {
 
     private fun logsExport(payload: JSONObject): JSONObject {
         val diagnostics = payload.optBoolean("diagnostics", false)
-        val snapshot = NexLog.entries.value.toList()
+        val snapshot = NexLog.snapshot()
         val filtered = if (diagnostics) emptyList() else filterLogEntries(snapshot, payload)
         val uri = if (diagnostics) NexLog.exportDiagnosticsForShare()
         else NexLog.exportForShare(filtered, "CLI filtered logs")
@@ -1196,19 +1196,34 @@ private class DebugCommandEngine(private val context: Context) {
         } ?: JSONObject.NULL)
 
     private fun runtimeSet(payload: JSONObject): JSONObject {
-        if (payload.has("hideRoot")) AppManager.mNexBoxLoader.invalidHideRoot(payload.getBoolean("hideRoot"))
-        if (payload.has("autoFreeze")) AppFreezeManager.setGlobalAutoFreezeEnabled(payload.getBoolean("autoFreeze"))
-        if (payload.has("instantFreezeButton")) AppFreezeManager.setInstantFreezeButtonEnabled(payload.getBoolean("instantFreezeButton"))
-        val packageName = payload.optString("packageName").takeIf { it.isNotBlank() }
-        if (packageName != null && payload.has("freezeExcluded")) {
-            val userId = payload.getInt("userId")
-            AppFreezeManager.setExcludedFromAutoFreeze(packageName, userId, payload.getBoolean("freezeExcluded"))
-        }
+        val owner = if (payload.has("userId")) target(payload, destructive = false) else null
+        val packageName = optionalPackage(payload)
+        if (packageName != null) requireNotNull(owner) { "userId is required for app runtime settings" }
+        RuntimeSettingsRepository.apply(RuntimeSettingsChanges(
+            hideRoot = if (payload.has("hideRoot")) payload.getBoolean("hideRoot") else null,
+            autoFreeze = if (payload.has("autoFreeze")) payload.getBoolean("autoFreeze") else null,
+            instantFreezeButton = if (payload.has("instantFreezeButton")) payload.getBoolean("instantFreezeButton") else null,
+            freezeExcluded = if (payload.has("freezeExcluded")) payload.getBoolean("freezeExcluded") else null,
+            excludeUser = owner,
+            excludePackage = packageName
+        ))
         return runtimeGet(payload)
+    }
+
+    private fun retryConfigurationStops(payload: JSONObject): JSONObject {
+        val requested = payload.getJSONArray("targets")
+        require(requested.length() > 0) { "Captured targets are required" }
+        val targets = (0 until requested.length()).map { index ->
+            val target = requested.getJSONObject(index)
+            ConfigurationAppStopper.Target(target.getString("packageName"), target.getInt("userId"), target.getLong("createTime"))
+        }
+        ConfigurationAppStopper.stop(targets)
+        return JSONObject().put("stopped", true).put("targetCount", targets.size)
     }
 
     private fun help(): JSONObject = JSONObject().put("commands", jsonArray(listOf(
         "help",
+        "config.retry-stops",
         "users.list", "users.clones", "users.rename", "users.delete", "users.prune-empty", "users.prune-all-empty",
         "apps.host-list", "apps.clone-list", "apps.clone-check", "apps.options-get", "apps.options-set", "apps.clone-host", "apps.clone-apk", "apps.start",
         "apps.stop", "apps.clear-data", "apps.uninstall", "gms.list", "gms.install", "gms.uninstall",
@@ -1218,7 +1233,7 @@ private class DebugCommandEngine(private val context: Context) {
         "location.apply", "location.save-point", "location.disable", "location.reset-app", "location.scope-get",
         "location.scope-set", "location.map-source-get", "location.map-source-set", "modules.list",
         "modules.host-list", "modules.list-all", "modules.set", "modules.restart", "modules.open-config", "modules.install-existing", "modules.import-host",
-        "modules.import-apk", "gallery.list", "gallery.rescan", "gallery.get", "gallery.preview", "gallery.import", "gallery.delete", "gallery.share",
+        "modules.import-apk", "gallery.list", "gallery.rescan", "gallery.get", "gallery.preview", "gallery.import", "gallery.delete", "gallery.export",
         "runtime.get", "runtime.set", "logs.get", "logs.set", "logs.enable",
         "logs.disable", "logs.clear", "logs.list", "logs.history", "logs.export"
     )))
@@ -1252,6 +1267,9 @@ private class DebugCommandEngine(private val context: Context) {
         }
         return owner
     }
+
+    private fun optionalPackage(payload: JSONObject): String? =
+        if (payload.isNull("packageName")) null else payload.optString("packageName").trim().takeIf { it.isNotEmpty() }
 
     private fun requiredPackage(payload: JSONObject): String = payload.optString("packageName").trim().also {
         require(it.isNotEmpty()) { "packageName is required" }

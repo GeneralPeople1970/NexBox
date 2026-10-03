@@ -143,6 +143,11 @@ public class ContextCompat {
             Slog.e(TAG, "Error in ContextCompat.fix: " + e.getMessage(), e);
             Slog.e("ContextCompat", "Container operation failed", e);
         }
+        // AccountManager instances created before the Binder hook must not retain the real service.
+        com.nexbox.core.fake.service.IAccountManagerProxy.fixContext(context);
+        com.nexbox.core.fake.service.IBlobStoreManagerProxy.fixContext(context);
+        com.nexbox.core.fake.service.ILocaleManagerProxy.fixContext(context);
+        com.nexbox.core.app.GuestLocaleController.apply(context);
     }
 
     private static void forceContextUser(Context context, int userId) {

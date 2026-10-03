@@ -16,11 +16,13 @@ import com.nexbox.app.app.AppFreezeButtonManager
 import com.nexbox.app.app.AppFreezeManager
 import com.nexbox.app.app.rocker.RockerManager
 import com.nexbox.app.biz.cache.AppSharedPreferenceDelegate
+import com.nexbox.app.data.RuntimeSettingsChanges
+import com.nexbox.app.data.RuntimeSettingsRepository
 
 
 class NexBoxLoader {
 
-    private var mHideRoot by AppSharedPreferenceDelegate(App.getContext(), false)
+    private val mHideRoot: Boolean get() = RuntimeSettingsRepository.isHideRootEnabled()
 
     private var mDaemonEnable by AppSharedPreferenceDelegate(App.getContext(), false)
     private var mShowShortcutPermissionDialog by AppSharedPreferenceDelegate(App.getContext(), true)
@@ -39,11 +41,7 @@ class NexBoxLoader {
     }
 
     fun invalidHideRoot(hideRoot: Boolean) {
-        try {
-            this.mHideRoot = hideRoot
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error setting hideRoot: ${e.message}", e)
-        }
+        RuntimeSettingsRepository.apply(RuntimeSettingsChanges(hideRoot = hideRoot))
     }
 
     fun disableFlagSecure(): Boolean {

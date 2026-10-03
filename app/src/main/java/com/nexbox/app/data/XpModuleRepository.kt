@@ -4,8 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.graphics.drawable.Drawable
 import android.net.Uri
+import androidx.core.content.pm.PackageInfoCompat
 import com.nexbox.app.app.App
 import com.nexbox.app.bean.XpModuleBean
 import com.nexbox.app.util.NexLog
@@ -24,6 +24,8 @@ import java.util.zip.ZipOutputStream
 interface XpModuleDataSource {
     fun users(): List<Int>
     fun load(userId: Int): XpModuleRepository.Snapshot
+    fun loadProfiles(includeTargets: Boolean): Map<Int, XpModuleRepository.Snapshot> =
+        users().distinct().sorted().associateWith { load(it) }
     fun hostCandidates(): List<XpModuleBean>
     fun save(userId: Int, modulePackage: String, enabled: Boolean, targets: Set<String>)
     fun importHost(packageName: String, userId: Int): String
@@ -38,8 +40,8 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
     data class TargetApp(
         val packageName: String,
         val label: String,
-        val icon: Drawable? = null,
-        val versionName: String? = null
+        val versionName: String? = null,
+        val iconKey: AppIconKey? = null
     )
     data class Snapshot(
         val modules: List<XpModuleBean>,
@@ -52,12 +54,37 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
     private val manager get() = NexBoxCore.getBXposedManager()
     private val pm get() = context.packageManager
 
-    override fun users(): List<Int> = NexBoxCore.get().users.map { it.id }
+    override fun users(): List<Int> = UsersRepository.users().map { it.id }
+
+    override fun loadProfiles(includeTargets: Boolean): Map<Int, Snapshot> {
+        val users = UsersRepository.users()
+        val revision = UsersRepository.changes.value
+        val status = manager.runtimeStatus
+        check(status.state != "service_unavailable" && status.state != "configuration_error") {
+            status.message ?: "The module list is unavailable."
+        }
+        val legacy = manager.pendingLegacySelections.toSet()
+        val result = users.associate { user ->
+            user.id to loadSnapshot(CloneTarget(user.id, user.createTime), includeTargets, status, legacy, revision)
+        }
+        check(users.associate { it.id to it.createTime } == UsersRepository.users().associate { it.id to it.createTime } &&
+            revision == UsersRepository.changes.value) { "Module users changed while loading" }
+        return result
+    }
 
     override fun load(userId: Int): Snapshot {
+        val owner = CloneTarget(userId, checkNotNull(FakeLocationPrefs.userIdentity(userId)) { "Module user unavailable" })
+        val snapshot = loadSnapshot(owner, true, manager.runtimeStatus,
+            manager.pendingLegacySelections.toSet(), UsersRepository.changes.value)
+        check(FakeLocationPrefs.userIdentity(userId) == owner.createTime) { "Module user changed while loading" }
+        return snapshot
+    }
+
+    private fun loadSnapshot(owner: CloneTarget, includeTargets: Boolean, status: XposedRuntimeStatus,
+                             legacy: Set<String>, revision: Long): Snapshot {
+        val userId = owner.userId
         return NexLog.trace(TAG, "loadModules", "userId=$userId") { operation ->
-            require(userId >= 0)
-            val status = manager.runtimeStatus
+            require(userId >= 0 && owner.createTime > 0L)
             check(status.state != "service_unavailable" && status.state != "configuration_error") {
                 status.message ?: "The module list is unavailable."
             }
@@ -66,7 +93,6 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                 XpModuleBean(
                     packageName = module.packageName,
                     name = label(info, module.packageName),
-                    icon = runCatching { info?.loadIcon(pm) }.getOrNull(),
                     versionName = module.versionName,
                     description = module.description,
                     minXposedVersion = module.minXposedVersion,
@@ -80,14 +106,17 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                     pendingLegacySelection = module.pendingLegacySelection,
                     modern = module.modern,
                     recommendedScope = module.recommendedScope.toSet(),
-                    staticScope = module.staticScope
+                    staticScope = module.staticScope,
+                    iconKey = info?.let { AppIconLoader.key(it, owner, module.versionCode) }
                 )
             }.sortedBy { it.name.lowercase() }
             val modulePackages = modules.mapTo(hashSetOf()) { it.packageName }
-            val targets = ScopeAppRepository(context).load(userId, excludedPackages = modulePackages)
-                .map { app -> TargetApp(app.packageName, app.label, app.icon, app.versionName) }
-            return@trace Snapshot(modules, targets, manager.getModuleStates(userId),
-                status, manager.pendingLegacySelections.toSet())
+            val targets = if (includeTargets) ScopeAppRepository(context).load(userId, excludedPackages = modulePackages)
+                .map { app -> TargetApp(app.packageName, app.label, versionName = app.versionName, iconKey = app.iconKey) }
+                else emptyList()
+            check(UsersRepository.changes.value == revision) { "Module applications changed while loading" }
+            return@trace Snapshot(modules, targets, if (includeTargets) manager.getModuleStates(userId) else emptyList(),
+                status, legacy)
         }
     }
 
@@ -98,6 +127,7 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
             return@trace pm.getInstalledApplications(PackageManager.GET_META_DATA)
             .filter { it.packageName != context.packageName && declaresModule(it) }
             .map { info ->
+                val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
                 val parsed = runCatching { ModuleMetadata.read(info.sourceDir) }
                 val metadata = parsed.getOrNull()
                 val minimum = runCatching { if (metadata?.modern == true) metadata.minApi
@@ -110,8 +140,7 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                 XpModuleBean(
                     packageName = info.packageName,
                     name = label(info, info.packageName),
-                    icon = runCatching { info.loadIcon(pm) }.getOrNull(),
-                    versionName = runCatching { pm.getPackageInfo(info.packageName, 0).versionName }.getOrNull(),
+                    versionName = packageInfo?.versionName,
                     description = null,
                     minXposedVersion = minVersion,
                     scopeCount = 0,
@@ -120,7 +149,9 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                     error = failure,
                     modern = metadata?.modern ?: ModuleMetadata.hasModernEntry(info.sourceDir),
                     recommendedScope = metadata?.scope.orEmpty().toSet(),
-                    staticScope = metadata?.staticScope ?: false
+                    staticScope = metadata?.staticScope ?: false,
+                    iconKey = packageInfo?.let { AppIconLoader.key(info, null,
+                        PackageInfoCompat.getLongVersionCode(it), it.lastUpdateTime) }
                 )
             }.sortedBy { it.name.lowercase() }.also {
                 com.nexbox.app.util.AppListPermission.requireHostAccess(context)

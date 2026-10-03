@@ -24,11 +24,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nexbox.app.R
 import com.nexbox.app.data.FakeLocationRepository
 import com.nexbox.app.data.FakeLocationScopeSnapshot
+import com.nexbox.app.data.CloneInstallCoordinator
+import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.AlertDialog
+import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
 import com.nexbox.app.ui.components.LocalSettingsLayout
 import com.nexbox.app.ui.components.NexBoxCompactBadge
 import com.nexbox.app.ui.components.NexBoxEmptyState
@@ -40,39 +44,55 @@ import com.nexbox.app.ui.components.ScopeAppRow
 import com.nexbox.app.ui.components.ScopeGroupHeader
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
-import com.nexbox.app.ui.components.rememberUserDisplayName
 import com.nexbox.app.ui.components.usesMiuix
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
+import com.nexbox.app.ui.navigation.NexBoxBackGuard
+import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Location uses the same scope rows as modules, without a module-management launch action. */
+private data class LocationScopeGroup(
+    val userId: Int,
+    val name: String,
+    val snapshot: FakeLocationScopeSnapshot
+)
+
+/** All populated clone groups use the same eligible app rows and independent profile semantics. */
 @Composable
 fun FakeLocationScopeScreen(
     userId: Int,
     onBack: () -> Unit = {},
-    onOpenApp: (packageName: String, appLabel: String, generation: Long) -> Unit = { _, _, _ -> }
+    onOpenApp: (userId: Int, packageName: String, appLabel: String, generation: Long) -> Unit = { _, _, _, _ -> }
 ) {
     val repository = remember { FakeLocationRepository() }
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val refreshLifecycle = rememberPageRefreshLifecycle()
-    var snapshot by remember(userId) { mutableStateOf<FakeLocationScopeSnapshot?>(null) }
+    var groups by remember(userId) { mutableStateOf<List<LocationScopeGroup>>(emptyList()) }
     var loading by remember(userId) { mutableStateOf(true) }
     var busy by remember(userId) { mutableStateOf(false) }
     var failed by remember(userId) { mutableStateOf(false) }
     var saveFailed by remember(userId) { mutableStateOf(false) }
+    var stopFailure by remember(userId) { mutableStateOf<ConfigurationStopException?>(null) }
     var refreshVersion by remember(userId) { mutableIntStateOf(0) }
     val busyNow by rememberUpdatedState(busy)
-    val groupName = rememberUserDisplayName(userId)
+    val userChanges by UsersRepository.changes.collectAsStateWithLifecycle()
 
-    suspend fun load(): FakeLocationScopeSnapshot? = withContext(Dispatchers.IO) {
-        // A group does not exist until its first clone. This is a normal empty state.
-        if (UsersRepository.cloneGroups().none { it.id == userId }) null else repository.loadScope(userId)
+    suspend fun load(): List<LocationScopeGroup> = withContext(Dispatchers.IO) {
+        synchronized(UsersRepository.mutationLock) {
+            val users = UsersRepository.cloneGroups()
+            val loaded = users.map { user ->
+                val snapshot = repository.loadScope(user.id)
+                check(snapshot.createTime == user.createTime) { "Location user changed" }
+                LocationScopeGroup(user.id, UsersRepository.displayName(user), snapshot)
+            }.filter { it.snapshot.apps.isNotEmpty() }
+            users.forEach { CloneInstallCoordinator.validateTarget(CloneTarget(it.id, it.createTime)) }
+            loaded
+        }
     }
 
     DisposableEffect(refreshLifecycle, userId) {
@@ -82,10 +102,10 @@ fun FakeLocationScopeScreen(
         refreshLifecycle.addObserver(observer)
         onDispose { refreshLifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(userId, refreshVersion) {
+    LaunchedEffect(userId, refreshVersion, userChanges) {
         loading = true
         try {
-            snapshot = load()
+            groups = load()
             failed = false
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -95,25 +115,33 @@ fun FakeLocationScopeScreen(
         } finally { loading = false }
     }
 
-    fun setSelected(packageName: String, checked: Boolean) {
-        val current = snapshot ?: return
+    fun setSelected(group: LocationScopeGroup, packageName: String, checked: Boolean) {
+        val current = group.snapshot
         if (busy || loading || failed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val selected = if (checked) current.selectedPackages + packageName else current.selectedPackages - packageName
         busy = true
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    check(repository.saveScope(userId, current.createTime, selected)) { "Could not save location scope" }
+                    check(repository.saveScope(group.userId, current.createTime, selected)) { "Could not save location scope" }
                 }
-                snapshot = load()
+                groups = load()
                 failed = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (error: ConfigurationStopException) {
+                stopFailure = error
+                try { groups = load(); failed = false }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (reloadError: Exception) {
+                    failed = true
+                    NexLog.w("Location", "action=reloadSavedScope userId=$userId", reloadError)
+                }
             } catch (error: Exception) {
-                NexLog.w("Location", "action=saveScope userId=$userId", error)
+                NexLog.w("Location", "action=saveScope userId=${group.userId}", error)
                 saveFailed = true
                 // The repository rolls back, but a failed remote rollback still needs read-back.
-                try { snapshot = load() }
+                try { groups = load() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (reloadError: Exception) {
                     failed = true
@@ -123,9 +151,10 @@ fun FakeLocationScopeScreen(
         }
     }
 
+    NexBoxBackGuard(blocked = busy, onBlocked = {})
     CompositionLocalProvider(LocalSettingsLayout provides true) {
         Scaffold(topBar = {
-            NexBoxTopAppBar(title = stringResource(R.string.location_scope_title), onBack = onBack)
+            NexBoxTopAppBar(title = stringResource(R.string.location_scope_title), onBack = if (busy) null else onBack)
         }) { padding ->
             NexBoxPullToRefresh(refreshing = loading, onRefresh = { if (!busy) refreshVersion++ },
                 enabled = !busy, modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -134,41 +163,41 @@ fun FakeLocationScopeScreen(
                         horizontal = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding,
                         vertical = NexBoxSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (!failed && !snapshot?.apps.isNullOrEmpty()) {
-                        item(key = "group") { ScopeGroupHeader(groupName) }
-                    }
                     if (failed) {
                         item(key = "error") {
                             NexBoxEmptyState(message = stringResource(R.string.location_scope_load_failed),
                                 modifier = Modifier.fillParentMaxSize())
                         }
-                    } else if (!loading && snapshot?.apps.isNullOrEmpty()) {
+                    } else if (!loading && groups.isEmpty()) {
                         item(key = "empty") {
                             ScopeAppEmptyState(Modifier.fillParentMaxSize())
                         }
                     } else {
-                        items(snapshot?.apps.orEmpty(), key = { it.packageName }) { app ->
-                            ScopeAppRow(app, checked = app.packageName in snapshot?.selectedPackages.orEmpty(),
-                                enabled = !busy && !loading,
-                                onOpen = {
-                                    snapshot?.let { current ->
+                        groups.forEach { group ->
+                            val current = group.snapshot
+                            item(key = "group-${group.userId}-${current.createTime}") { ScopeGroupHeader(group.name) }
+                            items(current.apps, key = { "${group.userId}-${current.createTime}-${it.packageName}" }) { app ->
+                                ScopeAppRow(app, checked = app.packageName in current.selectedPackages,
+                                    enabled = !busy && !loading,
+                                    onOpen = {
                                         if (!busy && !loading && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                                            onOpenApp(app.packageName, app.label, current.createTime)
+                                            onOpenApp(group.userId, app.packageName, app.label, current.createTime)
                                         }
-                                    }
-                                },
-                                badge = {
-                                    if (app.packageName in snapshot?.independentPackages.orEmpty()) {
-                                        NexBoxCompactBadge(stringResource(R.string.location_app_independent))
-                                    }
-                                },
-                                onToggle = { setSelected(app.packageName, it) })
+                                    },
+                                    badge = {
+                                        if (app.packageName in current.independentPackages) {
+                                            NexBoxCompactBadge(stringResource(R.string.location_app_independent))
+                                        }
+                                    },
+                                    onToggle = { setSelected(group, app.packageName, it) })
+                            }
                         }
                     }
                 }
             }
         }
     }
+    ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
     if (saveFailed) AlertDialog(onDismissRequest = { saveFailed = false },
         title = { Text(stringResource(R.string.location_scope_save_failed)) },
         confirmButton = { TextButton(onClick = { saveFailed = false }) { Text(stringResource(R.string.done)) } })

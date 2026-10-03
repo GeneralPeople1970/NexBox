@@ -3,6 +3,7 @@ package com.nexbox.app.view.install
 import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.nexbox.app.R
 import com.nexbox.app.data.CloneInstallReceipt
 import com.nexbox.app.data.CloneInstallSource
 import com.nexbox.app.data.CloneTarget
@@ -151,7 +152,7 @@ class ApkCloneImportViewModelTest {
             model.confirmNewUser()
             assertEquals(listOf("fixture.next" to original), operations.installs)
             assertEquals(1, model.state.value.successful)
-            assertEquals(listOf(ApkCloneImportFailure(1, "User service unavailable")),
+            assertEquals(listOf(ApkCloneImportFailure(1, R.string.install_fail)),
                 model.state.value.failures)
             assertEquals(original, model.state.value.target)
             assertTrue(model.state.value.completed)
@@ -173,7 +174,7 @@ class ApkCloneImportViewModelTest {
             assertEquals(0, operations.newUserInstallCalls)
             assertTrue(operations.installs.isEmpty())
             assertTrue(operations.selectedTargets.isEmpty())
-            assertEquals(listOf(ApkCloneImportFailure(1, "Target user changed")), model.state.value.failures)
+            assertEquals(listOf(ApkCloneImportFailure(1, R.string.install_fail)), model.state.value.failures)
             assertEquals(original, model.state.value.target)
             assertTrue(model.state.value.completed)
             assertTrue(operations.stagedFiles.none { it.exists() })
@@ -213,7 +214,7 @@ class ApkCloneImportViewModelTest {
         withModel(operations) { model, _ ->
             model.start(listOf("fixture.first", "fixture.bad", "fixture.last"), original)
             assertEquals(listOf("fixture.first" to original, "fixture.last" to original), operations.installs)
-            assertEquals(listOf(ApkCloneImportFailure(2, "Cannot read fixture APK")), model.state.value.failures)
+            assertEquals(listOf(ApkCloneImportFailure(2, R.string.apk_clone_source_failed)), model.state.value.failures)
             assertEquals(2, model.state.value.successful)
             assertEquals(3, model.state.value.processed)
             assertTrue(model.state.value.completed)

@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.ParcelFileDescriptor;
 
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.R;
 
 
 public class ProxyVpnService extends VpnService {
@@ -72,10 +73,10 @@ public class ProxyVpnService extends VpnService {
     private void createNotificationChannel() {
         NotificationChannel channel = new NotificationChannel(
             CHANNEL_ID,
-            "NexBox VPN Service",
+            getString(R.string.nexbox_vpn_channel_name),
             NotificationManager.IMPORTANCE_LOW
         );
-        channel.setDescription("VPN service for NexBox network access");
+        channel.setDescription(getString(R.string.nexbox_vpn_channel_description));
         channel.setShowBadge(false);
 
         NotificationManager notificationManager = getSystemService(NotificationManager.class);
@@ -91,8 +92,8 @@ public class ProxyVpnService extends VpnService {
         builder = new Notification.Builder(this, CHANNEL_ID);
         
         return builder
-            .setContentTitle("NexBox VPN Active")
-            .setContentText("Managing network access for sandboxed apps")
+            .setContentTitle(getString(R.string.nexbox_vpn_notification_title))
+            .setContentText(getString(R.string.nexbox_vpn_notification_running))
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .setPriority(Notification.PRIORITY_LOW)
@@ -117,7 +118,7 @@ public class ProxyVpnService extends VpnService {
             Builder builder = new Builder();
             
             
-            builder.setSession("NexBox VPN");
+            builder.setSession(getString(R.string.nexbox_vpn_session));
             
             
             builder.addAddress("10.0.0.2", 32);
@@ -133,7 +134,7 @@ public class ProxyVpnService extends VpnService {
             builder.addAllowedApplication(getPackageName());
             
             
-            builder.setSession("NexBox Internet Access");
+            builder.setSession(getString(R.string.nexbox_vpn_session));
             
             Slog.d(TAG, "VPN builder configured, establishing interface...");
             

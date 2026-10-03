@@ -1051,6 +1051,7 @@ public class NexBoxCore extends ClientConfiguration {
                 Slog.w(TAG, "Failed to call native resource disabling: " + e.getMessage(), e);
             }
         }
+        com.nexbox.reflection.NexReflection.clearCaches();
         
         
         try {

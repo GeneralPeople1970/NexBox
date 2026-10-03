@@ -29,6 +29,7 @@ import black.android.app.BRContextImplKitkat;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.core.GmsCompat;
+import com.nexbox.core.core.system.accounts.AccountAuthenticatorTransport;
 import com.nexbox.core.fake.hook.HookManager;
 import com.nexbox.core.fake.hook.IInjectHook;
 import com.nexbox.core.fake.service.HCallbackProxy;
@@ -123,8 +124,10 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         HookManager.get().checkEnv(IActivityClientProxy.class);
         ActivityInfo info = BRActivity.get(activity).mActivityInfo();
         ContextCompat.fix(activity);
+        AccountAuthenticatorTransport.prepareActivityIntent(activity.getIntent());
         forceActivityContextPackage(activity);
         ensureActivityResourceContext(activity);
+        com.nexbox.core.app.GuestLocaleController.apply(activity);
         ActivityCompat.fix(activity);
         if (info.theme != 0) {
             activity.getTheme().applyStyle(info.theme, true);
@@ -428,6 +431,12 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
         checkActivity(activity);
         super.callActivityOnCreate(activity, icicle);
+    }
+
+    @Override
+    public void callActivityOnNewIntent(Activity activity, Intent intent) {
+        AccountAuthenticatorTransport.prepareActivityIntent(intent);
+        super.callActivityOnNewIntent(activity, intent);
     }
 
     @Override

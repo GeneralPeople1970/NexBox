@@ -21,11 +21,29 @@ internal class LogFileStore(
     private val crashLock = processLocks.getOrPut(directory.canonicalPath) { Any() }
     init { require(maxBytes > 0 && backups > 0 && crashLimit > 0) }
 
-    @Synchronized fun append(text: String) {
+    fun append(text: String) = appendBatch(listOf(text))
+
+    @Synchronized fun appendBatch(texts: List<String>) {
+        if (texts.isEmpty()) return
         ensureDirectory(directory)
-        val line = text + "\n"
-        if (current.length() > 0 && current.length() + line.toByteArray(Charsets.UTF_8).size > maxBytes) rotate()
-        current.appendText(line, Charsets.UTF_8)
+        var length = current.length()
+        var output: java.io.BufferedOutputStream? = null
+        try {
+            for (text in texts) {
+                val bytes = (text + "\n").toByteArray(Charsets.UTF_8)
+                if (length > 0 && length + bytes.size > maxBytes) {
+                    output?.close()
+                    output = null
+                    rotate()
+                    length = 0
+                }
+                val stream = output ?: FileOutputStream(current, true).buffered().also { output = it }
+                stream.write(bytes)
+                length += bytes.size
+            }
+        } finally {
+            output?.close()
+        }
     }
     private fun rotate() {
         deleteIfPresent(File(directory, "nexbox.log.$backups"))

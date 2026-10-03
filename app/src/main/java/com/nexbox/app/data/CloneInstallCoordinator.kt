@@ -92,7 +92,8 @@ object CloneInstallCoordinator {
             val packages = checkNotNull(NexBoxCore.getBPackageManager().service)
             val option = if (source.fromInstalledPackage) InstallOption.installBySystem()
                 else InstallOption.installByStorage()
-            val result = packages.installPackageAsUserIfMatches(
+            val result = source.preparedSession?.commit(target.userId, target.createTime)
+                ?: packages.installPackageAsUserIfMatches(
                 source.source, option, target.userId, target.createTime, source.packageName
             )
             operation.step("receipt", "success=${result.success} returnedUser=${result.userId} returnedGeneration=${result.userCreateTime} returnedPackage=${result.packageName} reason=${result.msg}")

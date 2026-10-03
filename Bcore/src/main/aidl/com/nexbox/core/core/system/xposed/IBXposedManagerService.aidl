@@ -1,13 +1,15 @@
 package com.nexbox.core.core.system.xposed;
 
 import android.os.IBinder;
+import android.os.Bundle;
 import com.nexbox.core.entity.pm.InstalledModule;
 import com.nexbox.core.entity.pm.ModuleLoadState;
 import com.nexbox.core.entity.pm.XposedRuntimeStatus;
 
 interface IBXposedManagerService {
     List<InstalledModule> getInstalledModules(int userId);
-    boolean setModuleConfig(int userId, String modulePackage, boolean enabled, in List<String> scope);
+    Bundle setModuleConfig(int userId, String modulePackage, boolean enabled, in List<String> scope,
+        long expectedUserCreateTime);
     List<String> getPendingLegacySelections();
     XposedRuntimeStatus getRuntimeStatus();
     List<ModuleLoadState> getModuleStates(int userId);

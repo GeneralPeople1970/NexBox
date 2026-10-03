@@ -62,10 +62,13 @@ internal fun rememberHostAppListPermission(
     var checking by remember { mutableStateOf(false) }
     var verificationGeneration by remember { mutableIntStateOf(0) }
     var verificationJob by remember { mutableStateOf<Job?>(null) }
-    var lastDelivered by remember(loadKey, enabled) { mutableStateOf<HostAppListAccess?>(null) }
+    var lastDelivered by remember(context, backend, loadKey, enabled) { mutableStateOf<HostAppListAccess?>(null) }
     val ready by rememberUpdatedState(onReady)
     val unavailable by rememberUpdatedState(onUnavailable)
     val currentlyEnabled by rememberUpdatedState(enabled)
+
+    fun isPending(): Boolean = currentlyEnabled && (lastDelivered == null || requesting || checking ||
+        verificationPending || returningFromSettings)
 
     fun publish(force: Boolean, next: HostAppListAccess = backend.access(context)) {
         access = next
@@ -129,15 +132,25 @@ internal fun rememberHostAppListPermission(
     }
 
     fun request(force: Boolean, automatic: Boolean) {
-        if (!currentlyEnabled || requesting || checking) return
-        publish(force)
-        if (access.miui != MiuiAppListPermission.DENIED) return
+        if (!currentlyEnabled || requesting || checking || verificationPending || returningFromSettings) return
+        val next = backend.access(context)
+        if (next.miui != MiuiAppListPermission.DENIED) {
+            publish(force, next)
+            return
+        }
         // Auto-prompt only before the first request. Denial never creates a resume/recompose loop.
-        if (automatic && backend.wasRequested(context)) return
+        if (automatic && backend.wasRequested(context)) {
+            publish(force, next)
+            return
+        }
         if (!backend.canRequest(context)) {
+            publish(force, next)
             if (!automatic) openSettings()
             return
         }
+        // A requestable first read is pending, not a settled denial. Do not invalidate the
+        // list or publish permission help before the system request has produced a result.
+        access = next
         requesting = true
         requestNeedsFreshScan = true
         try {
@@ -161,7 +174,7 @@ internal fun rememberHostAppListPermission(
             } else request(force = false, automatic = true)
         }
     }
-    DisposableEffect(lifecycleOwner, loadKey, enabled) {
+    DisposableEffect(lifecycleOwner, context, backend, loadKey, enabled) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> evaluate()
@@ -175,11 +188,13 @@ internal fun rememberHostAppListPermission(
             cancelVerification()
         }
     }
-    return HostAppListPermissionUi(access, requesting || checking,
+    // Cover the first composition (before ON_RESUME) and paused result verification as well
+    // as the actual dialog. Only a delivered decision can expose the unavailable state.
+    return HostAppListPermissionUi(access, isPending(),
         access.miui == MiuiAppListPermission.DENIED && !backend.canRequest(context),
         retry = { request(force = true, automatic = false) },
         refresh = {
-            if (!requesting && !checking) publish(force = true)
+            if (currentlyEnabled && !isPending()) publish(force = true)
         },
         openSettings = ::openSettings)
 }

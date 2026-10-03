@@ -12,6 +12,9 @@ import black.android.app.BRIActivityManager;
 import black.android.app.BRIActivityManagerN;
 
 public class ActivityManagerCompat {
+    // AOSP ActivityManager fatal start-result codes; hidden from the SDK stubs.
+    public static final int START_INTENT_NOT_RESOLVED = -91;
+    public static final int START_CANCELED = -96;
 	
 	public static final int SERVICE_DONE_EXECUTING_ANON = 0;
 	

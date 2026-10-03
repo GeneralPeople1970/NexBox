@@ -18,6 +18,7 @@ import com.nexbox.core.core.system.xposed.XposedModulePolicy;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.entity.location.BCell;
 import com.nexbox.core.entity.location.BLocation;
+import com.nexbox.core.entity.location.BLocationState;
 
 
 public class BLocationManager extends CoreServiceManager<IBLocationManagerService> {
@@ -191,6 +192,19 @@ public class BLocationManager extends CoreServiceManager<IBLocationManagerServic
             Slog.e("BLocationManager", "Container operation failed", e);
         }
         return null;
+    }
+
+    /** Strict host APIs: failures never become an empty snapshot or an unconfirmed success. */
+    public List<BLocationState> getLocationStates(int userId, long generation, List<String> packages) throws RemoteException {
+        IBLocationManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Location service unavailable");
+        return service.getLocationStates(userId, generation, packages);
+    }
+
+    public List<BLocationState> setLocationStates(int userId, long generation, List<BLocationState> states) throws RemoteException {
+        IBLocationManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Location service unavailable");
+        return service.setLocationStates(userId, generation, states);
     }
 
     public void setGlobalLocation(BLocation location) {

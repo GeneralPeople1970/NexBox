@@ -72,7 +72,7 @@ fun ApkCloneImportScreen(
                 }
             }
             items(state.failures, key = { it.itemNumber }) { failure ->
-                Text(stringResource(R.string.apk_clone_import_failure, failure.itemNumber, failure.message),
+                Text(stringResource(R.string.apk_clone_import_failure, failure.itemNumber, stringResource(failure.message)),
                     color = MaterialTheme.colorScheme.error)
             }
             if (state.completed) {

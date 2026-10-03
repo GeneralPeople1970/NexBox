@@ -155,9 +155,9 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                     return false;
                 }
 
-                Intent launchIntentForPackage = NexBoxCore.getBPackageManager().getLaunchIntentForPackage(activityInfo.packageName, stubRecord.mUserId);
                 intent.setExtrasClassLoader(this.getClass().getClassLoader());
-                ProxyActivityRecord.saveStub(intent, launchIntentForPackage, stubRecord.mActivityInfo, stubRecord.mActivityRecord, stubRecord.mUserId);
+                // A login/deep-link request is not interchangeable with the package launcher.
+                ProxyActivityRecord.saveStub(intent, stubRecord.mTarget, stubRecord.mActivityInfo, stubRecord.mActivityRecord, stubRecord.mUserId);
                 LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
                 launchActivityItemContext._set_mIntent(intent);
                 launchActivityItemContext._set_mInfo(activityInfo);
@@ -169,6 +169,15 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                         activityInfo.processName);
                 return true;
             }
+
+            if (stubRecord.mUserId != BActivityThread.getUserId()
+                    || !activityInfo.packageName.equals(BActivityThread.getAppPackageName())) {
+                throw new SecurityException("Activity launch belongs to another virtual process");
+            }
+            if (stubRecord.mTarget == null) throw new IllegalArgumentException("Missing target activity intent");
+            stubRecord.mTarget.setExtrasClassLoader(BActivityThread.getApplication().getClassLoader());
+            com.nexbox.core.utils.IntentSanitizer.restoreSanitizedClassExtras(stubRecord.mTarget,
+                    BActivityThread.getApplication().getClassLoader());
 
             int taskId = BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).getTaskForActivity(token, false);
             NexBoxCore.getBActivityManager().onActivityCreated(taskId, token, stubRecord.mActivityRecord);

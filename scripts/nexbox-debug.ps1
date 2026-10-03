@@ -10,6 +10,7 @@
 #   .\scripts\nexbox-debug.ps1 users prune-all-empty -ConfirmAll
 #   .\scripts\nexbox-debug.ps1 apps clone-check -FromHost $true -PackageName com.example.app
 #   .\scripts\nexbox-debug.ps1 gallery list -Type image
+#   .\scripts\nexbox-debug.ps1 gallery export -MediaIds 12,13
 #   .\scripts\nexbox-debug.ps1 sim get -UserId 1
 [CmdletBinding()]
 param(
@@ -25,8 +26,6 @@ param(
     [string] $Name,
     [string] $PackageName,
     [string] $ModulePackage,
-    [string] $TargetPackage,
-    [string] $TargetActivity,
     [string] $Path,
     [string[]] $Paths,
     [string] $Json,
@@ -53,7 +52,6 @@ param(
     [string] $Part,
     [Nullable[bool]] $Enabled,
     [Nullable[bool]] $Launch,
-    [Nullable[bool]] $LaunchChooser,
     [switch] $NewUser,
     [Nullable[bool]] $HideRoot,
     [Nullable[bool]] $AutoFreeze,
@@ -75,7 +73,6 @@ param(
     [string] $ThreadName,
     [Alias("Session")]
     [string] $SessionId,
-    [Alias("LogContext")]
     [string] $LogContext,
     [long] $SinceMillis = -1,
     [long] $UntilMillis = -1,
@@ -137,7 +134,7 @@ function Select-Device {
 }
 
 function Put-IfPresent([hashtable] $Object, [string] $Key, $Value) {
-    if ($null -ne $Value) { $Object[$Key] = $Value }
+    if ($null -ne $Value -and -not ($Value -is [string] -and $Value.Length -eq 0)) { $Object[$Key] = $Value }
 }
 
 function Read-JsonObject([string] $Text) {
@@ -213,8 +210,6 @@ try {
     Put-IfPresent $request "name" $Name
     Put-IfPresent $request "packageName" $PackageName
     Put-IfPresent $request "modulePackage" $ModulePackage
-    Put-IfPresent $request "targetPackage" $TargetPackage
-    Put-IfPresent $request "targetActivity" $TargetActivity
     Put-IfPresent $request "path" $Path
     if ($Paths) { $request["paths"] = @($Paths | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() }) }
     Put-IfPresent $request "latitude" $(if ($PSBoundParameters.ContainsKey("Latitude")) { $Latitude } else { $null })
@@ -238,7 +233,6 @@ try {
     Put-IfPresent $request "part" $Part
     Put-IfPresent $request "enabled" $Enabled
     Put-IfPresent $request "launch" $Launch
-    Put-IfPresent $request "launchChooser" $LaunchChooser
     if ($NewUser.IsPresent) { $request["newUser"] = $true }
     Put-IfPresent $request "hideRoot" $HideRoot
     Put-IfPresent $request "autoFreeze" $AutoFreeze

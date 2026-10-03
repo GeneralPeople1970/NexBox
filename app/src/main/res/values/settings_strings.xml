@@ -12,6 +12,15 @@
     <string name="sandbox_gallery_summary">Manage sandbox photos</string>
     <string name="settings_runtime_summary">Hide Root, app freezing and more</string>
     <string name="about_check_updates">Check for updates</string>
-    <string name="about_updates_unavailable">Coming soon</string>
+    <string name="about_updates_summary">Get the latest version</string>
     <string name="about_source_code">View source code</string>
+    <string name="about_source_summary">Project source and version history</string>
+    <string name="about_telegram_group">Telegram group</string>
+    <string name="about_telegram_summary">Discuss NexBox and share feedback</string>
+    <string name="about_licenses_summary">Third-party components and licenses</string>
+    <string name="feature_not_implemented">Not yet implemented</string>
+    <string name="config_saved_stop_failed">Configuration saved, but some apps could not be stopped. Stop them before reopening to use the new settings.</string>
+    <string name="config_retry_stop">Retry stopping</string>
+    <string name="runtime_settings_save_failed">Could not save runtime settings</string>
+    <string name="runtime_settings_partial_save">Some settings may have been saved. Check the current values before trying again.</string>
 </resources>

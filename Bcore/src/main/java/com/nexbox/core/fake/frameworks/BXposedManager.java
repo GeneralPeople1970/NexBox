@@ -2,16 +2,20 @@ package com.nexbox.core.fake.frameworks;
 
 import android.os.RemoteException;
 import android.os.IBinder;
+import android.os.Bundle;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import com.nexbox.core.core.system.ServiceManager;
 import com.nexbox.core.core.system.xposed.IBXposedManagerService;
+import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.entity.pm.InstalledModule;
 import com.nexbox.core.entity.pm.ModuleLoadState;
 import com.nexbox.core.entity.pm.XposedRuntimeStatus;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.ConfigurationAppStopper;
+import com.nexbox.core.utils.ConfigurationStopException;
 
 public final class BXposedManager extends CoreServiceManager<IBXposedManagerService> {
     private static final BXposedManager INSTANCE = new BXposedManager();
@@ -30,7 +34,20 @@ public final class BXposedManager extends CoreServiceManager<IBXposedManagerServ
     }
 
     public boolean setModuleConfig(int userId, String modulePackage, boolean enabled, List<String> scope) {
-        try { return requireService().setModuleConfig(userId, modulePackage, enabled, scope); }
+        try {
+            BUserInfo user = BUserManager.get().getService().getUserInfo(userId);
+            if (user == null || user.createTime <= 0L) return false;
+            Bundle result = requireService().setModuleConfig(userId, modulePackage, enabled, scope, user.createTime);
+            if (result == null || !result.getBoolean("saved")) return false;
+            List<String> remaining = result.getStringArrayList("failedTargets");
+            if (remaining != null && !remaining.isEmpty()) {
+                List<ConfigurationAppStopper.Target> failed = new ArrayList<>();
+                for (String target : remaining) failed.add(new ConfigurationAppStopper.Target(
+                        target, userId, result.getLong("createTime")));
+                throw new ConfigurationStopException(failed);
+            }
+            return true;
+        } catch (ConfigurationStopException saved) { throw saved; }
         catch (RemoteException | RuntimeException e) { failure(e); return false; }
     }
 

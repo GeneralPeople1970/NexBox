@@ -1,4 +1,3 @@
--keep class com.nexbox.core.** {*; }
 -keep class com.nexbox.core.jnihook.** {*; }
 -keep class mirror.** {*; }
 -keep class android.** {*; }

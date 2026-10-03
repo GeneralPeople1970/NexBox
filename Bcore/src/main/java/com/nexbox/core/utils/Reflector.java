@@ -1,6 +1,8 @@
 package com.nexbox.core.utils;
 
+import com.nexbox.reflection.utils.MemberCache;
 
+import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -17,6 +19,21 @@ public class Reflector {
     protected Constructor mConstructor;
     protected Field mField;
     protected Method mMethod;
+    private MemberCache mMembers;
+
+    private MemberCache members() {
+        MemberCache cache = mMembers;
+        if (cache == null || !cache.isCurrentFor(mType)) {
+            cache = MemberCache.forType(mType);
+            mMembers = cache;
+        }
+        return cache;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void accessible(AccessibleObject member) {
+        if (!member.isAccessible()) member.setAccessible(true);
+    }
 
 
     public static Reflector on(String name) throws Exception {
@@ -51,8 +68,8 @@ public class Reflector {
 
     public Reflector constructor(Class<?>... parameterTypes) throws Exception {
         try {
-            mConstructor = mType.getDeclaredConstructor(parameterTypes);
-            mConstructor.setAccessible(true);
+            mConstructor = members().constructor(parameterTypes);
+            accessible(mConstructor);
             mField = null;
             mMethod = null;
             return this;
@@ -67,6 +84,7 @@ public class Reflector {
             throw new Exception("Constructor was null!");
         }
         try {
+            accessible(mConstructor);
             return (R) mConstructor.newInstance(initargs);
         } catch (InvocationTargetException e) {
             throw new Exception("Oops!", e.getTargetException());
@@ -105,7 +123,7 @@ public class Reflector {
     public Reflector field(String name) throws Exception {
         try {
             mField = findField(name);
-            mField.setAccessible(true);
+            accessible(mField);
             mConstructor = null;
             mMethod = null;
             return this;
@@ -115,18 +133,7 @@ public class Reflector {
     }
 
     protected Field findField(String name) throws NoSuchFieldException {
-        try {
-            return mType.getField(name);
-        } catch (NoSuchFieldException e) {
-            for (Class<?> cls = mType; cls != null; cls = cls.getSuperclass()) {
-                try {
-                    return cls.getDeclaredField(name);
-                } catch (NoSuchFieldException ex) {
-                    
-                }
-            }
-            throw e;
-        }
+        return members().field(name);
     }
 
     @SuppressWarnings("unchecked")
@@ -138,6 +145,7 @@ public class Reflector {
     public <R> R get(Object caller) throws Exception {
         check(caller, mField, "Field");
         try {
+            accessible(mField);
             return (R) mField.get(caller);
         } catch (Throwable e) {
             throw new Exception("Oops!", e);
@@ -151,6 +159,7 @@ public class Reflector {
     public Reflector set(Object caller, Object value) throws Exception {
         check(caller, mField, "Field");
         try {
+            accessible(mField);
             mField.set(caller, value);
             return this;
         } catch (Throwable e) {
@@ -161,7 +170,7 @@ public class Reflector {
     public Reflector method(String name, Class<?>... parameterTypes) throws Exception {
         try {
             mMethod = findMethod(name, parameterTypes);
-            mMethod.setAccessible(true);
+            accessible(mMethod);
             mConstructor = null;
             mField = null;
             return this;
@@ -171,18 +180,7 @@ public class Reflector {
     }
 
     protected Method findMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException {
-        try {
-            return mType.getMethod(name, parameterTypes);
-        } catch (NoSuchMethodException e) {
-            for (Class<?> cls = mType; cls != null; cls = cls.getSuperclass()) {
-                try {
-                    return cls.getDeclaredMethod(name, parameterTypes);
-                } catch (NoSuchMethodException ex) {
-                    
-                }
-            }
-            throw e;
-        }
+        return members().method(name, parameterTypes);
     }
 
     public <R> R call(Object... args) throws Exception {
@@ -193,6 +191,7 @@ public class Reflector {
     public <R> R callByCaller(Object caller, Object... args) throws Exception {
         check(caller, mMethod, "Method");
         try {
+            accessible(mMethod);
             return (R) mMethod.invoke(caller, args);
         } catch (InvocationTargetException e) {
             throw new Exception("Oops!", e.getTargetException());
@@ -431,11 +430,6 @@ public class Reflector {
     }
 
     public static Method findMethodByFirstName(Class<?> clazz, String methodName) {
-        for (Method declaredMethod : clazz.getDeclaredMethods()) {
-            if (methodName.equals(declaredMethod.getName())) {
-                return declaredMethod;
-            }
-        }
-        return null;
+        return MemberCache.forType(clazz).firstDeclaredMethod(methodName);
     }
 }

@@ -2,136 +2,108 @@ package com.nexbox.core.utils;
 
 import android.content.Intent;
 import android.os.Bundle;
-
 import java.util.ArrayList;
 
 public final class IntentSanitizer {
     private static final String TAG = "IntentSanitizer";
     private static final String CLASS_MARKER_PREFIX = "_B_|_class_extra_|";
+    private static final String CLASS_CATEGORY = "com.nexbox.internal.CLASS_EXTRAS";
 
-    private IntentSanitizer() {
-    }
+    private IntentSanitizer() { }
 
     public static void sanitizeClassExtrasForIpc(Intent intent) {
-        if (intent == null) {
-            return;
-        }
-        sanitizeIntent(intent);
+        if (intent != null) sanitizeIntent(intent);
     }
 
     public static void restoreSanitizedClassExtras(Intent intent, ClassLoader classLoader) {
-        if (intent == null) {
-            return;
-        }
-        restoreIntent(intent, classLoader != null ? classLoader : IntentSanitizer.class.getClassLoader());
+        if (intent != null) restoreIntent(intent, classLoader == null ? IntentSanitizer.class.getClassLoader() : classLoader);
     }
 
-    private static void sanitizeIntent(Intent intent) {
-        sanitizeBundle(intent.getExtras());
+    private static boolean sanitizeIntent(Intent intent) {
+        boolean changed = sanitizeBundle(intent.getExtras());
         Intent selector = intent.getSelector();
-        if (selector != null) {
-            sanitizeIntent(selector);
-        }
+        if (selector != null) changed |= sanitizeIntent(selector);
+        if (changed) intent.addCategory(CLASS_CATEGORY);
+        return changed;
     }
 
-    private static void sanitizeBundle(Bundle bundle) {
-        if (bundle == null) {
-            return;
-        }
+    private static boolean sanitizeBundle(Bundle bundle) {
+        if (bundle == null) return false;
+        boolean changed = false;
         for (String key : new ArrayList<>(bundle.keySet())) {
             Object value;
-            try {
-                value = bundle.get(key);
-            } catch (Throwable e) {
-                Slog.w(TAG, "Removing unreadable extra before IPC: " + key + ", error=" + e.getClass().getSimpleName());
-                bundle.remove(key);
+            try { value = bundle.get(key); }
+            catch (RuntimeException unreadable) {
+                // Keep opaque guest Parcelables. Deleting a login extra turns a transport
+                // limitation into an unrelated authentication failure.
+                Slog.w(TAG, "Preserving opaque extra during class sanitization");
                 continue;
             }
-
             if (value instanceof Class<?>) {
-                Class<?> clazz = (Class<?>) value;
-                bundle.putString(CLASS_MARKER_PREFIX + key, clazz.getName());
+                bundle.putString(CLASS_MARKER_PREFIX + key, ((Class<?>) value).getName());
                 bundle.remove(key);
-                Slog.d(TAG, "Sanitized Class extra for IPC: " + key + " -> " + clazz.getName());
-                continue;
-            }
-
-            if (value instanceof Intent) {
-                sanitizeIntent((Intent) value);
+                changed = true;
+            } else if (value instanceof Intent) {
+                changed |= sanitizeIntent((Intent) value);
             } else if (value instanceof Bundle) {
-                sanitizeBundle((Bundle) value);
+                changed |= sanitizeBundle((Bundle) value);
             } else if (value instanceof ArrayList<?>) {
-                sanitizeList((ArrayList<?>) value);
+                changed |= sanitizeList((ArrayList<?>) value);
             }
         }
+        return changed;
     }
 
-    private static void sanitizeList(ArrayList<?> values) {
+    private static boolean sanitizeList(ArrayList<?> values) {
+        boolean changed = false;
         for (Object value : values) {
-            if (value instanceof Intent) {
-                sanitizeIntent((Intent) value);
-            } else if (value instanceof Bundle) {
-                sanitizeBundle((Bundle) value);
-            }
+            if (value instanceof Intent) changed |= sanitizeIntent((Intent) value);
+            else if (value instanceof Bundle) changed |= sanitizeBundle((Bundle) value);
         }
+        return changed;
     }
 
     private static void restoreIntent(Intent intent, ClassLoader classLoader) {
+        // Categories are outside the extras Parcel. Normal GMS/module intents require
+        // no transformation and must not be forced through the base app's class loader.
+        if (!intent.hasCategory(CLASS_CATEGORY)) return;
+        intent.removeCategory(CLASS_CATEGORY);
         Bundle extras = intent.getExtras();
         if (extras != null) {
             extras.setClassLoader(classLoader);
             restoreBundle(extras, classLoader);
         }
-        Intent selector = intent.getSelector();
-        if (selector != null) {
-            restoreIntent(selector, classLoader);
-        }
+        if (intent.getSelector() != null) restoreIntent(intent.getSelector(), classLoader);
     }
 
     private static void restoreBundle(Bundle bundle, ClassLoader classLoader) {
         bundle.setClassLoader(classLoader);
         for (String key : new ArrayList<>(bundle.keySet())) {
             if (key.startsWith(CLASS_MARKER_PREFIX)) {
-                String originalKey = key.substring(CLASS_MARKER_PREFIX.length());
-                String className = bundle.getString(key);
-                bundle.remove(key);
-                if (className == null || bundle.containsKey(originalKey)) {
-                    continue;
-                }
+                String original = key.substring(CLASS_MARKER_PREFIX.length());
+                String name = bundle.getString(key);
+                if (name == null || bundle.containsKey(original)) continue;
                 try {
-                    bundle.putSerializable(originalKey, Class.forName(className, false, classLoader));
-                    Slog.d(TAG, "Restored Class extra after IPC: " + originalKey + " <- " + className);
-                } catch (Throwable e) {
-                    Slog.w(TAG, "Failed to restore Class extra after IPC: " + originalKey + ", class=" + className + ", error=" + e.getClass().getSimpleName());
+                    bundle.putSerializable(original, Class.forName(name, false, classLoader));
+                    bundle.remove(key);
+                } catch (ClassNotFoundException failure) {
+                    throw new IllegalArgumentException("Cannot restore a class extra", failure);
                 }
                 continue;
             }
-
             Object value;
-            try {
-                value = bundle.get(key);
-            } catch (Throwable e) {
-                Slog.w(TAG, "Removing unreadable extra after IPC: " + key + ", error=" + e.getClass().getSimpleName());
-                bundle.remove(key);
+            try { value = bundle.get(key); }
+            catch (RuntimeException unreadable) {
+                Slog.w(TAG, "Preserving opaque extra during class restoration");
                 continue;
             }
-
-            if (value instanceof Intent) {
-                restoreIntent((Intent) value, classLoader);
-            } else if (value instanceof Bundle) {
-                restoreBundle((Bundle) value, classLoader);
-            } else if (value instanceof ArrayList<?>) {
-                restoreList((ArrayList<?>) value, classLoader);
-            }
-        }
-    }
-
-    private static void restoreList(ArrayList<?> values, ClassLoader classLoader) {
-        for (Object value : values) {
-            if (value instanceof Intent) {
-                restoreIntent((Intent) value, classLoader);
-            } else if (value instanceof Bundle) {
-                restoreBundle((Bundle) value, classLoader);
+            if (value instanceof Intent) restoreIntent((Intent) value, classLoader);
+            else if (value instanceof Bundle) restoreBundle((Bundle) value, classLoader);
+            else if (value instanceof ArrayList<?>) {
+                for (Object item : (ArrayList<?>) value) {
+                    if (item instanceof Intent) restoreIntent((Intent) item, classLoader);
+                    else if (item instanceof Bundle) restoreBundle((Bundle) item, classLoader);
+                }
             }
         }
     }

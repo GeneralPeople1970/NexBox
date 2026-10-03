@@ -5,8 +5,11 @@ package com.nexbox.core.core.system.notification;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
+import android.service.notification.StatusBarNotification;
 
 interface IBNotificationManagerService {
+    List<StatusBarNotification> getActiveNotifications(int userId);
+    void cancelAllNotifications(int userId);
 
     NotificationChannel getNotificationChannel(String channelId, int userId);
 

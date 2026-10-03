@@ -84,13 +84,18 @@ public class ContentProviderDelegate {
     }
 
     private static IInterface wrapProvider(IInterface provider, String auth,
-            ContentProviderStub.Route route, String guestCaller) {
+            ContentProviderStub.Route route, String guestCaller, ProviderInfo info) {
         if (provider == null) return null;
         String authority = auth == null ? "" : auth;
         // The adapter retains the original consumer for narrow compatibility rules; SYSTEM
         // transport identity is translated independently by ProviderCallIdentity.
         String callerPackage = route == ContentProviderStub.Route.SYSTEM ? resolveCallerPackage() : guestCaller;
         ContentProviderStub existing = ownStub(provider);
+        if (route == ContentProviderStub.Route.SYSTEM && (existing instanceof UnavailableGoogleProvider
+                || (info != null && com.nexbox.core.core.GmsCompat.isCorePackage(info.packageName)))) {
+            if (existing instanceof UnavailableGoogleProvider) return provider;
+            return new UnavailableGoogleProvider().wrapperSystem(unwrapOwn(provider), authority);
+        }
         if (existing != null && existing.getRoute() == route
                 && Objects.equals(existing.getCallerPackage(), callerPackage)
                 && Objects.equals(existing.getAuthority(), authority)
@@ -113,6 +118,18 @@ public class ContentProviderDelegate {
                 return new SystemProviderStub().wrapperSystem(base, authority);
             default:
                 return new ContentProviderStub().wrapperSystem(base, authority);
+        }
+    }
+
+    private static final class UnavailableGoogleProvider extends ContentProviderStub {
+        @Override public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) {
+            if ("asBinder".equals(method.getName())) return getBaseProvider().asBinder();
+            if (method.getDeclaringClass() == Object.class) {
+                if ("equals".equals(method.getName())) return proxy == args[0];
+                if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                if ("toString".equals(method.getName())) return "UnavailableProfileGoogleProvider";
+            }
+            throw new SecurityException("Google provider must belong to this virtual profile");
         }
     }
 
@@ -141,7 +158,7 @@ public class ContentProviderDelegate {
         if (original == null) return;
         String[] authorities = TextUtils.isEmpty(expected.authority) ? new String[0] : expected.authority.split(";");
         String authority = authorities.length == 0 ? "" : authorities[0];
-        IInterface wrapped = wrapProvider(original, authority, ContentProviderStub.Route.GUEST, resolveCallerPackage());
+        IInterface wrapped = wrapProvider(original, authority, ContentProviderStub.Route.GUEST, resolveCallerPackage(), expected);
         IBinder binder = original.asBinder();
         BRContentProviderHolderOreo.get(holder)._set_provider(wrapped);
         for (Object record : providerRecords()) {
@@ -159,7 +176,8 @@ public class ContentProviderDelegate {
         if (holder == null) return;
         IInterface provider = BRContentProviderHolderOreo.get(holder).provider();
         if (provider == null) return;
-        BRContentProviderHolderOreo.get(holder)._set_provider(wrapProvider(provider, authority, route, callerPackage));
+        BRContentProviderHolderOreo.get(holder)._set_provider(wrapProvider(provider, authority, route, callerPackage,
+                BRContentProviderHolderOreo.get(holder).info()));
     }
 
     private static ContentProviderStub.Route cachedRoute(IInterface provider, ProviderInfo info, String authority) {
@@ -273,7 +291,7 @@ public class ContentProviderDelegate {
                     Slog.w(TAG, "action=wrapCachedProvider authority=" + providerName + " skipped=unconfirmed_backend");
                     continue;
                 }
-                IInterface wrapped = wrapProvider(provider, providerName, route, resolveCallerPackage());
+                IInterface wrapped = wrapProvider(provider, providerName, route, resolveCallerPackage(), info);
                 BRActivityThreadProviderClientRecordP.get(value)._set_mProvider(wrapped);
                 if (holder != null) BRContentProviderHolderOreo.get(holder)._set_provider(wrapped);
                 // Keep the framework's complete authority aliases and map/refcount entries.

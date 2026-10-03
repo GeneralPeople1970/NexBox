@@ -10,7 +10,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,7 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,13 +37,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.AlertDialog
@@ -59,67 +64,37 @@ import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.toast
 import java.io.File
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import java.text.SimpleDateFormat
+import java.util.Date
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import com.nexbox.core.media.NexBoxMediaContract
 import com.nexbox.core.media.NexBoxMediaEntry
-import com.nexbox.core.media.NexBoxMediaStore
 
 class NexBoxGalleryPreviewActivity : ComponentActivity() {
     private val mediaId by lazy { intent.getLongExtra(EXTRA_MEDIA_ID, -1L) }
-    private var currentEntry by mutableStateOf<NexBoxMediaEntry?>(null)
-    private var busy by mutableStateOf(false)
+    private val model by viewModels<GalleryPreviewViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            NexBoxAppearanceHost(glassAllowed = currentEntry?.isVideo != true) {
-                GalleryPreviewContent(currentEntry, busy, onBack = { finish() }, onDelete = ::deleteEntry)
+            val state by model.state.collectAsStateWithLifecycle()
+            NexBoxAppearanceHost(glassAllowed = state.entry?.isVideo != true) {
+                GalleryPreviewContent(state.entry, state.busy, onBack = { finish() }, onDelete = model::delete,
+                    onExport = model::export)
             }
         }
-        loadEntry()
-    }
-
-    private fun loadEntry() {
-        busy = true
         lifecycleScope.launch {
-            val operation = NexLog.operation("Gallery", "loadEntry", "library=shared mediaId=$mediaId")
-            try {
-                currentEntry = withContext(Dispatchers.IO) { NexBoxMediaStore.getEntry(NexBoxMediaContract.SHARED_USER_ID, mediaId) }
-                operation.finish(currentEntry != null)
-                if (currentEntry == null) { toast(R.string.nexbox_gallery_item_missing); finish() }
-            } catch (cancelled: CancellationException) {
-                operation.fail(cancelled)
-                throw cancelled
-            } catch (failure: Exception) {
-                operation.fail(failure)
-                toast(R.string.nexbox_gallery_item_missing)
-                finish()
-            } finally { busy = false }
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                model.state.collect { state ->
+                    state.message?.let { toast(it); model.consumeMessage() }
+                    if (state.close) {
+                        if (state.deleted) setResult(RESULT_OK)
+                        finish()
+                    }
+                }
+            }
         }
-    }
-
-    private fun deleteEntry() {
-        val entry = currentEntry ?: return
-        if (busy) return
-        busy = true
-        lifecycleScope.launch {
-            val operation = NexLog.operation("Gallery", "deleteEntry", "library=shared mediaId=$mediaId")
-            try {
-                val deleted = withContext(Dispatchers.IO) { NexBoxMediaStore.delete(NexBoxMediaContract.SHARED_USER_ID, entry.privateUri, null, null) > 0 }
-                operation.finish(deleted)
-                if (deleted) { setResult(RESULT_OK); finish() } else toast(R.string.nexbox_gallery_delete_failed)
-            } catch (cancelled: CancellationException) {
-                operation.fail(cancelled)
-                throw cancelled
-            } catch (failure: Exception) {
-                operation.fail(failure)
-                toast(R.string.nexbox_gallery_delete_failed)
-            } finally { busy = false }
-        }
+        model.load(mediaId)
     }
 
     companion object {
@@ -130,21 +105,27 @@ class NexBoxGalleryPreviewActivity : ComponentActivity() {
 }
 
 @Composable
-private fun GalleryPreviewContent(entry: NexBoxMediaEntry?, busy: Boolean, onBack: () -> Unit, onDelete: () -> Unit) {
+private fun GalleryPreviewContent(entry: NexBoxMediaEntry?, busy: Boolean, onBack: () -> Unit, onDelete: () -> Unit,
+    onExport: () -> Unit) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
-    var sharing by rememberSaveable { mutableStateOf(false) }
+    val locale = LocalConfiguration.current.locales[0]
     var imageFailed by remember(entry?.id, entry?.filePath, entry?.dateModified, entry?.size) { mutableStateOf(false) }
     BackHandler(enabled = busy) { }
     Scaffold(
-        topBar = { NexBoxTopAppBar(title = stringResource(R.string.nexbox_gallery_title), onBack = if (busy) null else onBack) },
+        topBar = { NexBoxTopAppBar(onBack = if (busy) null else onBack, titleContent = {
+            Text(entry?.displayName.orEmpty(), modifier = Modifier.fillMaxWidth().basicMarquee(),
+                style = MaterialTheme.typography.titleLarge, maxLines = 1, softWrap = false,
+                overflow = TextOverflow.Clip)
+        }) },
         bottomBar = {
             if (entry != null) Box(Modifier.fillMaxWidth().nexBoxGlassChrome(MaterialTheme.colorScheme.surface, NexBoxShapes.chromeEdge)) {
                 Column(Modifier.navigationBarsPadding().padding(NexBoxSpacing.screenPadding), verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
-                    Text(entry.displayName.orEmpty(), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(SimpleDateFormat("HH:mm", locale).format(Date(entry.displayTimeMillis)),
+                        style = MaterialTheme.typography.bodyMedium)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(onClick = { sharing = true }, enabled = !busy) {
-                            Icon(Icons.Default.Share, null, Modifier.padding(end = NexBoxSpacing.sm))
-                            Text(stringResource(R.string.gallery_share))
+                        TextButton(onClick = onExport, enabled = !busy) {
+                            Icon(Icons.Default.Download, null, Modifier.padding(end = NexBoxSpacing.sm))
+                            Text(stringResource(R.string.gallery_export))
                         }
                         TextButton(onClick = { confirmDelete = true }, enabled = !busy) {
                             Icon(Icons.Default.Delete, null, Modifier.padding(end = NexBoxSpacing.sm), tint = MaterialTheme.colorScheme.error)
@@ -178,7 +159,6 @@ private fun GalleryPreviewContent(entry: NexBoxMediaEntry?, busy: Boolean, onBac
         text = { Text(stringResource(R.string.gallery_delete_message)) },
         confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text(stringResource(R.string.nexbox_gallery_delete)) } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } })
-    if (sharing && entry != null) GallerySharingDialog(listOf(entry), onDismiss = { sharing = false })
 }
 
 @Composable

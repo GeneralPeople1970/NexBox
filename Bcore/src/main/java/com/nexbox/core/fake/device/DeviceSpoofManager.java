@@ -32,9 +32,11 @@ import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.core.NativeCore;
 import com.nexbox.core.utils.Md5Utils;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.ConfigurationAppStopper;
 
 public final class DeviceSpoofManager {
     private static final String TAG = "DeviceSpoofManager";
+    private static final Object MUTATION_LOCK = new Object();
     private static final String PREFS_NAME = "DeviceSpoofProfiles";
     private static final String GLOBAL_PREFS_NAME = "DeviceSpoofRuntime";
     private static final String KEY_GLOBAL_ESIM_ENABLED = "esim_enabled";
@@ -231,12 +233,15 @@ public final class DeviceSpoofManager {
     }
 
     private static DeviceSpoofProfile readAppProfile(String packageName, int userId, long created) {
+        return readAppProfile(packageName, userId, prefs(userId, created), getProfile(userId, created));
+    }
+
+    private static DeviceSpoofProfile readAppProfile(String packageName, int userId,
+                                                    SharedPreferences prefs, DeviceSpoofProfile defaults) {
         String keyPrefix = APP_PREFIX + packageName + "_" + userId + "_";
-        SharedPreferences prefs = prefs(userId, created);
         if (!prefs.contains(keyPrefix + KEY_MANUFACTURER)) {
-            return getProfile(userId, created);
+            return defaults;
         }
-        DeviceSpoofProfile defaults = getProfile(userId, created);
         return new DeviceSpoofProfile(
                 valueOrDefault(prefs.getString(keyPrefix + KEY_MANUFACTURER, null), defaults.manufacturer),
                 valueOrDefault(prefs.getString(keyPrefix + KEY_BRAND, null), defaults.brand),
@@ -296,20 +301,17 @@ public final class DeviceSpoofManager {
         DeviceSpoofProfile base = new DeviceSpoofProfile(host.manufacturer, host.brand, host.model, host.device,
                 host.product, host.fingerprint, generateRandomSerial(), generateRandomAndroidId(),
                 generateRandomImei(), generateRandomMac(), generateRandomOaid());
-        return randomizeModel(base, false);
+        return randomizeModel(base);
     }
 
-    public static DeviceSpoofProfile randomizeModel(DeviceSpoofProfile base, boolean includeBasic) {
-        return selectCatalogEntry(base, DeviceCatalog.get(NexBoxCore.getContext()).randomEntry(includeBasic));
+    public static DeviceSpoofProfile randomizeModel(DeviceSpoofProfile base) {
+        return selectCatalogEntry(base, DeviceCatalog.get(NexBoxCore.getContext()).randomEntry(base.manufacturer, base.model));
     }
 
     public static DeviceSpoofProfile selectCatalogEntry(DeviceSpoofProfile base, DeviceCatalog.Entry entry) {
-        DeviceCatalog.Template template = entry.template;
-        return new DeviceSpoofProfile(template == null ? entry.manufacturer : template.manufacturer,
-                template == null ? entry.brand : template.brand, template == null ? entry.modelName : template.model,
-                template == null ? entry.device : template.device, template == null ? "" : template.product,
-                template == null ? "" : template.fingerprint, base.serial, base.androidId, base.imei, base.macAddress,
-                base.oaid, entry.id, template == null ? DeviceSpoofProfile.MODE_BASIC : DeviceSpoofProfile.MODE_TEMPLATE,
+        return new DeviceSpoofProfile(entry.manufacturer, entry.brand, entry.modelName,
+                entry.device, "", "", base.serial, base.androidId, base.imei, base.macAddress,
+                base.oaid, entry.id, DeviceSpoofProfile.MODE_BASIC,
                 base.simProfile);
     }
 
@@ -319,12 +321,11 @@ public final class DeviceSpoofManager {
                 generateRandomMac(), generateRandomOaid(), base.catalogId, base.buildMode, base.simProfile);
     }
 
-    /** Complete draft only; does not persist or change the independent eSIM capability switch. */
+    /** Complete device draft; preserves SIM and does not persist or change the global eSIM switch. */
     public static DeviceSpoofProfile randomizeAll(DeviceSpoofProfile base) {
         DeviceCatalog.Entry entry = DeviceCatalog.get(NexBoxCore.getContext())
-                .randomEntry(false, base.manufacturer, base.model);
-        return randomizeIdentifiers(selectCatalogEntry(base, entry))
-                .withSimProfile(base.simProfile.randomizedCards());
+                .randomEntry(base.manufacturer, base.model);
+        return randomizeIdentifiers(selectCatalogEntry(base, entry));
     }
 
     public static void saveUserProfile(int userId, String manufacturer, String model, String androidId) {
@@ -339,13 +340,15 @@ public final class DeviceSpoofManager {
     /** The editor's captured generation is used for both validation and the actual write. */
     public static void saveUserProfile(int userId, long created, DeviceSpoofProfile profile) {
         OperationLog.call(TAG, "saveUserProfile", "userId=" + userId + " generation=" + created, () -> {
-            validateUserGeneration(userId, created);
-            SharedPreferences.Editor edit = profileEditor("", userId, created, profile);
-            validateUserGeneration(userId, created);
-            if (!edit.commit()) {
-                throw new IllegalStateException("Could not save device profile");
+            synchronized (MUTATION_LOCK) {
+                validateUserGeneration(userId, created);
+                Set<String> affected = changedUserTargets(userId, created, profile);
+                SharedPreferences.Editor edit = profileEditor("", userId, created, profile);
+                validateUserGeneration(userId, created);
+                if (!edit.commit()) throw new IllegalStateException("Could not save device profile");
+                ConfigurationAppStopper.stop(userId, created, affected);
+                return null;
             }
-            return null;
         });
     }
 
@@ -411,10 +414,17 @@ public final class DeviceSpoofManager {
     }
 
     public static void setGlobalEsimSpoofEnabled(boolean enabled) {
-        withGlobalSettingsLock(settings -> {
-            writeGlobalEsim(settings, enabled);
-            return null;
-        });
+        synchronized (MUTATION_LOCK) {
+            boolean changed = isGlobalEsimSpoofEnabled() != enabled;
+            // eSIM is a global capability, independent of the device-profile scope switch.
+            List<ConfigurationAppStopper.Target> affected = changed
+                    ? ConfigurationAppStopper.captureAllVirtualApps() : Collections.emptyList();
+            withGlobalSettingsLock(settings -> {
+                writeGlobalEsim(settings, enabled);
+                return null;
+            });
+            ConfigurationAppStopper.stop(affected);
+        }
     }
 
     private static void writeGlobalEsim(SharedPreferences settings, boolean enabled) {
@@ -466,23 +476,33 @@ public final class DeviceSpoofManager {
 
     /** Scope shares the profile's generation-specific storage and deletion lifecycle. Call on IO. */
     public static void saveScopePackages(int userId, long expectedCreated, Set<String> packages) {
-        if (packages == null) throw new IllegalArgumentException("A scope selection is required");
-        if (identity(userId) != expectedCreated) throw new IllegalStateException("User changed");
-        Set<String> accepted = new HashSet<>();
-        for (String packageName : packages) {
-            if (isEligibleScopeTarget(packageName, userId)) accepted.add(packageName);
+        synchronized (MUTATION_LOCK) {
+            if (packages == null) throw new IllegalArgumentException("A scope selection is required");
+            validateUserGeneration(userId, expectedCreated);
+            Set<String> available = eligiblePackages(userId, expectedCreated);
+            Set<String> accepted = new HashSet<>(packages);
+            accepted.retainAll(available);
+            Set<String> previous = prefs(userId, expectedCreated).getStringSet(KEY_SCOPE + userId, null);
+            Set<String> affected = new HashSet<>();
+            for (String packageName : available) {
+                if ((previous == null || previous.contains(packageName)) != accepted.contains(packageName)) {
+                    affected.add(packageName);
+                }
+            }
+            validateUserGeneration(userId, expectedCreated);
+            if (!prefs(userId, expectedCreated).edit().putStringSet(KEY_SCOPE + userId, accepted).commit()) {
+                throw new IllegalStateException("Could not save device scope");
+            }
+            Slog.i(TAG, "action=saveScope userId=" + userId + " generation=" + expectedCreated
+                    + " targets=" + accepted.size());
+            ConfigurationAppStopper.stop(userId, expectedCreated, affected);
         }
-        if (identity(userId) != expectedCreated) throw new IllegalStateException("User changed");
-        if (!prefs(userId, expectedCreated).edit().putStringSet(KEY_SCOPE + userId, accepted).commit()) {
-            throw new IllegalStateException("Could not save device scope");
-        }
-        Slog.i(TAG, "action=saveScope userId=" + userId + " generation=" + expectedCreated
-                + " targets=" + accepted.size());
     }
 
     /** Enforced below the host UI so a stale selection cannot target an Xposed module. */
     public static boolean isEligibleScopeTarget(String packageName, int userId) {
-        if (TextUtils.isEmpty(packageName) || packageName.equals(NexBoxCore.getHostPkg())) return false;
+        if (TextUtils.isEmpty(packageName) || packageName.equals(NexBoxCore.getHostPkg())
+                || packageName.equals("com.nexbox.gallery")) return false;
         IBPackageManagerService service = NexBoxCore.getBPackageManager().getService();
         if (service == null) throw new IllegalStateException("Package service unavailable");
         final ApplicationInfo info;
@@ -537,11 +557,15 @@ public final class DeviceSpoofManager {
 
     public static void saveAppProfile(String packageName, int userId, long created, DeviceSpoofProfile profile) {
         OperationLog.call(TAG, "saveAppProfile", "userId=" + userId + " package=" + packageName, () -> {
-            validateAppProfileTarget(packageName, userId, created);
-            SharedPreferences.Editor edit = profileEditor(packageName, userId, created, profile);
-            validateAppProfileTarget(packageName, userId, created);
-            if (!edit.commit()) throw new IllegalStateException("Could not save app profile");
-            return null;
+            synchronized (MUTATION_LOCK) {
+                validateAppProfileTarget(packageName, userId, created);
+                Set<String> affected = changedAppTargets(packageName, userId, created, profile, false);
+                SharedPreferences.Editor edit = profileEditor(packageName, userId, created, profile);
+                validateAppProfileTarget(packageName, userId, created);
+                if (!edit.commit()) throw new IllegalStateException("Could not save app profile");
+                ConfigurationAppStopper.stop(userId, created, affected);
+                return null;
+            }
         });
     }
 
@@ -551,19 +575,23 @@ public final class DeviceSpoofManager {
 
     public static DeviceSpoofProfile randomizeAppProfile(String packageName, int userId, long created) {
         return OperationLog.call(TAG, "randomizeAppProfile", "userId=" + userId + " package=" + packageName, () -> {
-            validateAppProfileTarget(packageName, userId, created);
-            DeviceSpoofProfile randomProfile = randomizeAll(getAppProfile(packageName, userId, created));
-            SharedPreferences.Editor edit = profileEditor(packageName, userId, created, randomProfile);
-            Set<String> packages = prefs(userId, created).getStringSet(KEY_SCOPE + userId, null);
-            // The explicit per-app action opts this app in, without changing any other target.
-            if (packages != null) {
-                Set<String> updated = new HashSet<>(packages);
-                updated.add(packageName);
-                edit.putStringSet(KEY_SCOPE + userId, updated);
+            synchronized (MUTATION_LOCK) {
+                validateAppProfileTarget(packageName, userId, created);
+                DeviceSpoofProfile randomProfile = randomizeAll(getAppProfile(packageName, userId, created));
+                Set<String> affected = changedAppTargets(packageName, userId, created, randomProfile, true);
+                SharedPreferences.Editor edit = profileEditor(packageName, userId, created, randomProfile);
+                Set<String> packages = prefs(userId, created).getStringSet(KEY_SCOPE + userId, null);
+                // The explicit per-app action opts this app in, without changing any other target.
+                if (packages != null) {
+                    Set<String> updated = new HashSet<>(packages);
+                    updated.add(packageName);
+                    edit.putStringSet(KEY_SCOPE + userId, updated);
+                }
+                validateAppProfileTarget(packageName, userId, created);
+                if (!edit.commit()) throw new IllegalStateException("Could not randomize app profile");
+                ConfigurationAppStopper.stop(userId, created, affected);
+                return randomProfile;
             }
-            validateAppProfileTarget(packageName, userId, created);
-            if (!edit.commit()) throw new IllegalStateException("Could not randomize app profile");
-            return randomProfile;
         });
     }
 
@@ -599,41 +627,97 @@ public final class DeviceSpoofManager {
 
     public static void resetToDefaults(int userId, long created) {
         OperationLog.call(TAG, "resetProfile", "userId=" + userId + " generation=" + created, () -> {
-            validateUserGeneration(userId, created);
-            if (!prefs(userId, created).edit()
-                    .remove(KEY_MANUFACTURER + userId)
-                    .remove(KEY_BRAND + userId)
-                    .remove(KEY_MODEL + userId)
-                    .remove(KEY_DEVICE + userId)
-                    .remove(KEY_PRODUCT + userId)
-                    .remove(KEY_FINGERPRINT + userId)
-                    .remove(KEY_SERIAL + userId)
-                    .remove(KEY_ANDROID_ID + userId)
-                    .remove(KEY_IMEI + userId)
-                    .remove(KEY_MAC + userId)
-                    .remove(KEY_OAID + userId)
-                    .remove(KEY_CATALOG_ID + userId)
-                    .remove(KEY_BUILD_MODE + userId)
-                    .remove(KEY_SIM_PROFILE + userId)
-                    .commit()) {
-                throw new IllegalStateException("Could not reset device profile");
+            synchronized (MUTATION_LOCK) {
+                validateUserGeneration(userId, created);
+                Set<String> affected = changedUserTargets(userId, created, getDefaultProfile(userId, created));
+                SharedPreferences.Editor edit = prefs(userId, created).edit();
+                for (String key : PROFILE_KEYS) edit.remove(key + userId);
+                validateUserGeneration(userId, created);
+                if (!edit.commit()) throw new IllegalStateException("Could not reset device profile");
+                ConfigurationAppStopper.stop(userId, created, affected);
+                return null;
             }
-            validateUserGeneration(userId, created);
-            return null;
         });
     }
 
     /** Remove a generation-scoped app override so the app inherits the group profile again. */
     public static void resetAppProfile(String packageName, int userId, long created) {
         OperationLog.call(TAG, "resetAppProfile", "userId=" + userId + " package=" + packageName, () -> {
-            validateAppProfileTarget(packageName, userId, created);
-            String prefix = APP_PREFIX + packageName + "_" + userId + "_";
-            SharedPreferences.Editor edit = prefs(userId, created).edit();
-            for (String key : PROFILE_KEYS) edit.remove(prefix + key);
-            validateAppProfileTarget(packageName, userId, created);
-            if (!edit.commit()) throw new IllegalStateException("Could not reset app device profile");
-            return null;
+            synchronized (MUTATION_LOCK) {
+                validateAppProfileTarget(packageName, userId, created);
+                Set<String> affected = changedAppTargets(packageName, userId, created, getProfile(userId, created), false);
+                String prefix = APP_PREFIX + packageName + "_" + userId + "_";
+                SharedPreferences.Editor edit = prefs(userId, created).edit();
+                for (String key : PROFILE_KEYS) edit.remove(prefix + key);
+                validateAppProfileTarget(packageName, userId, created);
+                if (!edit.commit()) throw new IllegalStateException("Could not reset app device profile");
+                ConfigurationAppStopper.stop(userId, created, affected);
+                return null;
+            }
         });
+    }
+
+    /** Resolve all impact before committing, so a read failure cannot masquerade as a failed save. */
+    private static Set<String> changedUserTargets(int userId, long created, DeviceSpoofProfile next) {
+        if (next == null) throw new IllegalArgumentException("Device profile is required");
+        DeviceSpoofProfile previous = getProfile(userId, created);
+        if (sameEffectiveProfile(previous, next)) return Collections.emptySet();
+        SharedPreferences settings = prefs(userId, created);
+        Set<String> scope = settings.getStringSet(KEY_SCOPE + userId, null);
+        Set<String> affected = new HashSet<>();
+        for (String packageName : eligiblePackages(userId, created)) {
+            if (scope != null && !scope.contains(packageName)) continue;
+            DeviceSpoofProfile before = readAppProfile(packageName, userId, settings, previous);
+            DeviceSpoofProfile after = readAppProfile(packageName, userId, settings, next);
+            if (!sameEffectiveProfile(before, after)) affected.add(packageName);
+        }
+        return affected;
+    }
+
+    private static Set<String> changedAppTargets(String packageName, int userId, long created,
+                                                 DeviceSpoofProfile next, boolean enableScope) {
+        if (next == null) throw new IllegalArgumentException("Device profile is required");
+        Set<String> scope = prefs(userId, created).getStringSet(KEY_SCOPE + userId, null);
+        boolean enabled = scope == null || scope.contains(packageName);
+        if ((!enabled && enableScope) || (enabled && !sameEffectiveProfile(readAppProfile(packageName, userId, created), next))) {
+            return Collections.singleton(packageName);
+        }
+        return Collections.emptySet();
+    }
+
+    private static boolean sameEffectiveProfile(DeviceSpoofProfile first, DeviceSpoofProfile second) {
+        return TextUtils.equals(first.manufacturer, second.manufacturer)
+                && TextUtils.equals(first.brand, second.brand) && TextUtils.equals(first.model, second.model)
+                && TextUtils.equals(first.device, second.device)
+                && TextUtils.equals(first.effectiveProduct(), second.effectiveProduct())
+                && TextUtils.equals(first.effectiveFingerprint(), second.effectiveFingerprint())
+                && TextUtils.equals(first.serial, second.serial) && TextUtils.equals(first.androidId, second.androidId)
+                && TextUtils.equals(first.imei, second.imei) && TextUtils.equals(first.macAddress, second.macAddress)
+                && TextUtils.equals(first.oaid, second.oaid)
+                && first.simProfile.enabled == second.simProfile.enabled
+                && (!first.simProfile.enabled || first.simProfile.toJson().equals(second.simProfile.toJson()));
+    }
+
+    private static Set<String> eligiblePackages(int userId, long created) {
+        validateUserGeneration(userId, created);
+        if (created == 0L) return Collections.emptySet();
+        final List<ApplicationInfo> installed;
+        try {
+            IBPackageManagerService service = NexBoxCore.getBPackageManager().getService();
+            if (service == null) throw new IllegalStateException("Package service unavailable");
+            installed = service.getInstalledApplications(PackageManager.GET_META_DATA, userId);
+        } catch (RemoteException failure) {
+            throw new IllegalStateException("Could not enumerate device targets", failure);
+        }
+        if (installed == null) throw new IllegalStateException("Device target list unavailable");
+        Set<String> eligible = new HashSet<>();
+        for (ApplicationInfo app : installed) {
+            if (app == null || TextUtils.isEmpty(app.packageName)) throw new IllegalStateException("Incomplete device target metadata");
+            if (!app.packageName.equals(NexBoxCore.getHostPkg()) && !app.packageName.equals("com.nexbox.gallery")
+                    && !XposedModulePolicy.isCandidate(app)) eligible.add(app.packageName);
+        }
+        validateUserGeneration(userId, created);
+        return eligible;
     }
 
     public static void applyToCurrentProcess(int userId) {

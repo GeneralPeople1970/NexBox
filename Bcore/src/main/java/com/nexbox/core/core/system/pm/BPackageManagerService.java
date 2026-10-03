@@ -24,7 +24,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +61,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     private final ComponentResolver mComponentResolver;
     private static final BUserManagerService sUserManager = BUserManagerService.get();
     private final List<PackageMonitor> mPackageMonitors = new ArrayList<>();
+    private final ApplicationLocaleStore mLocaleStore = new ApplicationLocaleStore();
 
     final Map<String, BPackageSettings> mPackages = mSettings.mPackages;
     final Object mInstallLock = new Object();
@@ -76,6 +76,60 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     public static BPackageManagerService get() {
         return sService;
+    }
+
+    @Override
+    public Bundle getApplicationLocaleState(String packageName, int userId) {
+        synchronized (mInstallLock) {
+            BUserInfo user = requireLocaleCaller(packageName, userId, false);
+            return mLocaleStore.read(packageName, userId, user.createTime);
+        }
+    }
+
+    @Override
+    public void setApplicationLocales(String packageName, String languageTags, int userId) {
+        setLocaleState(packageName, languageTags, userId, false);
+    }
+
+    @Override
+    public void setOverrideLocaleConfig(String packageName, String languageTags, int userId) {
+        setLocaleState(packageName, languageTags, userId, true);
+    }
+
+    private void setLocaleState(String packageName, String tags, int userId, boolean override) {
+        long generation;
+        synchronized (mInstallLock) {
+            BUserInfo user = requireLocaleCaller(packageName, userId, true);
+            generation = user.createTime;
+            if (!mLocaleStore.write(packageName, userId, generation, tags, override)) return;
+        }
+        if (!override) BProcessManagerService.get().notifyApplicationLocales(packageName, userId, generation);
+    }
+
+    private BUserInfo requireLocaleCaller(String packageName, int userId, boolean write) {
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        ApplicationInfo target = getApplicationInfo(packageName, 0, userId);
+        if (user == null || TextUtils.isEmpty(packageName) || target == null || !isInstalled(packageName, userId)) {
+            throw new IllegalArgumentException("Locale target is not installed in this profile");
+        }
+        int pid = Binder.getCallingPid();
+        if (pid == android.os.Process.myPid() && Binder.getCallingUid() == NexBoxCore.getHostUid()) return user;
+        ProcessRecord caller = BProcessManagerService.get().findProcessByPid(pid);
+        if (caller == null) {
+            XposedCallerGuard.enforceHostManager();
+            return user;
+        }
+        if (Binder.getCallingUid() != NexBoxCore.getHostUid() || caller.userId != userId
+                || caller.userGeneration != user.createTime || caller.bActivityThread == null
+                || !caller.bActivityThread.asBinder().isBinderAlive()) {
+            throw new SecurityException("Locale request belongs to another user lifetime");
+        }
+        // The project's reported installer is Play. It may read, never change, other apps' locales.
+        boolean installerRead = !write && "com.android.vending".equals(caller.getPackageName());
+        if (caller.buid != target.uid && !installerRead) {
+            throw new SecurityException("Application locale access denied");
+        }
+        return user;
     }
 
     public BPackageManagerService() {
@@ -102,26 +156,57 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return null;
         if (Objects.equals(packageName, NexBoxCore.getHostPkg())) {
             try {
-                return NexBoxCore.getPackageManager().getApplicationInfo(packageName, flags);
+                ApplicationInfo result = NexBoxCore.getPackageManager().getApplicationInfo(packageName, flags);
+                requireQueryUser(userId, user.createTime);
+                return result;
             } catch (PackageManager.NameNotFoundException e) {
                 Slog.e("BPackageManagerService", "Container operation failed", e);
             }
             return null;
         }
-        flags = updateFlags(flags, userId);
-        
+        PackageQueryContext request = new PackageQueryContext(updateFlags(flags, userId), userId, user.createTime);
+        PackageQueryContext.Snapshot snapshot = capturePackageQuery(request, packageName);
+        requireQueryUser(userId, request.userCreateTime);
+        ApplicationInfo result = snapshot == null ? null : PackageManagerCompat.generateApplicationInfo(snapshot, request);
+        requireQueryUser(userId, request.userCreateTime);
+        return result;
+    }
+
+    private PackageQueryContext.Snapshot capturePackageQuery(PackageQueryContext request, String packageName) {
         synchronized (mPackages) {
-            
-            BPackageSettings ps = mPackages.get(packageName);
-            if (ps != null) {
-                BPackage p = ps.pkg;
-                return PackageManagerCompat.generateApplicationInfo(p, flags, ps.readUserState(userId), userId);
-            }
+            BPackageSettings settings = mPackages.get(packageName);
+            return settings == null ? null : request.capture(settings.pkg, settings.readUserState(request.userId));
         }
-        return null;
+    }
+
+    private List<PackageQueryContext.Snapshot> captureInstalledQuery(PackageQueryContext request, boolean hostPackageSpecialCase) {
+        return captureInstalledQuery(request, hostPackageSpecialCase, false);
+    }
+
+    private List<PackageQueryContext.Snapshot> captureInstalledQuery(PackageQueryContext request,
+                                                                    boolean hostPackageSpecialCase, boolean includeHidden) {
+        String hostPackage = NexBoxCore.getHostPkg();
+        synchronized (mPackages) {
+            ArrayList<PackageQueryContext.Snapshot> snapshots = new ArrayList<>(mPackages.size());
+            for (BPackageSettings settings : mPackages.values()) {
+                BPackageUserState state = settings.readUserState(request.userId);
+                boolean hostSpecial = hostPackageSpecialCase && Objects.equals(settings.pkg.packageName, hostPackage);
+                if ((!state.installed || state.hidden && !includeHidden) && !hostSpecial) continue;
+                snapshots.add(request.capture(settings.pkg, state));
+            }
+            return snapshots;
+        }
+    }
+
+    private void requireQueryUser(int userId, long createTime) {
+        BUserInfo current = sUserManager.getUserInfo(userId);
+        if (!PackageQueryContext.matchesUser(userId, createTime, current)) {
+            throw new IllegalStateException("Virtual user changed during package query");
+        }
     }
 
     @Override
@@ -292,103 +377,93 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     private ActivityInfo getActivity(ComponentName component, int flags,
                                      int userId) {
-        flags = updateFlags(flags, userId);
-        synchronized (mPackages) {
-            BPackage.Activity a = mComponentResolver.getActivity(component);
-
-            if (a != null) {
-                BPackageSettings ps = mSettings.mPackages.get(component.getPackageName());
-                if (ps == null) return null;
-                return PackageManagerCompat.generateActivityInfo(a, flags, ps.readUserState(userId), userId);
-            }
-        }
-        return null;
+        return queryActivityInfo(component, updateFlags(flags, userId), userId, false);
     }
 
     @Override
     public PackageInfo getPackageInfo(String packageName, int flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return null;
         if (Objects.equals(packageName, NexBoxCore.getHostPkg())) {
             try {
-                return NexBoxCore.getPackageManager().getPackageInfo(packageName, flags);
+                PackageInfo result = NexBoxCore.getPackageManager().getPackageInfo(packageName, flags);
+                requireQueryUser(userId, user.createTime);
+                return result;
             } catch (PackageManager.NameNotFoundException e) {
                 Slog.e("BPackageManagerService", "Container operation failed", e);
             }
             return null;
         }
 
-        flags = updateFlags(flags, userId);
-        BPackageSettings ps = null;
-        
-        synchronized (mPackages) {
-            
-            ps = mPackages.get(packageName);
-        }
-        if (ps != null) {
-            return PackageManagerCompat.generatePackageInfo(ps, flags, ps.readUserState(userId), userId);
-        }
-        return null;
+        PackageQueryContext request = new PackageQueryContext(updateFlags(flags, userId), userId, user.createTime);
+        PackageQueryContext.Snapshot snapshot = capturePackageQuery(request, packageName);
+        requireQueryUser(userId, request.userCreateTime);
+        PackageInfo result = snapshot == null ? null : PackageManagerCompat.generatePackageInfo(snapshot, request);
+        requireQueryUser(userId, request.userCreateTime);
+        return result;
     }
 
     @Override
     public ServiceInfo getServiceInfo(ComponentName component, int flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return null;
+        PackageQueryContext request = new PackageQueryContext(flags, userId, user.createTime);
+        final BPackage.Service service;
+        final PackageQueryContext.Snapshot snapshot;
         synchronized (mPackages) {
-            BPackage.Service s = mComponentResolver.getService(component);
-            if (s != null) {
-                BPackageSettings ps = mPackages.get(component.getPackageName());
-                if (ps == null) return null;
-                return PackageManagerCompat.generateServiceInfo(
-                        s, flags, ps.readUserState(userId), userId);
-            }
+            service = mComponentResolver.getService(component);
+            BPackageSettings settings = mPackages.get(component.getPackageName());
+            if (service == null || settings == null) return null;
+            snapshot = request.capture(service.owner, settings.readUserState(userId));
         }
-        return null;
+        ServiceInfo result = PackageManagerCompat.generateServiceInfo(service, snapshot, request);
+        requireQueryUser(userId, request.userCreateTime);
+        return result;
     }
 
     @Override
     public ActivityInfo getReceiverInfo(ComponentName component, int flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
-        synchronized (mPackages) {
-            BPackage.Activity a = mComponentResolver.getReceiver(component);
-            if (a != null) {
-                BPackageSettings ps = mPackages.get(component.getPackageName());
-                if (ps == null) return null;
-                return PackageManagerCompat.generateActivityInfo(
-                        a, flags, ps.readUserState(userId), userId);
-            }
-        }
-        return null;
+        return queryActivityInfo(component, flags, userId, true);
     }
 
     @Override
     public ActivityInfo getActivityInfo(ComponentName component, int flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
-        synchronized (mPackages) {
-            BPackage.Activity a = mComponentResolver.getActivity(component);
+        return queryActivityInfo(component, flags, userId, false);
+    }
 
-            if (a != null) {
-                BPackageSettings ps = mPackages.get(component.getPackageName());
-                if (ps == null) return null;
-                return PackageManagerCompat.generateActivityInfo(
-                        a, flags, ps.readUserState(userId), userId);
-            }
+    private ActivityInfo queryActivityInfo(ComponentName component, int flags, int userId, boolean receiver) {
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return null;
+        PackageQueryContext request = new PackageQueryContext(flags, userId, user.createTime);
+        final BPackage.Activity activity;
+        final PackageQueryContext.Snapshot snapshot;
+        synchronized (mPackages) {
+            activity = receiver ? mComponentResolver.getReceiver(component) : mComponentResolver.getActivity(component);
+            BPackageSettings settings = mPackages.get(component.getPackageName());
+            if (activity == null || settings == null) return null;
+            snapshot = request.capture(activity.owner, settings.readUserState(userId));
         }
-        return null;
+        ActivityInfo result = PackageManagerCompat.generateActivityInfo(activity, snapshot, request);
+        requireQueryUser(userId, request.userCreateTime);
+        return result;
     }
 
     @Override
     public ProviderInfo getProviderInfo(ComponentName component, int flags, int userId) {
-        if (!sUserManager.exists(userId)) return null;
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return null;
+        PackageQueryContext request = new PackageQueryContext(flags, userId, user.createTime);
+        final BPackage.Provider provider;
+        final PackageQueryContext.Snapshot snapshot;
         synchronized (mPackages) {
-            BPackage.Provider p = mComponentResolver.getProvider(component);
-            if (p != null) {
-                BPackageSettings ps = mPackages.get(component.getPackageName());
-                if (ps == null) return null;
-                return PackageManagerCompat.generateProviderInfo(
-                        p, flags, ps.readUserState(userId), userId);
-            }
+            provider = mComponentResolver.getProvider(component);
+            BPackageSettings settings = mPackages.get(component.getPackageName());
+            if (provider == null || settings == null) return null;
+            snapshot = request.capture(provider.owner, settings.readUserState(userId));
         }
-        return null;
+        ProviderInfo result = PackageManagerCompat.generateProviderInfo(provider, snapshot, request);
+        requireQueryUser(userId, request.userCreateTime);
+        return result;
     }
 
     @Override
@@ -398,58 +473,40 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public List<PackageInfo> getInstalledPackages(int flags, int userId) {
-        final int callingUid = Binder.getCallingUid();
-
-
-
-        if (!sUserManager.exists(userId)) return Collections.emptyList();
-
-        
-        synchronized (mPackages) {
-            ArrayList<PackageInfo> list;
-            list = new ArrayList<>(mPackages.size());
-            for (BPackageSettings ps : mPackages.values()) {
-
-
-
-
-
-
-                PackageInfo pi = getPackageInfo(ps.pkg.packageName, flags, userId);
-                if (pi != null) {
-                    list.add(pi);
-                }
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return Collections.emptyList();
+        PackageQueryContext request = new PackageQueryContext(updateFlags(flags, userId), userId, user.createTime);
+        List<PackageQueryContext.Snapshot> snapshots = captureInstalledQuery(request, true);
+        requireQueryUser(userId, request.userCreateTime);
+        ArrayList<PackageInfo> result = new ArrayList<>(snapshots.size());
+        for (PackageQueryContext.Snapshot snapshot : snapshots) {
+            PackageInfo info;
+            if (Objects.equals(snapshot.code.packageName, NexBoxCore.getHostPkg())) {
+                try { info = NexBoxCore.getPackageManager().getPackageInfo(snapshot.code.packageName, flags); }
+                catch (PackageManager.NameNotFoundException missing) { info = null; }
+            } else {
+                info = PackageManagerCompat.generatePackageInfo(snapshot, request);
             }
-            return new ArrayList<>(list);
+            if (info != null) result.add(info);
         }
+        requireQueryUser(userId, request.userCreateTime);
+        return result;
     }
 
     private List<ApplicationInfo> getInstalledApplicationsListInternal(int flags, int userId,
                                                                        int callingUid) {
-        if (!sUserManager.exists(userId)) return Collections.emptyList();
-
-        
-        synchronized (mPackages) {
-            ArrayList<ApplicationInfo> list;
-            list = new ArrayList<>(mPackages.size());
-            Collection<BPackageSettings> packageSettings = mPackages.values();
-            for (BPackageSettings ps : packageSettings) {
-
-
-
-
-
-
-
-
-                ApplicationInfo ai = PackageManagerCompat.generateApplicationInfo(ps.pkg, flags,
-                        ps.readUserState(userId), userId);
-                if (ai != null) {
-                    list.add(ai);
-                }
-            }
-            return list;
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return Collections.emptyList();
+        PackageQueryContext request = new PackageQueryContext(flags, userId, user.createTime);
+        List<PackageQueryContext.Snapshot> snapshots = captureInstalledQuery(request, false);
+        requireQueryUser(userId, request.userCreateTime);
+        ArrayList<ApplicationInfo> result = new ArrayList<>(snapshots.size());
+        for (PackageQueryContext.Snapshot snapshot : snapshots) {
+            ApplicationInfo application = PackageManagerCompat.generateApplicationInfo(snapshot, request);
+            if (application != null) result.add(application);
         }
+        requireQueryUser(userId, request.userCreateTime);
+        return result;
     }
 
     @Override
@@ -566,7 +623,33 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     public InstallResult installPackageAsUserIfMatches(String file, InstallOption option, int userId,
                                                       long expectedUserCreateTime, String expectedPackageName) {
         XposedCallerGuard.enforceHostManager();
+        return installPackageAsUserIfMatches(file, option, userId, expectedUserCreateTime,
+                expectedPackageName, null);
+    }
+
+    @Override
+    public IBCloneInstallSession prepareCloneInstall(String source, InstallOption option,
+                                                     android.os.IBinder owner) {
+        XposedCallerGuard.enforceHostManager();
+        if (option == null || owner == null || TextUtils.isEmpty(source)) {
+            throw new IllegalArgumentException("A source, options and live owner are required");
+        }
+        return CloneInstallSession.prepare(this, source, option, owner);
+    }
+
+    InstallResult commitPreparedClone(PreparedCloneSource source, int userId, long expectedCreateTime) {
+        return installPackageAsUserIfMatches(source.baseApk.getPath(), source.installOption(), userId,
+                expectedCreateTime, source.packageName, source);
+    }
+
+    private InstallResult installPackageAsUserIfMatches(String file, InstallOption option, int userId,
+                                                       long expectedUserCreateTime, String expectedPackageName,
+                                                       PreparedCloneSource preparedSource) {
         synchronized (mInstallLock) {
+            if (preparedSource != null) {
+                try { preparedSource.checkActive(); }
+                catch (IOException cancelled) { return new InstallResult().installError(expectedPackageName, cancelled.getMessage()); }
+            }
             BUserInfo before;
             synchronized (sUserManager.mUserLock) { before = sUserManager.getUserInfo(userId); }
             String error = InstallRequestPolicy.targetError(userId, expectedUserCreateTime,
@@ -577,7 +660,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
             // Creation/deletion share mInstallLock. Identity cannot change while parsing,
             // committing and issuing the receipt, without holding mUserLock across slow I/O.
-            InstallResult result = installPackageAsUserLocked(file, option, userId, expectedPackageName);
+            InstallResult result = installPackageAsUserLocked(file, option, userId, expectedPackageName, preparedSource);
             BUserInfo after = sUserManager.getUserInfo(userId);
             if (result.success) {
                 if (after == null || after.createTime <= 0
@@ -608,6 +691,16 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             // gates automatic pruning as well as failed-import cleanup.
             if (!mSettings.lifecycleMetadataReadable()) return true;
             return InstallRequestPolicy.hasInstalledPackages(mPackages.values(), userId);
+        }
+    }
+
+    /** Display-only summary. The deletion/pruning guard above deliberately keeps its raw semantics. */
+    public java.util.Set<Integer> getCloneGroupUserIds() {
+        synchronized (mPackages) {
+            mSettings.requireLifecycleMetadataReadable();
+            return CloneGroupSummary.populatedUsers(mPackages, packageName ->
+                    !packageName.equals(NexBoxCore.getHostPkg()) && !packageName.equals("com.nexbox.gallery")
+                            && !com.nexbox.core.core.env.AppSystemEnv.isBlackPackage(packageName));
         }
     }
 
@@ -659,42 +752,53 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     /** Defensive internal snapshot, with no host split fallback or caller-supplied paths. */
     public PackageInfo getInstalledPackageSnapshot(String packageName, int userId) {
-        if (userId < 0 || !sUserManager.exists(userId)) return null;
-        synchronized (mPackages) {
-            BPackageSettings ps = mPackages.get(packageName);
-            if (ps == null || !ps.getInstalled(userId) || ps.pkg.applicationInfo == null) return null;
-            PackageInfo info = new PackageInfo();
-            info.packageName = ps.pkg.packageName;
-            info.versionName = ps.pkg.mVersionName;
-            info.setLongVersionCode(ps.pkg.getLongVersionCode());
-            ApplicationInfo application = new ApplicationInfo(ps.pkg.applicationInfo);
-            application.packageName = ps.pkg.packageName;
-            application.sourceDir = ps.pkg.baseCodePath;
-            application.publicSourceDir = ps.pkg.baseCodePath;
-            application.splitSourceDirs = application.splitSourceDirs == null ? null : application.splitSourceDirs.clone();
-            application.splitPublicSourceDirs = application.splitSourceDirs == null ? null : application.splitSourceDirs.clone();
-            application.splitNames = application.splitNames == null ? null : application.splitNames.clone();
-            application.metaData = ps.pkg.mAppMetaData == null ? null : new Bundle(ps.pkg.mAppMetaData);
-            application.dataDir = BEnvironment.getDataDir(packageName, userId).getAbsolutePath();
-            application.deviceProtectedDataDir = BEnvironment.getDeDataDir(packageName, userId).getAbsolutePath();
-            application.uid = BUserHandle.getUid(userId, ps.appId);
-            if (!ps.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-                PackageUpdateStore.configureNativeLibraryPaths(ps.pkg, application);
-            }
-            info.applicationInfo = application;
-            return info;
+        if (userId < 0) return null;
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return null;
+        PackageQueryContext request = PackageQueryContext.raw(PackageManager.GET_META_DATA, userId, user.createTime);
+        PackageQueryContext.Snapshot snapshot = capturePackageQuery(request, packageName);
+        requireQueryUser(userId, request.userCreateTime);
+        PackageInfo result = snapshot == null ? null : generateInstalledSnapshot(snapshot, userId);
+        requireQueryUser(userId, request.userCreateTime);
+        return result;
+    }
+
+    private PackageInfo generateInstalledSnapshot(PackageQueryContext.Snapshot snapshot, int userId) {
+        if (!snapshot.state.installed || snapshot.application == null) return null;
+        BPackage code = snapshot.code;
+        PackageInfo info = new PackageInfo();
+        info.packageName = code.packageName;
+        info.versionName = code.mVersionName;
+        info.setLongVersionCode(code.getLongVersionCode());
+        ApplicationInfo application = PackageQueryContext.copyApplication(snapshot.application);
+        application.packageName = code.packageName;
+        application.sourceDir = code.baseCodePath;
+        application.publicSourceDir = code.baseCodePath;
+        application.splitPublicSourceDirs = application.splitSourceDirs == null ? null : application.splitSourceDirs.clone();
+        application.metaData = snapshot.appMetadata == null ? null : new Bundle(snapshot.appMetadata);
+        application.dataDir = BEnvironment.getDataDir(code.packageName, userId).getAbsolutePath();
+        application.deviceProtectedDataDir = BEnvironment.getDeDataDir(code.packageName, userId).getAbsolutePath();
+        application.uid = BUserHandle.getUid(userId, snapshot.appId);
+        if (!snapshot.systemInstall) {
+            PackageUpdateStore.configureNativeLibraryPaths(code, application);
         }
+        info.applicationInfo = application;
+        return info;
     }
 
     public List<PackageInfo> getInstalledPackageSnapshots(int userId) {
-        if (userId < 0 || !sUserManager.exists(userId)) return Collections.emptyList();
-        List<String> names;
-        synchronized (mPackages) { names = new ArrayList<>(mPackages.keySet()); }
-        ArrayList<PackageInfo> result = new ArrayList<>();
-        for (String name : names) {
-            PackageInfo snapshot = getInstalledPackageSnapshot(name, userId);
-            if (snapshot != null) result.add(snapshot);
+        if (userId < 0) return Collections.emptyList();
+        BUserInfo user = sUserManager.getUserInfo(userId);
+        if (user == null) return Collections.emptyList();
+        PackageQueryContext request = PackageQueryContext.raw(PackageManager.GET_META_DATA, userId, user.createTime);
+        List<PackageQueryContext.Snapshot> snapshots = captureInstalledQuery(request, false, true);
+        requireQueryUser(userId, request.userCreateTime);
+        ArrayList<PackageInfo> result = new ArrayList<>(snapshots.size());
+        for (PackageQueryContext.Snapshot snapshot : snapshots) {
+            PackageInfo info = generateInstalledSnapshot(snapshot, userId);
+            if (info != null) result.add(info);
         }
+        requireQueryUser(userId, request.userCreateTime);
         return result;
     }
 
@@ -732,6 +836,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         // Process initialization also queries package state: do not kill while holding
         // mPackages, which would invert package/process lock order.
         GuestPackageInstallerService.get().removeOwnerSessions(userId, packageName);
+        com.nexbox.core.core.system.am.VirtualPendingIntents.removeOwner(userId, packageName);
+        com.nexbox.core.media.PrivateDocuments.removeOwner(userId, packageName);
         BProcessManagerService.get().killPackageAsUser(packageName, userId);
         int status = BPackageInstallerService.get().uninstallPackageAsUser(settings, removeApp, userId);
         if (status != 0) throw new IllegalStateException("Could not remove package data");
@@ -800,6 +906,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             if (settings == null || !settings.getInstalled(userId) || !sUserManager.exists(userId)) return false;
         }
         GuestPackageInstallerService.get().removeOwnerSessions(userId, packageName);
+        com.nexbox.core.core.system.am.VirtualPendingIntents.removeOwner(userId, packageName);
+        com.nexbox.core.media.PrivateDocuments.removeOwner(userId, packageName);
         BProcessManagerService.get().killPackageAsUser(packageName, userId);
         return BPackageInstallerService.get().clearPackage(settings, userId) == 0;
     }
@@ -818,8 +926,24 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 BPackageSettings settings = mPackages.get(packageName);
                 if (settings == null || !settings.getInstalled(userId)) return false;
             }
-            BProcessManagerService.get().killPackageAsUser(packageName, userId);
-            return true;
+            return BProcessManagerService.get().stopPackagesIfMatches(
+                    java.util.Collections.singletonList(packageName), userId, expectedUserCreateTime);
+        }
+    }
+
+    /** Configuration updates provide the complete scope so shared processes can be checked atomically. */
+    @Override
+    public boolean stopPackagesIfMatches(List<String> packageNames, int userId, long expectedUserCreateTime) {
+        XposedCallerGuard.enforceHostManager();
+        synchronized (mInstallLock) {
+            if (!matchesExistingUser(userId, expectedUserCreateTime) || packageNames == null) return false;
+            List<String> targets = new ArrayList<>(new java.util.LinkedHashSet<>(packageNames));
+            for (String packageName : targets) {
+                if (packageName == null || packageName.equals(NexBoxCore.getHostPkg())) return false;
+                ApplicationInfo app = getApplicationInfo(packageName, PackageManager.GET_META_DATA, userId);
+                if (app == null) return false;
+            }
+            return BProcessManagerService.get().stopPackagesIfMatches(targets, userId, expectedUserCreateTime);
         }
     }
 
@@ -915,6 +1039,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     private InstallResult installPackageAsUserLocked(String file, InstallOption option, int userId,
                                                      String expectedPackageName) {
+        return installPackageAsUserLocked(file, option, userId, expectedPackageName, null);
+    }
+
+    private InstallResult installPackageAsUserLocked(String file, InstallOption option, int userId,
+                                                     String expectedPackageName, PreparedCloneSource preparedSource) {
         long l = System.currentTimeMillis();
         InstallResult result = new InstallResult();
         File apkFile = null;
@@ -965,7 +1094,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
             stage = "sourceInspect";
             File parseSource = stagedFile;
-            if (ApkSourcePolicy.isApksBundle(stagedFile)) {
+            if (preparedSource != null) {
+                preparedSource.verifyUnchanged();
+                apkFile = preparedSource.baseApk;
+                parseSource = preparedSource.parseSource;
+            } else if (ApkSourcePolicy.isApksBundle(stagedFile)) {
                 if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
                     return result.installError("An installed-package source must be the host package's APK, not an APK bundle");
                 }
@@ -1010,6 +1143,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                         sUserManager.exists(userId) && isPackageInstalledRaw(result.packageName, userId));
                 if (error != null) return result.installError(error);
                 // Validate the package before allocating a new user or changing shared APKs.
+                if (preparedSource != null) preparedSource.checkActive();
                 if (!sUserManager.exists(userId)) sUserManager.createUser(userId);
                 if (!sUserManager.exists(userId)) return result.installError("Could not create the target virtual user");
             }
@@ -1025,9 +1159,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     return result.installError(aPackage.packageName,
                             "The source APK no longer matches the host installation; select the app again");
                 }
+                if (preparedSource != null) preparedSource.verifyInstalledSource(installedSource.applicationInfo);
                 aPackage.applicationInfo = installedSource.applicationInfo;
             }
             if (option.isFlag(InstallOption.FLAG_SYSTEM) && expectedPackageName != null) {
+                if (preparedSource != null) preparedSource.checkActive();
                 BPackageSettings shared;
                 synchronized (mPackages) { shared = mPackages.get(packageName); }
                 if (shared != null && !shared.getInstalled(userId)) {
@@ -1038,6 +1174,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     return installExistingPackageAsUser(packageName, userId);
                 }
             }
+            if (preparedSource != null) preparedSource.checkActive();
             BPackageSettings bPackageSettings = mSettings.getPackageLPw(aPackage.packageName, aPackage, option);
 
             
@@ -1074,7 +1211,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 }
             }
             Slog.i(TAG, "action=import stage=installed package=" + aPackage.packageName
-                    + " splits=" + (preparedBundle == null ? 0 : preparedBundle.splitCount)
+                    + " splits=" + (preparedSource != null ? preparedSource.splitCount
+                            : preparedBundle == null ? 0 : preparedBundle.splitCount)
                     + " installer=com.android.vending");
             onPackageInstalled(bPackageSettings.pkg.packageName, userId);
             return result.installSuccess(aPackage.packageName);
@@ -1247,6 +1385,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     }
 
     void onPackageUninstalled(String packageName, boolean isRemove, int userId) {
+        com.nexbox.core.core.system.am.VirtualPendingIntents.removeOwner(userId, packageName);
+        com.nexbox.core.media.PrivateDocuments.removeOwner(userId, packageName);
         for (PackageMonitor packageMonitor : mPackageMonitors) {
             packageMonitor.onPackageUninstalled(packageName, isRemove, userId);
         }

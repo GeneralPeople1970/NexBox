@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -27,9 +28,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.NavBackStackEntry
@@ -41,7 +44,7 @@ import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.Button
 import com.nexbox.app.ui.components.CircularProgressIndicator
-import com.nexbox.app.ui.components.LinearProgressIndicator
+import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxNavRow
 import com.nexbox.app.ui.components.NexBoxTopAppBar
@@ -61,6 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.core.utils.ConfigurationStopException
 
 private enum class DeviceEditorPage { MAIN, PARAMETERS, SIM, SCOPE }
 
@@ -92,11 +96,17 @@ fun DeviceSpoofingScreen(
     var error by rememberSaveable(userId, packageName) { mutableStateOf<Int?>(null) }
     var validationAttempted by rememberSaveable(userId, packageName) { mutableStateOf(false) }
     var busy by remember(userId, packageName) { mutableStateOf(false) }
+    var randomizing by remember(userId, packageName) { mutableStateOf(false) }
+    var stopFailure by remember(userId, packageName) { mutableStateOf<ConfigurationStopException?>(null) }
     var loadAttempt by remember(userId, packageName) { mutableStateOf(0) }
     var generation by rememberSaveable(userId, packageName) { mutableStateOf<Long?>(expectedGeneration) }
     val mainScroll = rememberScrollState()
     val detailScroll = rememberScrollState()
     val simScroll = rememberScrollState()
+
+    fun edit(next: DeviceProfileDraft) {
+        draft = next.copy(inheritGlobal = false)
+    }
 
     LaunchedEffect(userId, packageName, expectedGeneration, loadAttempt) {
         busy = true
@@ -156,7 +166,7 @@ fun DeviceSpoofingScreen(
     fun save(leaveAfterSave: Boolean = false) {
         val current = draft ?: return
         if (busy) return
-        val invalid = current.validationError()
+        val invalid = if (current.inheritGlobal) null else current.validationError()
         if (invalid != null) {
             NexLog.w("DeviceProfile", "action=saveEditor rejected=invalid_profile userId=$userId fieldResource=$invalid")
             error = null
@@ -176,14 +186,22 @@ fun DeviceSpoofingScreen(
         error = null
         scope.launch {
             try {
+                var stoppingFailure: ConfigurationStopException? = null
                 val profile = withContext(Dispatchers.IO) {
                     synchronized(UsersRepository.mutationLock) {
                         val created = checkNotNull(generation)
                         CloneInstallCoordinator.validateTarget(CloneTarget(userId, created))
-                        current.toProfile(userId).also {
-                            if (packageName == null) DeviceSpoofManager.saveUserProfile(userId, created, it)
-                            else DeviceSpoofManager.saveAppProfile(packageName, userId, created, it)
+                        val accepted = if (packageName != null && current.inheritGlobal)
+                            DeviceSpoofManager.getProfile(userId, created) else current.toProfile(userId)
+                        try {
+                            if (packageName != null && current.inheritGlobal) {
+                                DeviceSpoofManager.resetAppProfile(packageName, userId, created)
+                            } else if (packageName == null) DeviceSpoofManager.saveUserProfile(userId, created, accepted)
+                            else DeviceSpoofManager.saveAppProfile(packageName, userId, created, accepted)
+                        } catch (failure: ConfigurationStopException) {
+                            stoppingFailure = failure
                         }
+                        accepted
                     }
                 }
                 val accepted = DeviceProfileDraft(profile)
@@ -192,7 +210,8 @@ fun DeviceSpoofingScreen(
                 detailCheckpoint = accepted
                 confirmLeave = false
                 validationAttempted = false
-                if (leaveAfterSave) leavePage()
+                stopFailure = stoppingFailure
+                if (leaveAfterSave && stoppingFailure == null) leavePage()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -213,6 +232,7 @@ fun DeviceSpoofingScreen(
             return
         }
         busy = true
+        randomizing = true
         error = null
         scope.launch {
             try {
@@ -228,22 +248,47 @@ fun DeviceSpoofingScreen(
                     }
                     when (page) {
                         DeviceEditorPage.SIM -> current.withSim(current.base.simProfile.randomizedCards())
-                        DeviceEditorPage.PARAMETERS -> current.copy(
-                            serial = DeviceSpoofManager.generateRandomSerial(),
-                            imei = DeviceSpoofManager.generateRandomImei(),
-                            macAddress = DeviceSpoofManager.generateRandomMac(),
-                            oaid = DeviceSpoofManager.generateRandomOaid()
-                        )
-                        else -> DeviceProfileDraft(DeviceSpoofManager.randomizeAll(current.toProfile(userId)))
+                        else -> DeviceProfileDraft(DeviceSpoofManager.randomizeAll(current.toProfile(userId))
+                            .withSimProfile(current.base.simProfile))
                     }
                 }
-                draft = randomized
+                edit(randomized)
                 NexLog.i("DeviceProfile", "action=randomize userId=$userId page=$page draftOnly=true")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 NexLog.e("DeviceProfile", "action=randomizeAll userId=$userId", failure)
                 error = R.string.device_profile_random_failed
+            } finally {
+                randomizing = false
+                busy = false
+            }
+        }
+    }
+
+    fun restoreGlobal() {
+        if (packageName == null || busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                draft = withContext(Dispatchers.IO) {
+                    synchronized(UsersRepository.mutationLock) {
+                        val created = checkNotNull(generation)
+                        CloneInstallCoordinator.validateTarget(CloneTarget(userId, created))
+                        check(DeviceSpoofManager.isEligibleScopeTarget(packageName, userId)) {
+                            "Device profile app is no longer available"
+                        }
+                        DeviceProfileDraft(DeviceSpoofManager.getProfile(userId, created), inheritGlobal = true)
+                    }
+                }
+                validationAttempted = false
+                NexLog.i("DeviceProfile", "action=resetEditor userId=$userId inheritGlobal=true draftOnly=true")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = R.string.device_profile_load_failed
+                NexLog.e("DeviceProfile", "action=resetEditor userId=$userId", failure)
             } finally {
                 busy = false
             }
@@ -260,7 +305,7 @@ fun DeviceSpoofingScreen(
                 } else {
                     val checkpoint = if (editorPage != DeviceEditorPage.MAIN) detailCheckpoint else saved
                     val dirty = draft?.let { !it.sameValues(checkpoint) } == true
-                    NexBoxBackGuard(blocked = busy || dirty, allowPreview = !busy, onBlocked = { requestBack(entry) })
+                    NexBoxBackGuard(blocked = busy || dirty, allowPreview = !busy && !dirty, onBlocked = { requestBack(entry) })
                     Scaffold(topBar = {
                         NexBoxTopAppBar(
                             title = if (editorPage == DeviceEditorPage.MAIN && !appLabel.isNullOrBlank()) appLabel else stringResource(when (editorPage) {
@@ -293,16 +338,15 @@ fun DeviceSpoofingScreen(
                                     .padding(NexBoxSpacing.screenPadding),
                                 verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
                             ) {
-                                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 if (editorPage == DeviceEditorPage.MAIN) {
                                     DeviceValueField(stringResource(R.string.device_manufacturer_label), current.manufacturer, !busy) {
-                                        draft = current.copy(manufacturer = it)
+                                        edit(current.copy(manufacturer = it))
                                     }
                                     DeviceValueField(stringResource(R.string.device_model_label), current.model, !busy) {
-                                        draft = current.copy(model = it)
+                                        edit(current.copy(model = it))
                                     }
                                     DeviceValueField(stringResource(R.string.device_spoofing_android_id), current.androidId, !busy) {
-                                        draft = current.copy(androidId = it)
+                                        edit(current.copy(androidId = it))
                                     }
                                 }
 
@@ -314,18 +358,18 @@ fun DeviceSpoofingScreen(
                                     DeviceValueField(stringResource(R.string.device_fingerprint), build.effectiveFingerprint(),
                                         readOnly = true, singleLine = false)
                                     DeviceValueField(stringResource(R.string.device_serial), current.serial, !busy) {
-                                        draft = current.copy(serial = it)
+                                        edit(current.copy(serial = it))
                                     }
                                     DeviceValueField("IMEI", current.imei, !busy, keyboardType = KeyboardType.Number) {
-                                        draft = current.copy(imei = it)
+                                        edit(current.copy(imei = it))
                                     }
                                     DeviceValueField(stringResource(R.string.device_mac), current.macAddress, !busy) {
-                                        draft = current.copy(macAddress = it)
+                                        edit(current.copy(macAddress = it))
                                     }
-                                    DeviceValueField("OAID", current.oaid, !busy) { draft = current.copy(oaid = it) }
+                                    DeviceValueField("OAID", current.oaid, !busy) { edit(current.copy(oaid = it)) }
                                 } else if (editorPage == DeviceEditorPage.SIM) {
-                                    SimProfileEditor(current.base.simProfile, enabled = !busy) { draft = current.withSim(it) }
-                                } else {
+                                    SimProfileEditor(current.base.simProfile, enabled = !busy) { edit(current.withSim(it)) }
+                                } else if (editorPage == DeviceEditorPage.MAIN) {
                                     NexBoxCard {
                                         NexBoxNavRow(Icons.Default.SimCard, stringResource(R.string.device_sim_cards), onClick = {
                                             if (!busy) {
@@ -358,21 +402,28 @@ fun DeviceSpoofingScreen(
                                 }?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)) {
                                     OutlinedButton(onClick = ::randomize, enabled = !busy, modifier = Modifier.weight(1f)) {
-                                        Text(stringResource(R.string.device_randomize_ids))
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (randomizing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            Text(stringResource(R.string.device_randomize_ids),
+                                                modifier = Modifier.alpha(if (randomizing) 0f else 1f))
+                                        }
                                     }
                                     OutlinedButton(onClick = {
-                                        defaults?.let {
-                                            draft = when (editorPage) {
+                                        if (packageName != null && editorPage != DeviceEditorPage.SIM) {
+                                            restoreGlobal()
+                                        } else defaults?.let {
+                                            edit(when (editorPage) {
                                                 DeviceEditorPage.SIM -> current.withSim(it.base.simProfile)
                                                 DeviceEditorPage.PARAMETERS -> current.copy(serial = it.serial, imei = it.imei,
                                                     macAddress = it.macAddress, oaid = it.oaid)
                                                 else -> it
-                                            }
+                                            })
                                             error = null
                                             NexLog.i("DeviceProfile", "action=resetEditor userId=$userId draftOnly=true")
                                         }
                                     }, enabled = !busy && defaults != null, modifier = Modifier.weight(1f)) {
-                                        Text(stringResource(R.string.device_spoofing_reset_to_default))
+                                        Text(stringResource(if (packageName != null && editorPage != DeviceEditorPage.SIM)
+                                            R.string.device_restore_global else R.string.device_spoofing_reset_to_default))
                                     }
                                 }
                                 Button(onClick = { save() }, enabled = !busy && !current.sameValues(saved),
@@ -387,6 +438,8 @@ fun DeviceSpoofingScreen(
             }
         }
     }
+
+    ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
 
     if (confirmLeave) AlertDialog(
         onDismissRequest = { if (!busy) confirmLeave = false },

@@ -4,8 +4,6 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.Intent
 import android.database.ContentObserver
-import android.graphics.Bitmap
-import android.media.ThumbnailUtils
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,7 +11,6 @@ import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +31,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,15 +40,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.LinearProgressIndicator
@@ -69,7 +62,6 @@ import com.nexbox.app.util.NexLog
 import com.nexbox.core.media.NexBoxMediaEntry
 import com.nexbox.core.media.NexBoxMediaContract
 import com.nexbox.core.media.NexBoxMediaStore
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,6 +72,11 @@ class NexBoxMediaPickerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setResult(RESULT_CANCELED)
+        if (intent.getBooleanExtra("nexbox.unsupportedDocument", false)) {
+            android.widget.Toast.makeText(this, R.string.gallery_document_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
         val mimeTypes = intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList()
             ?: listOfNotNull(intent.type)
         if (mimeTypes.isEmpty() || mimeTypes.any { !isVisualMime(it) }) {
@@ -223,7 +220,7 @@ private fun MediaPicker(
                                 }
                             }) {
                                 Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                                    PickerThumbnail(entry, Modifier.fillMaxSize())
+                                    GalleryThumbnail(entry, Modifier.fillMaxSize())
                                     if (entry.isVideo) Icon(Icons.Default.PlayArrow,
                                         stringResource(R.string.nexbox_gallery_video_badge),
                                         Modifier.align(Alignment.BottomEnd).padding(NexBoxSpacing.sm), tint = Color.White)
@@ -238,27 +235,4 @@ private fun MediaPicker(
             }
         }
     }
-}
-
-@Composable
-private fun PickerThumbnail(entry: NexBoxMediaEntry, modifier: Modifier) {
-    if (!entry.isVideo) {
-        AsyncImage(model = File(entry.filePath), contentDescription = entry.displayName,
-            modifier = modifier, contentScale = ContentScale.Crop)
-        return
-    }
-    val thumbnail by produceState<Bitmap?>(null, entry.filePath, entry.dateModified, entry.size) {
-        value = withContext(Dispatchers.IO) {
-            try {
-                @Suppress("DEPRECATION")
-                ThumbnailUtils.createVideoThumbnail(entry.filePath, MediaStore.Images.Thumbnails.MINI_KIND)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                NexLog.w("GalleryPicker", "action=thumbnail reason=${failure.javaClass.simpleName}")
-                null
-            }
-        }
-    }
-    thumbnail?.let { Image(it.asImageBitmap(), entry.displayName, modifier, contentScale = ContentScale.Crop) }
 }

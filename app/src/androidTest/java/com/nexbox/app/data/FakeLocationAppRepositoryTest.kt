@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.nexbox.core.fake.frameworks.BLocationManager
+import com.nexbox.core.entity.location.BLocation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -207,6 +208,64 @@ class FakeLocationAppRepositoryTest {
         assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, SECOND).pattern)
     }
 
+    @Test fun rockerUsesOneMetadataFreeSnapshotAndOneBatchWithoutStoppingTargets() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        fixture.backend.snapshotReads = 0
+        fixture.backend.batchWrites = 0
+        fixture.backend.stopped.clear()
+
+        assertTrue(fixture.repository.moveRocker(USER, GENERATION, FIRST, 90f, 2f))
+
+        assertEquals(1, fixture.backend.snapshotReads)
+        assertEquals(1, fixture.backend.batchWrites)
+        assertEquals(0, fixture.backend.scopeLoads)
+        assertTrue(fixture.backend.stopped.isEmpty())
+        assertEquals(fixture.backend.read(USER, FIRST), fixture.backend.read(USER, SECOND))
+        assertFalse(fixture.store.read(USER, GENERATION).point == GROUP_POINT)
+    }
+
+    @Test fun independentRockerMotionPreservesGroupAndOtherApplications() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        assertTrue(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+        fixture.backend.writes.clear()
+        fixture.backend.stopped.clear()
+
+        assertTrue(fixture.repository.moveRocker(USER, GENERATION, FIRST, 180f, 2f))
+
+        assertEquals(listOf(FIRST), fixture.backend.writes)
+        assertEquals(GROUP_POINT, fixture.store.read(USER, GENERATION).point)
+        assertEquals(own(GROUP_POINT), fixture.backend.read(USER, SECOND))
+        assertTrue(fixture.backend.stopped.isEmpty())
+    }
+
+    @Test fun changingGroupPositionStopsOnlyTheInheritedTarget() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        assertTrue(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
+        fixture.backend.stopped.clear()
+
+        assertEquals(2, fixture.repository.applyGlobalLocation(USER, 31.2, 121.5, GENERATION))
+
+        assertEquals(listOf(SECOND), fixture.backend.stopped)
+    }
+
+    @Test fun aSameCoordinateEditDoesNotResetRawFieldsEvenWhenPreferencesFail() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        val original = BLocation.createValue(GROUP_POINT.latitude, GROUP_POINT.longitude, 321.6, 4.5f, 123.4f, 8.9f)
+        fixture.backend.rawLocations[FIRST] = original
+        fixture.backend.writes.clear()
+        fixture.store.failNextSaveAfterMutation = true
+
+        assertFalse(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, GROUP_POINT.latitude, GROUP_POINT.longitude))
+
+        assertTrue(fixture.backend.writes.isEmpty())
+        assertTrue(original.sameValueAs(fixture.backend.rawLocations[FIRST]))
+        assertTrue(fixture.store.read(USER, GENERATION).appLocations.isEmpty())
+    }
+
     private class Fixture {
         val backend = MemoryBackend()
         val store = MemoryStore()
@@ -234,17 +293,48 @@ class FakeLocationAppRepositoryTest {
         var generation = GENERATION
         val packages = linkedSetOf(FIRST, SECOND)
         val writes = mutableListOf<String>()
+        val stopped = mutableListOf<String>()
+        var snapshotReads = 0
+        var batchWrites = 0
+        var scopeLoads = 0
         private val states = mutableMapOf<String, PackageFakeLocation>()
+        val rawLocations = mutableMapOf<String, BLocation?>()
         var failNextWriteAfterMutation = false
         override fun userIdentity(userId: Int): Long = generation
         override fun checkAvailable() = Unit
         override fun installedPackages(userId: Int): List<String> = packages.toList()
+        override fun scopeApps(userId: Int): List<ScopeApp> {
+            scopeLoads++
+            return super.scopeApps(userId)
+        }
+        override fun snapshot(userId: Int, createTime: Long): FakeLocationRuntimeSnapshot {
+            snapshotReads++
+            check(createTime == generation)
+            return FakeLocationRuntimeSnapshot(packages.associateWith { read(userId, it) }, packages.toSet())
+        }
+        override fun writeBatch(userId: Int, createTime: Long, states: Map<String, PackageFakeLocation>): Map<String, PackageFakeLocation> {
+            batchWrites++
+            check(createTime == generation)
+            for ((pkg, state) in states) {
+                val requested = state.point?.let { BLocation(it.latitude, it.longitude) }
+                val raw = rawLocations[pkg]
+                if (read(userId, pkg) != state || !(raw === requested || raw?.sameValueAs(requested) == true)) {
+                    write(userId, createTime, pkg, state)
+                }
+            }
+            return states.keys.associateWith { read(userId, it) }
+        }
+        override fun stopPackages(userId: Int, createTime: Long, packages: Set<String>) {
+            check(createTime == generation)
+            stopped += packages.intersect(this.packages)
+        }
         override fun read(userId: Int, packageName: String): PackageFakeLocation =
             states[packageName] ?: PackageFakeLocation(BLocationManager.CLOSE_MODE, null)
         override fun write(userId: Int, createTime: Long, packageName: String, state: PackageFakeLocation) {
             check(createTime == generation)
             writes += packageName
             states[packageName] = state
+            rawLocations[packageName] = state.point?.let { BLocation(it.latitude, it.longitude) }
             if (failNextWriteAfterMutation) {
                 failNextWriteAfterMutation = false
                 error("Simulated disconnect after applying the location")

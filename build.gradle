@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.jetbrains.kotlin.android) apply false
+    alias(libs.plugins.jetbrains.kotlin.kapt) apply false
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.compose.compiler) apply false
 }
@@ -11,9 +12,9 @@ ext {
     targetSdkVersion = 35
 
     minSdk = 31
-    // Keep Android version codes monotonic across releases.
+    // Development version name is reset; retain the install ordering of existing builds.
     versionCode = 103
-    versionName = "1.1"
+    versionName = "1.0"
     xVersion = '1.0.0'
     hiddenApiBypass = '4.3'
 }

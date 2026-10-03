@@ -118,6 +118,25 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
     }
 
     @Override
+    public List<BUserInfo> getCloneGroups() {
+        XposedCallerGuard.enforceHostManager();
+        ensureUserRegistryReadable();
+        BPackageManagerService packages = BPackageManagerService.get();
+        synchronized (packages.getLifecycleLock()) {
+            synchronized (mUserLock) {
+                java.util.Set<Integer> populated = packages.getCloneGroupUserIds();
+                ArrayList<BUserInfo> result = new ArrayList<>();
+                synchronized (mUsers) {
+                    for (BUserInfo user : mUsers.values()) {
+                        if (user.id >= 0 && populated.contains(user.id)) result.add(snapshot(user));
+                    }
+                }
+                return result;
+            }
+        }
+    }
+
+    @Override
     public int getNextAvailableUserId() {
         XposedCallerGuard.enforceHostManager();
         ensureUserRegistryReadable();
@@ -292,6 +311,8 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         }
         com.nexbox.core.core.system.BProcessManagerService.get().killUser(userId);
         com.nexbox.core.core.system.am.BJobManagerService.get().removeUser(userId);
+        com.nexbox.core.core.system.am.VirtualPendingIntents.removeOwner(userId, null);
+        com.nexbox.core.media.PrivateDocuments.removeOwner(userId, null);
         com.nexbox.core.core.system.notification.BNotificationManagerService.get().removeUser(userId);
         com.nexbox.core.media.NexBoxMediaStore.removeUser(userId);
         if (!BLocationManagerService.get().removeUser(userId)) {

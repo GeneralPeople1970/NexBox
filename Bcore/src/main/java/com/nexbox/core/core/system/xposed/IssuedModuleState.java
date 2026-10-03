@@ -20,6 +20,8 @@ final class IssuedModuleState {
     }
     boolean requiresRestart(XposedConfigState state) {
         XposedConfigState.ModuleConfig current = state.modules(userId).get(modulePackage);
-        return invalidated || current == null || current.enabled != config.enabled || !current.scope.equals(config.scope);
+        boolean wasActive = config.enabled && config.scope.contains(targetPackage);
+        boolean isActive = current != null && current.enabled && current.scope.contains(targetPackage);
+        return invalidated || wasActive != isActive;
     }
 }

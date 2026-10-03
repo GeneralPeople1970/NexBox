@@ -16,7 +16,8 @@ internal data class DeviceProfileDraft(
     val serial: String = base.serial,
     val imei: String = base.imei,
     val macAddress: String = base.macAddress,
-    val oaid: String = base.oaid
+    val oaid: String = base.oaid,
+    val inheritGlobal: Boolean = false
 ) {
     fun validationError(): Int? = when {
         manufacturer.isBlank() || model.isBlank() -> R.string.device_spoofing_fill_required
@@ -43,7 +44,8 @@ internal data class DeviceProfileDraft(
     fun values(): List<String> = listOf(base.manufacturer, base.brand, base.model, base.device,
         base.product, base.fingerprint, base.serial, base.androidId, base.imei, base.macAddress,
         base.oaid, base.catalogId, base.buildMode, base.simProfile.toJson(),
-        manufacturer, model, androidId, serial, imei, macAddress, oaid)
+        manufacturer, model, androidId, serial, imei, macAddress, oaid,
+        "inheritGlobal=$inheritGlobal")
 
     companion object {
         fun restore(values: List<String>): DeviceProfileDraft {
@@ -51,9 +53,12 @@ internal data class DeviceProfileDraft(
                 values[5], values[6], values[7], values[8], values[9], values[10], values[11],
                 values[12], SimProfile.fromDraftJson(values[13]))
             // The former eSIM field is ignored when restoring an older editor draft.
-            val fields = if (values.size == 22) 15 else 14
+            val hasInheritance = values.lastOrNull()?.startsWith("inheritGlobal=") == true
+            val legacySize = values.size - if (hasInheritance) 1 else 0
+            val fields = if (legacySize == 22) 15 else 14
             return DeviceProfileDraft(profile, values[fields], values[fields + 1],
-                values[fields + 2], values[fields + 3], values[fields + 4], values[fields + 5], values[fields + 6])
+                values[fields + 2], values[fields + 3], values[fields + 4], values[fields + 5], values[fields + 6],
+                inheritGlobal = hasInheritance && values.last() == "inheritGlobal=true")
         }
     }
 }
@@ -61,7 +66,7 @@ internal data class DeviceProfileDraft(
 internal val DeviceProfileDraftSaver = listSaver<DeviceProfileDraft?, String>(
     save = { it?.values().orEmpty() },
     restore = {
-        if (it.size != 21 && it.size != 22) null else try {
+        if (it.size !in 21..23) null else try {
             DeviceProfileDraft.restore(it)
         } catch (_: IllegalArgumentException) {
             null

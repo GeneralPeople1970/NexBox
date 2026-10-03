@@ -3,6 +3,7 @@ package com.nexbox.core.core.system.xposed;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.IBinder;
 
 import java.io.File;
@@ -27,6 +28,7 @@ import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.pm.PackageMonitor;
 import com.nexbox.core.core.system.user.BUserManagerService;
+import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.entity.pm.InstalledModule;
 import com.nexbox.core.entity.pm.ModuleLoadState;
 import com.nexbox.core.entity.pm.XposedRuntimeStatus;
@@ -111,42 +113,116 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
         return result;
     }
 
-    @Override public boolean setModuleConfig(int userId, String modulePackage, boolean enabled, List<String> scope) {
+    @Override public Bundle setModuleConfig(int userId, String modulePackage, boolean enabled, List<String> scope,
+                                            long expectedUserCreateTime) {
         XposedCallerGuard.enforceHostManager();
         ensureReady();
+        Bundle result = new Bundle();
+        result.putLong("createTime", expectedUserCreateTime);
+        Set<String> affected;
         try {
-            XposedConfigState.requireUser(userId);
-            XposedConfigState.requirePackage(modulePackage);
-            if (!BUserManagerService.get().exists(userId) || NexBoxCore.getHostPkg().equals(modulePackage)) return false;
-            if (scope == null || scope.size() > 1000) return false;
-            if (enabled && scope.isEmpty()) return false;
-            PackageInfo info = BPackageManagerService.get().getInstalledPackageSnapshot(modulePackage, userId);
-            if (info == null) return false;
-            InstalledModule module = XposedModuleInspector.inspect(info, userId);
-            if (enabled && !module.supported) return false;
-            TreeSet<String> targets = new TreeSet<>();
-            for (String target : scope) {
-                XposedConfigState.requirePackage(target);
-                // An update may narrow staticScope. Always allow users to turn an old config off.
-                if (enabled && module.staticScope && !module.recommendedScope.contains(target)) return false;
-                PackageInfo targetInfo = BPackageManagerService.get().getInstalledPackageSnapshot(target, userId);
-                if (NexBoxCore.getHostPkg().equals(target) || targetInfo == null) return false;
-                // Module UIs use the libxposed service, never injection into themselves/other modules.
-                // A disabled legacy config may still contain such entries; allow turning it off.
-                if (XposedModuleInspector.isCandidate(targetInfo)) {
-                    if (enabled) return false;
-                    continue;
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                XposedConfigState.requireUser(userId);
+                XposedConfigState.requirePackage(modulePackage);
+                BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+                if (user == null || expectedUserCreateTime <= 0L || user.createTime != expectedUserCreateTime
+                        || NexBoxCore.getHostPkg().equals(modulePackage)) return result;
+                if (scope == null || scope.size() > 1000) return result;
+                if (enabled && scope.isEmpty()) return result;
+                PackageInfo info = BPackageManagerService.get().getInstalledPackageSnapshot(modulePackage, userId);
+                if (info == null) return result;
+                InstalledModule module = XposedModuleInspector.inspect(info, userId);
+                if (enabled && !module.supported) return result;
+                TreeSet<String> targets = new TreeSet<>();
+                for (String target : scope) {
+                    XposedConfigState.requirePackage(target);
+                    // An update may narrow staticScope. Always allow users to turn an old config off.
+                    if (enabled && module.staticScope && !module.recommendedScope.contains(target)) return result;
+                    PackageInfo targetInfo = BPackageManagerService.get().getInstalledPackageSnapshot(target, userId);
+                    if (NexBoxCore.getHostPkg().equals(target) || targetInfo == null) return result;
+                    // Module UIs use the libxposed service, never injection into themselves/other modules.
+                    // A disabled legacy config may still contain such entries; allow turning it off.
+                    if (XposedModuleInspector.isCandidate(targetInfo)) {
+                        if (enabled) return result;
+                        continue;
+                    }
+                    targets.add(target);
                 }
-                targets.add(target);
+                XposedConfigState.ModuleConfig previous = store.snapshot().modules(userId).get(modulePackage);
+                XposedConfigState.ModuleConfig next = new XposedConfigState.ModuleConfig(enabled, targets);
+                if (previous != null && previous.enabled == next.enabled && previous.scope.equals(next.scope)) {
+                    result.putBoolean("saved", true);
+                    return result;
+                }
+                affected = changedInjectionTargets(previous, next);
+                // Never hold the configuration/report lock while calling PMS. Package callbacks run under its lock.
+                if (!store.setModule(userId, modulePackage, enabled, targets)) {
+                    Slog.w(TAG, store.error());
+                    return result;
+                }
+                result.putBoolean("saved", true);
+                markChangedTargets(modulePackage, userId, affected);
             }
-            // Never hold the configuration/report lock while calling PMS. Package callbacks run under its lock.
-            boolean saved = store.setModule(userId, modulePackage, enabled, targets);
-            if (saved) markRestartRequired(modulePackage, userId, false);
-            else Slog.w(TAG, store.error());
-            return saved;
         } catch (IllegalArgumentException e) {
             Slog.w(TAG, "Invalid Xposed module selection: " + e.getMessage(), e);
-            return false;
+            return result;
+        }
+        // Binder death cleanup also enters this service; never wait while holding store/report locks.
+        result.putStringArrayList("failedTargets", stopChangedTargets(userId, expectedUserCreateTime, affected));
+        return result;
+    }
+
+    static Set<String> changedInjectionTargets(XposedConfigState.ModuleConfig previous,
+                                               XposedConfigState.ModuleConfig next) {
+        Set<String> before = previous != null && previous.enabled ? previous.scope : Collections.emptySet();
+        Set<String> after = next.enabled ? next.scope : Collections.emptySet();
+        Set<String> changed = new TreeSet<>(before);
+        changed.addAll(after);
+        Set<String> unchanged = new TreeSet<>(before);
+        unchanged.retainAll(after);
+        changed.removeAll(unchanged);
+        return changed;
+    }
+
+    private ArrayList<String> stopChangedTargets(int userId, long generation, Set<String> affected) {
+        ArrayList<String> targets = new ArrayList<>();
+        if (affected.isEmpty()) return targets;
+        try {
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+                if (user == null || user.createTime != generation) return targets;
+                for (String target : affected) {
+                    PackageInfo info = BPackageManagerService.get().getInstalledPackageSnapshot(target, userId);
+                    if (info != null && !NexBoxCore.getHostPkg().equals(target) && !"com.nexbox.gallery".equals(target)
+                            && !XposedModuleInspector.isCandidate(info)) targets.add(target);
+                }
+                if (targets.isEmpty()) return targets;
+                if (BProcessManagerService.get().stopPackagesIfMatches(targets, userId, generation)) {
+                    return new ArrayList<>();
+                }
+            }
+        } catch (RuntimeException failure) {
+            // All failures after commit describe an unconfirmed stop, never a failed save.
+            targets = new ArrayList<>(affected);
+            Slog.w(TAG, "configurationSaved=true targetStopFailed=true userId=" + userId, failure);
+        }
+        Slog.w(TAG, "configurationSaved=true targetStopUnconfirmed=true userId=" + userId
+                + " generation=" + generation + " targets=" + targets);
+        return targets;
+    }
+
+    private void markChangedTargets(String modulePackage, int userId, Set<String> affected) {
+        synchronized (reportLock) {
+            for (Map<String, IssuedModuleState> issued : issuedModules.values()) {
+                for (IssuedModuleState module : issued.values()) {
+                    if (module.userId == userId && module.modulePackage.equals(modulePackage)
+                            && affected.contains(module.targetPackage)) module.invalidate(modulePackage, userId, false);
+                }
+            }
+            for (ModuleLoadState report : reports.values()) {
+                if (report.userId == userId && modulePackage.equals(report.modulePackage)
+                        && affected.contains(report.targetPackage)) report.restartRequired = true;
+            }
         }
     }
 
@@ -245,15 +321,26 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
 
     /** A module can narrow its own selection, but cannot approve new hooks without the host UI. */
     void removeModuleAppScope(ProcessRecord owner, List<String> packages) {
-        XposedConfigState.ModuleConfig config = requireModuleApp(owner);
-        if (packages == null || packages.size() > 1000) throw new IllegalArgumentException("Invalid scope");
-        for (String name : packages) {
-            XposedConfigState.requirePackage(name);
+        Set<String> affected;
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            XposedConfigState.ModuleConfig config = requireModuleApp(owner);
+            BUserInfo user = BUserManagerService.get().getUserInfo(owner.userId);
+            if (user == null || user.createTime != owner.userGeneration) {
+                throw new SecurityException("The module scope belongs to another user lifetime");
+            }
+            if (packages == null || packages.size() > 1000) throw new IllegalArgumentException("Invalid scope");
+            for (String name : packages) XposedConfigState.requirePackage(name);
+            TreeSet<String> remaining = new TreeSet<>(config.scope);
+            if (!remaining.removeAll(packages)) return;
+            affected = changedInjectionTargets(config, new XposedConfigState.ModuleConfig(config.enabled, remaining));
+            if (!store.removeScopeIfUnchanged(owner.userId, owner.getPackageName(), config, packages)) {
+                throw new IllegalStateException(store.error() == null ? "Module configuration changed; try again" : store.error());
+            }
+            markChangedTargets(owner.getPackageName(), owner.userId, affected);
         }
-        if (!store.removeScopeIfUnchanged(owner.userId, owner.getPackageName(), config, packages)) {
-            throw new IllegalStateException(store.error() == null ? "Module configuration changed; try again" : store.error());
+        if (!stopChangedTargets(owner.userId, owner.userGeneration, affected).isEmpty()) {
+            throw new IllegalStateException("Module scope was saved, but target stops could not be confirmed");
         }
-        markRestartRequired(owner.getPackageName(), owner.userId, false);
     }
 
     @Override public void reportModuleLoad(String modulePackage, boolean loaded, String detail) {

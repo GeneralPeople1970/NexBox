@@ -1,228 +1,80 @@
 package com.nexbox.app.app.rocker
 
-import com.nexbox.app.util.NexLog
-
 import android.app.Activity
 import android.app.Application
-import android.content.Context
+import android.os.Bundle
 import android.view.Gravity
+import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.RelativeLayout
-import com.imuxuan.floatingview.FloatingMagnetView
-import com.imuxuan.floatingview.FloatingView
-import kotlin.math.cos
-import kotlin.math.sin
-import com.nexbox.core.entity.location.BLocation
-import com.nexbox.core.fake.frameworks.BLocationManager
-import com.nexbox.app.app.App
-import androidx.core.content.ContextCompat
+import com.nexbox.app.util.NexLog
 import com.nexbox.app.widget.EnFloatView
-
-
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.utils.provider.ProviderCall
+import kotlinx.coroutines.*
 
 object RockerManager {
+    private var application: Application? = null
+    private var callbacks: Application.ActivityLifecycleCallbacks? = null
+    private var view: EnFloatView? = null
+    private var scope: CoroutineScope? = null
+    private var movement: Job? = null
+    private var attachJob: Job? = null
+    private var angle = 0f
+    private var strength = 0f
 
-    private const val TAG = "RockerManager"
-    private var isInitialized = false
-
-
-    private const val Ea = 6378137.0
-    private const val Eb = 6356725.0
-
-    fun init(application: Application?, userId: Int) {
-        try {
-            if (isInitialized) {
-                NexLog.d(TAG, "RockerManager already initialized, skipping...")
-                return
-            }
-
-            if (application == null) {
-                NexLog.w(TAG, "Application is null, cannot initialize RockerManager")
-                return
-            }
-
-
-            if (!checkPermissions(application)) {
-                NexLog.w(TAG, "Required permissions not granted, RockerManager cannot initialize")
-                NexLog.w(TAG, "Please grant: ${getRequiredPermissions().joinToString(", ")}")
-                return
-            }
-
-            if (!BLocationManager.isFakeLocationEnable()) {
-                NexLog.d(TAG, "Fake location is not enabled, RockerManager will not initialize")
-                return
-            }
-
-            NexLog.d(TAG, "Initializing RockerManager for userId: $userId")
-
-            val enFloatView = initFloatView()
-            if (enFloatView is EnFloatView) {
-                enFloatView.setListener { angle: Float, distance: Float ->
-                    changeLocation(distance, angle, application.packageName, userId)
-                }
-                NexLog.d(TAG, "Floating view initialized successfully")
-            } else {
-                NexLog.w(TAG, "Failed to initialize floating view")
-                return
-            }
-
-
-            application.registerActivityLifecycleCallbacks(
-                    object : BaseActivityLifecycleCallback() {
-                        override fun onActivityStarted(activity: Activity) {
-                            super.onActivityStarted(activity)
-                            try {
-                                FloatingView.get().attach(activity)
-                                NexLog.d(
-                                        TAG,
-                                        "Floating view attached to activity: ${activity.javaClass.simpleName}"
-                                )
-                            } catch (e: Exception) {
-                                NexLog.e(
-                                        TAG,
-                                        "Error attaching floating view to activity: ${e.message}", e
-                                )
+    fun init(app: Application?, userId: Int) {
+        if (app == null || application != null) return
+        application = app
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        callbacks = object : BaseActivityLifecycleCallback() {
+            override fun onActivityResumed(activity: Activity) {
+                detach()
+                attachJob = scope?.launch {
+                    val enabled = withContext(Dispatchers.IO) { request("state", 0f, 0f) }
+                    if (!enabled || activity.isFinishing || activity.isDestroyed) return@launch
+                    val root = activity.window.decorView as? ViewGroup ?: return@launch
+                    val size = (120 * activity.resources.displayMetrics.density).toInt()
+                    view = EnFloatView(activity).also { joystick ->
+                        joystick.setListener { direction, amount ->
+                            angle = direction; strength = amount
+                            if (amount == 0f) { movement?.cancel(); movement = null }
+                            else if (movement == null) movement = scope?.launch {
+                                while (isActive && strength > 0f) {
+                                    delay(500)
+                                    val directionNow = angle; val distance = strength * 2.5f
+                                    if (distance <= 0f) break
+                                    val success = withContext(Dispatchers.IO) { request("move", directionNow, distance) }
+                                    if (!success) { detach(); break }
+                                }
                             }
                         }
-
-                        override fun onActivityStopped(activity: Activity) {
-                            super.onActivityStopped(activity)
-                            try {
-                                FloatingView.get().detach(activity)
-                                NexLog.d(
-                                        TAG,
-                                        "Floating view detached from activity: ${activity.javaClass.simpleName}"
-                                )
-                            } catch (e: Exception) {
-                                NexLog.e(
-                                        TAG,
-                                        "Error detaching floating view from activity: ${e.message}", e
-                                )
-                            }
-                        }
+                        root.addView(joystick, FrameLayout.LayoutParams(size, size, Gravity.END or Gravity.CENTER_VERTICAL))
                     }
-            )
-
-            isInitialized = true
-            NexLog.d(
-                    TAG,
-                    "RockerManager initialized successfully - Floating GPS joystick is now active!"
-            )
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error initializing RockerManager: ${e.message}", e)
-            NexLog.e(TAG, "Stack trace: ", e)
-        }
-    }
-
-    private fun initFloatView(): FloatingMagnetView? {
-        return try {
-            val params =
-                    FrameLayout.LayoutParams(
-                            RelativeLayout.LayoutParams.WRAP_CONTENT,
-                            RelativeLayout.LayoutParams.WRAP_CONTENT
-                    )
-
-            params.gravity = Gravity.START or Gravity.CENTER
-            val view = EnFloatView(App.getContext())
-            view.layoutParams = params
-
-            FloatingView.get().customView(view)
-            NexLog.d(TAG, "Floating view created successfully")
-
-            FloatingView.get().view
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error creating floating view: ${e.message}", e)
-            null
-        }
-    }
-
-    private fun changeLocation(distance: Float, angle: Float, packageName: String, userId: Int) {
-        try {
-            val location = BLocationManager.get().getLocation(userId, packageName)
-            if (location == null) {
-                NexLog.w(TAG, "No current location found for package: $packageName, userId: $userId")
-                return
+                }
             }
-
-            NexLog.d(
-                    TAG,
-                    "Changing location - Distance: ${distance}m, Angle: ${angle}°, Current: ${location.latitude}, ${location.longitude}"
-            )
-
-
-            val dx = distance * sin(angle * Math.PI / 180.0)
-            val dy = distance * cos(angle * Math.PI / 180.0)
-
-
-            val ec = Eb + (Ea - Eb) * (90.0 - location.latitude) / 90.0
-            val ed = ec * cos(location.latitude * Math.PI / 180)
-
-            val newLng = (dx / ed + location.longitude * Math.PI / 180.0) * 180.0 / Math.PI
-            val newLat = (dy / ec + location.latitude * Math.PI / 180.0) * 180.0 / Math.PI
-
-            val newLocation = BLocation(newLat, newLng)
-
-
-            BLocationManager.get().setLocation(userId, packageName, newLocation)
-
-            NexLog.d(TAG, "Location updated - New: ${newLat}, ${newLng}")
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error changing location: ${e.message}", e)
-            NexLog.e(TAG, "Stack trace: ", e)
+            override fun onActivityPaused(activity: Activity) { detach() }
+            override fun onActivityDestroyed(activity: Activity) { if (view?.context === activity) detach() }
         }
+        app.registerActivityLifecycleCallbacks(callbacks)
     }
-
-
-    fun isActive(): Boolean {
-        return isInitialized
+    private fun request(method: String, direction: Float, distance: Float): Boolean = try {
+        val payload = Bundle().apply { putFloat("angle", direction); putFloat("distance", distance) }
+        ProviderCall.call(NexBoxCore.getHostPkg() + ".rocker", NexBoxCore.getContext(), method, null, payload, 0)
+            ?.getBoolean("success", false) == true
+    } catch (failure: Exception) {
+        NexLog.w("RockerManager", "Joystick request failed", failure)
+        false
     }
-
-
-    fun checkPermissions(context: Context): Boolean {
-        return try {
-
-            val hasOverlayPermission = android.provider.Settings.canDrawOverlays(context)
-            if (!hasOverlayPermission) {
-                NexLog.w(
-                        TAG,
-                        "Overlay permission not granted - RockerManager cannot show floating view"
-                )
-                return false
-            }
-
-
-            val hasLocationPermission =
-                    ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) ==
-                            android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (!hasLocationPermission) {
-                NexLog.w(TAG, "Location permission not granted - RockerManager cannot access location")
-                return false
-            }
-
-            NexLog.d(TAG, "All required permissions are granted")
-            true
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error checking permissions: ${e.message}", e)
-            false
-        }
+    private fun detach() {
+        attachJob?.cancel(); attachJob = null
+        movement?.cancel(); movement = null; strength = 0f
+        view?.let { it.cancelInput(); (it.parent as? ViewGroup)?.removeView(it) }
+        view = null
     }
-
-
-    fun getRequiredPermissions(): List<String> {
-        return listOf(
-                android.Manifest.permission.SYSTEM_ALERT_WINDOW,
-                android.Manifest.permission.ACCESS_FINE_LOCATION,
-                android.Manifest.permission.ACCESS_COARSE_LOCATION
-        )
-    }
-
-
+    fun isActive(): Boolean = view != null
     fun cleanup() {
-        try {
-            isInitialized = false
-            NexLog.d(TAG, "RockerManager cleaned up")
-        } catch (e: Exception) {
-            NexLog.e(TAG, "Error during cleanup: ${e.message}", e)
-        }
+        detach(); scope?.cancel(); scope = null
+        callbacks?.let { application?.unregisterActivityLifecycleCallbacks(it) }
+        callbacks = null; application = null
     }
 }

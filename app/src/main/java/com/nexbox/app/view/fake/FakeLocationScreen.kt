@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
+import com.nexbox.app.ui.components.OutlinedButton
 import com.nexbox.app.ui.components.ListItem
 import com.nexbox.app.ui.components.AlertDialog
 import androidx.compose.runtime.Composable
@@ -67,6 +68,8 @@ import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import com.nexbox.app.ui.navigation.NexBoxBackGuard
+import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
+import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.ui.theme.LocalNexBoxDarkTheme
 import java.util.Locale
@@ -140,6 +143,7 @@ private fun FakeLocationContent(
     var serviceUnavailable by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     var restoredIdentity by rememberSaveable(userId, packageName, expectedGeneration) { mutableLongStateOf(0L) }
     val busy = remember(userId, packageName, expectedGeneration) { mutableStateOf(false) }
+    var stopFailure by remember(userId, packageName, expectedGeneration) { mutableStateOf<ConfigurationStopException?>(null) }
     val mapPreferences = remember(context.applicationContext) { MapTilePreferences(context) }
     var mapSettings by remember { mutableStateOf(mapPreferences.read()) }
     val darkTheme = LocalNexBoxDarkTheme.current
@@ -349,6 +353,15 @@ private fun FakeLocationContent(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (error: ConfigurationStopException) {
+                stopFailure = error
+                serviceUnavailable = false
+                if (!leaveAfterSave) enabled = true
+                if (packageName != null) independent = true
+                savedLatitude = latitude
+                savedLongitude = longitude
+                confirmLeave = false
+                profileRefresh++
             } catch (error: Exception) {
                 NexLog.e("Location", "action=applyFromScreen userId=$userId", error)
                 serviceUnavailable = true
@@ -378,6 +391,11 @@ private fun FakeLocationContent(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (error: ConfigurationStopException) {
+                stopFailure = error
+                enabled = false
+                serviceUnavailable = false
+                if (packageName != null) independent = true
             } catch (error: Exception) {
                 NexLog.e("Location", "action=clearFromScreen userId=$userId", error)
                 serviceUnavailable = true
@@ -409,6 +427,13 @@ private fun FakeLocationContent(
                 mapView.controller.animateTo(GeoPoint(latState.value, lonState.value))
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (error: ConfigurationStopException) {
+                stopFailure = error
+                serviceUnavailable = false
+                independent = false
+                restoredSelection = false
+                confirmLeave = false
+                profileRefresh++
             } catch (error: Exception) {
                 NexLog.e("Location", "action=restoreGroupFromScreen userId=$userId package=$packageName", error)
                 serviceUnavailable = true
@@ -426,7 +451,7 @@ private fun FakeLocationContent(
         if (hasUnsavedPoint) confirmLeave = true else onBack()
     }
     NexBoxBackGuard(blocked = busy.value || restoring || hasUnsavedPoint,
-        allowPreview = !busy.value && !restoring, onBlocked = ::requestBack)
+        allowPreview = !busy.value && !restoring && !hasUnsavedPoint, onBlocked = ::requestBack)
 
     Scaffold(
         topBar = {
@@ -533,9 +558,9 @@ private fun FakeLocationContent(
                         modifier = Modifier.fillMaxWidth().padding(top = NexBoxSpacing.md)
                     )
                     if (packageName != null && independent) {
-                        TextButton(onClick = ::useGroupLocation, enabled = !busy.value && !restoring,
+                        OutlinedButton(onClick = ::useGroupLocation, enabled = !busy.value && !restoring,
                             modifier = Modifier.fillMaxWidth().testTag("location-use-group")) {
-                            Text(stringResource(R.string.location_app_use_group))
+                            Text(stringResource(R.string.device_restore_global))
                         }
                     }
                 }
@@ -564,6 +589,8 @@ private fun FakeLocationContent(
         mapView.controller.animateTo(GeoPoint(latitude, longitude))
         showCoordinateDialog = false
     }, onDismiss = { showCoordinateDialog = false })
+
+    ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
 
     if (confirmLeave) AlertDialog(
         onDismissRequest = { if (!busy.value) confirmLeave = false },

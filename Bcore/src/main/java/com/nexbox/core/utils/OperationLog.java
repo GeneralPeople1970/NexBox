@@ -9,6 +9,7 @@ public final class OperationLog {
     private OperationLog() { }
 
     public static <T, E extends Throwable> T call(String tag, String action, String fields, Action<T, E> work) throws E {
+        if (!Slog.isLoggable(tag, android.util.Log.INFO)) return work.run();
         long start = System.nanoTime();
         String context = "op=core-" + Long.toUnsignedString(start, 36) + "-" + ids.incrementAndGet() +
                 " action=" + action + " " + fields;

@@ -60,7 +60,7 @@ fun SettingScreen(
                             Text(stringResource(R.string.settings_title), modifier = Modifier.semantics { heading() })
                         },
                         scrollBehavior = headerScrollBehavior,
-                        colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
                     )
                 }
             }

@@ -7,8 +7,9 @@ import android.os.Bundle
 /** Records host windows, never Intent extras, clipboard contents, view text or account data. */
 internal object HostLifecycleLogging : Application.ActivityLifecycleCallbacks {
     fun install(application: Application) = application.registerActivityLifecycleCallbacks(this)
-    private fun event(activity: Activity, stage: String) = NexLog.d("HostLifecycle",
-        "stage=$stage activity=${activity.javaClass.name} changingConfiguration=${activity.isChangingConfigurations}")
+    private fun event(activity: Activity, stage: String) = NexLog.d("HostLifecycle") {
+        "stage=$stage activity=${activity.javaClass.name} changingConfiguration=${activity.isChangingConfigurations}"
+    }
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = event(activity, "created")
     override fun onActivityStarted(activity: Activity) = event(activity, "started")
     override fun onActivityResumed(activity: Activity) = event(activity, "resumed")

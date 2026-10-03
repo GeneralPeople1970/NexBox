@@ -44,12 +44,15 @@ internal class LogRecorder(
     private val append: (NexLog.Entry) -> Unit,
     private val clearFiles: (Long) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val persistenceFailure: (Throwable) -> Unit = {}
+    private val persistenceFailure: (Throwable) -> Unit = {},
+    private val scheduleSnapshot: (() -> Unit) -> Unit = { it() }
 ) {
     private val lock = Any()
     private val buffer = ArrayDeque<NexLog.Entry>()
     private var nextId = 0L
     private var epoch = 0L
+    private var snapshotGeneration = 0L
+    private var snapshotScheduled = false
     private val mutableSettings = MutableStateFlow(LogSettings())
     val settings = mutableSettings.asStateFlow()
     private val mutableEntries = MutableStateFlow<List<NexLog.Entry>>(emptyList())
@@ -58,6 +61,9 @@ internal class LogRecorder(
     init { require(capacity > 0) }
 
     fun configuration() = synchronized(lock) { LogConfiguration(mutableSettings.value, epoch) }
+
+    /** Export/CLI observes the exact capture boundary, not the last throttled UI publication. */
+    fun snapshot(): List<NexLog.Entry> = synchronized(lock) { buffer.toList() }
 
     fun restoreSettings(settings: LogSettings, captureEpoch: Long = 0L) = synchronized(lock) {
         require(captureEpoch >= 0)
@@ -96,7 +102,7 @@ internal class LogRecorder(
             val entry = NexLog.Entry(origin?.timeMillis ?: clock(), level, tag, text, ++nextId, origin)
             if (buffer.size == capacity) buffer.removeFirst()
             buffer.addLast(entry)
-            mutableEntries.value = buffer.toList()
+            publishSnapshotLater()
             if (writeFile) append(entry)
         }
     }
@@ -106,9 +112,25 @@ internal class LogRecorder(
         catch (error: RuntimeException) { persistenceFailure(error); return@synchronized false }
         epoch++
         buffer.clear()
+        snapshotGeneration++
+        snapshotScheduled = false
         mutableEntries.value = emptyList()
         clearFiles(epoch)
         true
+    }
+
+    private fun publishSnapshotLater() {
+        if (snapshotScheduled) return
+        snapshotScheduled = true
+        val generation = snapshotGeneration
+        scheduleSnapshot {
+            synchronized(lock) {
+                if (generation == snapshotGeneration) {
+                    snapshotScheduled = false
+                    mutableEntries.value = buffer.toList()
+                }
+            }
+        }
     }
 
     /** Only fatal-crash persistence may perform synchronous IO, on the crashing/Binder thread. */

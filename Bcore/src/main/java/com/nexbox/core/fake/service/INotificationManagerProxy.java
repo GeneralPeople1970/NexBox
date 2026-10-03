@@ -39,7 +39,10 @@ public class INotificationManagerProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-
+        if (!com.nexbox.core.NexBoxCore.get().isGuestProcess()) {
+            try { return method.invoke(getBase(), args); }
+            catch (java.lang.reflect.InvocationTargetException failure) { throw failure.getCause(); }
+        }
         MethodParameterUtils.replaceAllAppPkg(args);
         return super.invoke(proxy, method, args);
     }
@@ -47,6 +50,24 @@ public class INotificationManagerProxy extends BinderInvocationStub {
     @Override
     public boolean isBadEnv() {
         return false;
+    }
+
+    @ProxyMethod("getAppActiveNotifications")
+    public static class GetAppActiveNotifications extends MethodHook {
+        @Override protected Object hook(Object who, Method method, Object[] args) {
+            List<android.service.notification.StatusBarNotification> active = BNotificationManager.get().getActiveNotifications();
+            if (method.getReturnType().isArray()) return active.toArray(new android.service.notification.StatusBarNotification[0]);
+            if (List.class.isAssignableFrom(method.getReturnType())) return active;
+            return ParceledListSliceCompat.create(active);
+        }
+    }
+
+    @ProxyMethod("cancelAllNotifications")
+    public static class CancelAllNotifications extends MethodHook {
+        @Override protected Object hook(Object who, Method method, Object[] args) {
+            BNotificationManager.get().cancelAllNotifications();
+            return null;
+        }
     }
 
     @ProxyMethod("getNotificationChannel")

@@ -38,7 +38,10 @@ public final class UserResourceNamespace {
 
     public static boolean notificationTagBelongsToUser(String tag, int userId) {
         if (tag == null || userId < 0 || !tag.startsWith(NOTIFICATION_TAG_PREFIX)) return false;
-        Integer owner = parseOwner(tag.substring(NOTIFICATION_TAG_PREFIX.length()), false);
+        String identity = tag.substring(NOTIFICATION_TAG_PREFIX.length());
+        int detail = identity.indexOf('|');
+        if (detail >= 0) identity = identity.substring(0, detail);
+        Integer owner = parseOwner(identity, false);
         return owner != null && owner == userId;
     }
 

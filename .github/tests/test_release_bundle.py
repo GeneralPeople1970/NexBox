@@ -24,6 +24,8 @@ class ReleaseBundleTest(unittest.TestCase):
         self.mapping = self.root / "mapping.txt"
         self.mapping.write_text("original.Name -> a:\n", encoding="utf-8")
         self.commit = "a" * 40
+        self.feature_entries = [{"id": "display-fix", "zh": "修复 [显示] @mention 问题。",
+                                 "en": "Fixed [display] @mention issues."}]
         self.environment = {
             "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": self.commit,
             "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
@@ -297,11 +299,14 @@ class ReleaseBundleTest(unittest.TestCase):
             return ""
         if args[:2] == ("git", "rev-list"):
             return "1"
-        if args[:2] == ("git", "log"):
-            return "c" * 40 + "\tFix [link] @mention"
+        if args[:2] == ("git", "ls-tree"):
+            return bundle.FEATURE_NOTES_PATH if args[3] == self.commit else ""
+        if args[:2] == ("git", "show"):
+            self.assertEqual(f"{self.commit}:{bundle.FEATURE_NOTES_PATH}", args[2])
+            return json.dumps(self.feature_entries)
         self.fail(f"Unexpected external command: {args}")
 
-    def test_notes_include_only_release_apks_and_commit_log_on_publication_retry(self):
+    def test_notes_include_bilingual_features_without_build_details_on_publication_retry(self):
         self.collect()
         with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}), \
                 mock.patch.object(bundle, "command", side_effect=self.mock_command), \
@@ -313,10 +318,95 @@ class ReleaseBundleTest(unittest.TestCase):
             self.assertIn(filename, content)
         self.assertNotIn("-debug.apk", content)
         self.assertNotIn("Debug + Release", content)
-        self.assertIn("# NexBox 1.0 - Release 测试版", content)
+        self.assertIn("# NexBox 1.0", content)
+        self.assertIn("## 更新内容", content)
+        self.assertIn("## What's new", content)
         self.assertIn("compare/v1.0..." + self.commit, content)
-        self.assertIn("Fix \\[link\\] @\u200bmention", content)
+        self.assertIn("修复 \\[显示\\] @\u200bmention 问题。", content)
+        self.assertIn("Fixed \\[display\\] @\u200bmention issues.", content)
+        self.assertIn("/releases/download/v1.0-test.123.2/", content)
+        self.assertIn("尚未进行真机验证", content)
+        self.assertIn("has not been tested on a device", content)
+        self.assertNotIn("## 构建信息", content)
+        self.assertNotIn("Certificate SHA-256:", content)
+        self.assertNotIn("/commit/", content)
         self.assertIn("tag=v1.0-test.123.2", (self.root / "outputs").read_text())
+
+    def test_feature_notes_are_read_from_the_exact_revision(self):
+        with mock.patch.object(bundle, "command", side_effect=self.mock_command) as command:
+            self.assertEqual({"display-fix": ("修复 [显示] @mention 问题。", "Fixed [display] @mention issues.")},
+                             bundle.feature_notes(self.commit))
+        self.assertEqual([
+            mock.call("git", "ls-tree", "--name-only", self.commit, "--", bundle.FEATURE_NOTES_PATH),
+            mock.call("git", "show", f"{self.commit}:{bundle.FEATURE_NOTES_PATH}"),
+        ], command.call_args_list)
+
+    def test_feature_notes_allow_a_baseline_without_a_catalog(self):
+        with mock.patch.object(bundle, "command", return_value="") as command:
+            self.assertEqual({}, bundle.feature_notes("refs/tags/v1.0"))
+        command.assert_called_once_with("git", "ls-tree", "--name-only", "refs/tags/v1.0", "--",
+                                        bundle.FEATURE_NOTES_PATH)
+
+    def test_feature_notes_reject_incomplete_or_invalid_entries(self):
+        valid = self.feature_entries[0]
+        invalid = [{}, [None], [{"id": "missing-language", "zh": "修复显示问题。"}],
+                   [dict(valid, extra="unexpected")], [dict(valid, id="bad id")],
+                   [dict(valid, id=None)], [dict(valid, zh="  ")], [dict(valid, en="")],
+                   [dict(valid, en=None)], [dict(valid, en="one\ntwo")],
+                   [dict(valid, zh="一\r二")], [dict(valid, en="x" * 241)]]
+        for entries in invalid:
+            with self.subTest(entries=entries), \
+                    mock.patch.object(bundle, "command", side_effect=[bundle.FEATURE_NOTES_PATH, json.dumps(entries)]), \
+                    self.assertRaises(ValueError):
+                bundle.feature_notes(self.commit)
+
+    def test_feature_notes_reject_duplicate_ids(self):
+        entries = [self.feature_entries[0], dict(self.feature_entries[0], en="Another fix.")]
+        with mock.patch.object(bundle, "command", side_effect=[bundle.FEATURE_NOTES_PATH, json.dumps(entries)]), \
+                self.assertRaisesRegex(ValueError, "Duplicate"):
+            bundle.feature_notes(self.commit)
+
+    def test_feature_changes_omit_published_ids_even_when_wording_changes(self):
+        current = {"old": ("更正旧说明。", "Corrected old wording."), "new": ("新增功能。", "New feature.")}
+        published = {"old": ("旧说明。", "Old wording.")}
+        with mock.patch.object(bundle, "feature_notes", side_effect=[current, published]) as read:
+            self.assertEqual([("新增功能。", "New feature.")], bundle.feature_changes(self.commit, "v1.0"))
+        self.assertEqual([mock.call(self.commit), mock.call("refs/tags/v1.0")], read.call_args_list)
+
+    def test_feature_changes_include_all_notes_without_a_previous_release(self):
+        current = {"first": ("新增功能。", "New feature."), "second": ("修复问题。", "Fixed an issue.")}
+        with mock.patch.object(bundle, "feature_notes", return_value=current) as read:
+            self.assertEqual(list(current.values()), bundle.feature_changes(self.commit, None))
+        read.assert_called_once_with(self.commit)
+
+    def test_notes_do_not_invent_improvements_when_no_feature_notes_were_added(self):
+        self.collect()
+        with mock.patch.object(bundle, "command", side_effect=self.mock_command), \
+                mock.patch.object(bundle, "previous_release", return_value="v1.0"), \
+                mock.patch.object(bundle, "feature_changes", return_value=[]), \
+                mock.patch.object(bundle.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            bundle.notes(self.output_dir)
+        content = (self.root / "nexbox-release-notes.md").read_text(encoding="utf-8")
+        self.assertIn("本次更新未提供新的功能说明。", content)
+        self.assertIn("No new feature notes were provided", content)
+        self.assertNotIn("/commit/", content)
+
+    def test_notes_describe_same_source_as_a_rebuild_without_repeating_features(self):
+        self.collect()
+
+        def command(*args):
+            return "0" if args[:2] == ("git", "rev-list") else self.mock_command(*args)
+
+        with mock.patch.object(bundle, "command", side_effect=command), \
+                mock.patch.object(bundle, "previous_release", return_value="v1.0"), \
+                mock.patch.object(bundle, "feature_changes") as changes, \
+                mock.patch.object(bundle.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            bundle.notes(self.output_dir)
+        changes.assert_not_called()
+        content = (self.root / "nexbox-release-notes.md").read_text(encoding="utf-8")
+        self.assertIn("本次仅重新打包或发布", content)
+        self.assertIn("Same source as the previous release", content)
+        self.assertNotIn("Fixed", content)
 
     def test_notes_refuse_existing_tag(self):
         self.collect()

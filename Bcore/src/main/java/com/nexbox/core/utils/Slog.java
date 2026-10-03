@@ -4,6 +4,7 @@ package com.nexbox.core.utils;
 
 import android.util.Log;
 import com.nexbox.core.xposed.RuntimeLog;
+import java.util.function.Supplier;
 
 
 public final class Slog {
@@ -12,7 +13,27 @@ public final class Slog {
     private Slog() {
     }
 
-    public static boolean isLoggable(String tag, int level) { return RuntimeLog.isEnabled(); }
+    public static boolean isLoggable(String tag, int level) {
+        try { return RuntimeLog.isEnabled(); }
+        catch (RuntimeException | LinkageError unavailable) { return false; }
+    }
+
+    public static int dLazy(String tag, Supplier<String> message) {
+        return writeLazy(Log.DEBUG, tag, message);
+    }
+
+    public static int iLazy(String tag, Supplier<String> message) {
+        return writeLazy(Log.INFO, tag, message);
+    }
+
+    private static int writeLazy(int priority, String tag, Supplier<String> message) {
+        try {
+            return RuntimeLog.isEnabled() ? RuntimeLog.write(priority, tag, message.get(), null) : 0;
+        } catch (RuntimeException | LinkageError unavailable) {
+            // Diagnostic expressions and an unavailable sink must not change an intercepted call.
+            return 0;
+        }
+    }
 
     public static int v(String tag, String msg) {
         return RuntimeLog.write(Log.VERBOSE, tag, msg, null);

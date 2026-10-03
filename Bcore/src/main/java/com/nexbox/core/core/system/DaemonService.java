@@ -13,14 +13,13 @@ import android.os.IBinder;
 import androidx.core.app.NotificationCompat;
 
 import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.R;
 
 
 public class DaemonService extends Service {
     public static final String TAG = "DaemonService";
     private static final int NOTIFY_ID = NexBoxCore.getHostPkg().hashCode();
     private static final String CHANNEL_ID = "nexbox_daemon_channel";
-    private static final String CHANNEL_NAME = "NexBox Daemon Service";
-    private static final String CHANNEL_DESCRIPTION = "Keeps NexBox core services running";
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -72,10 +71,10 @@ public class DaemonService extends Service {
         try {
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
-                CHANNEL_NAME,
+                getString(R.string.nexbox_core_channel_name),
                 NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription(CHANNEL_DESCRIPTION);
+            channel.setDescription(getString(R.string.nexbox_core_channel_description));
             channel.setShowBadge(false);
             channel.setSound(null, null);
             channel.enableVibration(false);
@@ -112,8 +111,8 @@ public class DaemonService extends Service {
     private Notification createNotification() {
         try {
             NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("NexBox Core")
-                .setContentText("Core services are running")
+                .setContentTitle(getString(R.string.nexbox_core_notification_title))
+                .setContentText(getString(R.string.nexbox_core_notification_running))
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)

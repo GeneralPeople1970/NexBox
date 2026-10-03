@@ -6,16 +6,13 @@
     <string name="device_mode_legacy">Existing saved build information</string>
     <string name="device_catalog_open">Select device from catalogue</string>
     <string name="device_catalog_search">Search brand, model or device code</string>
-    <string name="device_catalog_templates_only">Only entries with build templates</string>
     <string name="device_catalog_compatible_only">Hide known ABI mismatches</string>
     <string name="device_catalog_count">%1$d phone candidates</string>
     <string name="device_catalog_failed">Could not load the device catalogue.</string>
-    <string name="device_catalog_fallback">The main catalogue is unavailable; supplemental templates are shown.</string>
     <string name="device_catalog_random">Randomize</string>
     <string name="device_catalog_use">Use this model</string>
     <string name="device_basic_warning">Basic model information only</string>
-    <string name="device_template_warning">Unverified device template</string>
-    <string name="device_randomize_ids">Randomize all</string>
+    <string name="device_randomize_ids">Randomize</string>
     <string name="sim_profile_title">SIM simulation</string>
     <string name="sim_none">No SIM</string>
     <string name="sim_single">Single SIM</string>

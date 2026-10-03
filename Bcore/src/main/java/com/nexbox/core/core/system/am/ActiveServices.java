@@ -39,6 +39,11 @@ public class ActiveServices {
     private final Map<IBinder, IBinder.DeathRecipient> mConnectionDeaths = new HashMap<>();
 
     public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
+        return startService(intent, resolvedType, requireForeground, userId, null, 0L);
+    }
+
+    ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId,
+                               ProcessRecord preparedProcess, long expectedGeneration) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
             return null;
@@ -48,7 +53,14 @@ public class ActiveServices {
         Slog.d(TAG, "action=startService stage=resolved package=" + serviceInfo.packageName
                 + " service=" + serviceInfo.name + " userId=" + userId
                 + " requireForeground=" + requireForeground);
-        ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingPid());
+        ProcessRecord processRecord;
+        if (preparedProcess != null || expectedGeneration > 0L) {
+            BActivityManagerService.requirePreparedProcess(preparedProcess, serviceInfo, userId, expectedGeneration);
+            processRecord = preparedProcess;
+        } else {
+            processRecord = BProcessManagerService.get().startProcessLocked(serviceInfo.packageName,
+                    serviceInfo.processName, userId, -1, Binder.getCallingPid());
+        }
         if (processRecord == null) {
             if (GmsCompat.isCorePackage(serviceInfo.packageName)) return null;
             throw new RuntimeException("Unable to create " + serviceInfo.name);

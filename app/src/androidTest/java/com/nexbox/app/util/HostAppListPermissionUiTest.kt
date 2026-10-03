@@ -27,6 +27,94 @@ class HostAppListPermissionUiTest {
     @get:Rule(order = 0) val foreground: org.junit.rules.TestRule = XpForegroundHostRule()
     @get:Rule(order = 1) val rule = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun firstCompositionDoesNotPublishDenialBeforeAutomaticRequestCompletes() {
+        val backend = FakeBackend()
+        val registry = PermissionRegistry()
+        val frames = mutableListOf<Pair<Boolean, Boolean>>()
+        var blocks = 0
+        var scans = 0
+        lateinit var ui: HostAppListPermissionUi
+        rule.setContent {
+            Fixture(backend, registry) {
+                val state = rememberHostAppListPermission(
+                    onReady = { scans++ }, onUnavailable = { blocks++ })
+                ui = state
+                SideEffect { frames += state.requesting to state.access.canEnumerate }
+                Text("Initial permission fixture")
+            }
+        }
+        rule.runOnIdle {
+            assertEquals(1, registry.requests.size)
+            assertEquals(0, scans)
+            assertEquals(0, blocks)
+            assertTrue(frames.isNotEmpty())
+            assertTrue(frames.all { it.first })
+            backend.miui = MiuiAppListPermission.GRANTED
+            registry.reply(true)
+        }
+        rule.runOnIdle {
+            assertEquals(1, scans)
+            assertEquals(0, blocks)
+            assertFalse(ui.requesting)
+            assertTrue(ui.access.canEnumerate)
+            assertFalse(frames.any { !it.first && !it.second })
+        }
+    }
+
+    @Test fun denialIsPublishedOnlyAfterRequestAndPermissionVerificationFinish() {
+        val backend = FakeBackend()
+        val registry = PermissionRegistry()
+        var blocks = 0
+        lateinit var ui: HostAppListPermissionUi
+        rule.setContent {
+            Fixture(backend, registry) {
+                ui = rememberHostAppListPermission(onReady = { fail("Permission was not granted") },
+                    onUnavailable = { blocks++ })
+                Text("Denied permission fixture")
+            }
+        }
+        rule.runOnIdle {
+            assertTrue(ui.requesting)
+            assertEquals(0, blocks)
+            registry.reply(false)
+        }
+        rule.waitUntil(5_000) { !ui.requesting }
+        rule.runOnIdle {
+            assertEquals(1, blocks)
+            assertFalse(ui.access.canEnumerate)
+        }
+        resume()
+        rule.runOnIdle {
+            assertEquals(1, registry.requests.size)
+            assertEquals(1, blocks)
+        }
+    }
+
+    @Test fun previousFrameRefreshCannotPublishDenialWhileRetryIsPending() {
+        val backend = FakeBackend().apply { requested = true }
+        val registry = PermissionRegistry()
+        var blocks = 0
+        lateinit var ui: HostAppListPermissionUi
+        rule.setContent {
+            Fixture(backend, registry) {
+                ui = rememberHostAppListPermission(onReady = {}, onUnavailable = { blocks++ })
+                Text("Permission retry fixture")
+            }
+        }
+        rule.runOnIdle {
+            assertEquals(1, blocks)
+            assertTrue(registry.requests.isEmpty())
+            val previousFrame = ui
+            previousFrame.retry()
+            previousFrame.refresh()
+            assertEquals(1, registry.requests.size)
+            assertEquals(1, blocks)
+            backend.miui = MiuiAppListPermission.GRANTED
+            registry.reply(true)
+        }
+        rule.runOnIdle { assertFalse(ui.requesting); assertEquals(1, blocks) }
+    }
+
     @Test fun grantWaitsForResultSurvivesRecreationAndDoesNotDoubleLoadOnResume() {
         val backend = FakeBackend()
         val registry = PermissionRegistry()

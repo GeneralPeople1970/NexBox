@@ -8,14 +8,14 @@ pluginManagement {
             gradlePluginPortal()
         }
         maven {
-            url "https://jitpack.io"
+            url = "https://jitpack.io"
             content { includeGroupByRegex("com\\.github\\..*") }
         }
-        maven { url 'https://maven.aliyun.com/repository/releases' }
-        maven { url 'https://maven.aliyun.com/repository/google' }
-        maven { url 'https://maven.aliyun.com/repository/central' }
-        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url = 'https://maven.aliyun.com/repository/releases' }
+        maven { url = 'https://maven.aliyun.com/repository/google' }
+        maven { url = 'https://maven.aliyun.com/repository/central' }
+        maven { url = 'https://maven.aliyun.com/repository/gradle-plugin' }
+        maven { url = 'https://maven.aliyun.com/repository/public' }
         google {
             content {
                 includeGroupByRegex("com\\.android.*")
@@ -35,15 +35,15 @@ dependencyResolutionManagement {
             mavenCentral()
         }
         maven {
-            url "https://jitpack.io"
+            url = "https://jitpack.io"
             // Central/Google artifacts must not depend on JitPack availability.
             content { includeGroupByRegex("com\\.github\\..*") }
         }
-        maven { url 'https://maven.aliyun.com/repository/releases' }
-        maven { url 'https://maven.aliyun.com/repository/google' }
-        maven { url 'https://maven.aliyun.com/repository/central' }
-        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url = 'https://maven.aliyun.com/repository/releases' }
+        maven { url = 'https://maven.aliyun.com/repository/google' }
+        maven { url = 'https://maven.aliyun.com/repository/central' }
+        maven { url = 'https://maven.aliyun.com/repository/gradle-plugin' }
+        maven { url = 'https://maven.aliyun.com/repository/public' }
         google()
         mavenCentral()
     }

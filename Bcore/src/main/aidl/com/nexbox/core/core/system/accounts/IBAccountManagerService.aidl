@@ -5,6 +5,7 @@ import android.accounts.Account;
 import android.accounts.AuthenticatorDescription;
 import android.content.IntentSender;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.RemoteCallback;
 import android.os.UserHandle;
 
@@ -75,4 +76,16 @@ interface IBAccountManagerService {
 
 //    void onAccountAccessed(String token);
     boolean isAccountServiceProcess(int pid, int uid);
+    void startAddAccountSession(in IAccountManagerResponse response, String accountType,
+        String authTokenType, in String[] requiredFeatures, boolean expectActivityLaunch,
+        in Bundle options, int userId);
+    void startUpdateCredentialsSession(in IAccountManagerResponse response, in Account account,
+        String authTokenType, boolean expectActivityLaunch, in Bundle options, int userId);
+    void finishSessionAsUser(in IAccountManagerResponse response, in Bundle sessionBundle,
+        boolean expectActivityLaunch, in Bundle appInfo, int userId);
+    void isCredentialsUpdateSuggested(in IAccountManagerResponse response, in Account account,
+        String statusToken, int userId);
+    Bundle getAccountInteraction(in IBinder capability, in IBinder uiLifetime);
+    Bundle completeAccountInteraction(in IBinder capability, int choice);
+    void cancelAccountInteraction(in IBinder capability);
 }

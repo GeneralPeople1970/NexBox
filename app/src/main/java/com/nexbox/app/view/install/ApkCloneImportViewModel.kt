@@ -2,14 +2,17 @@ package com.nexbox.app.view.install
 
 import com.nexbox.app.util.NexLog
 
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nexbox.app.R
 import com.nexbox.app.data.CloneInstallCoordinator
 import com.nexbox.app.data.CloneInstallReceipt
 import com.nexbox.app.data.CloneInstallSource
 import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.CurrentUserSelection
 import com.nexbox.app.data.prepareCloneSource
+import com.nexbox.app.data.prepareCloneSourceCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class ApkCloneImportFailure(val itemNumber: Int, val message: String)
+data class ApkCloneImportFailure(val itemNumber: Int, @param:StringRes val message: Int)
 
 data class ApkCloneImportState(
     val total: Int = 0,
@@ -42,6 +45,7 @@ internal interface ApkCloneImportOperations {
     fun captureDefaultTarget(): CloneTarget
     fun validateTarget(target: CloneTarget)
     fun prepare(source: String): CloneInstallSource
+    suspend fun prepareCancellable(source: String): CloneInstallSource = prepare(source)
     fun requiresNewUser(source: CloneInstallSource, target: CloneTarget): Boolean
     fun install(source: CloneInstallSource, target: CloneTarget): CloneInstallReceipt
     fun installInNewUser(source: CloneInstallSource): CloneInstallReceipt
@@ -53,6 +57,7 @@ private object DefaultApkCloneImportOperations : ApkCloneImportOperations {
     override fun captureDefaultTarget() = CloneInstallCoordinator.captureDefaultTarget()
     override fun validateTarget(target: CloneTarget) = CloneInstallCoordinator.validateTarget(target)
     override fun prepare(source: String) = prepareCloneSource(source)
+    override suspend fun prepareCancellable(source: String) = prepareCloneSourceCancellable(source)
     override fun requiresNewUser(source: CloneInstallSource, target: CloneTarget) =
         CloneInstallCoordinator.requiresNewUser(source, target)
     override fun install(source: CloneInstallSource, target: CloneTarget) =
@@ -159,7 +164,7 @@ class ApkCloneImportViewModel internal constructor(
             var prepared: CloneInstallSource? = null
             try {
                 val receipt = withContext(ioDispatcher) {
-                    val request = operations.prepare(sources[current.processed]).also { prepared = it }
+                    val request = operations.prepareCancellable(sources[current.processed]).also { prepared = it }
                     currentCoroutineContext().ensureActive()
                     if (operations.requiresNewUser(request, target)) null
                     else {
@@ -181,7 +186,7 @@ class ApkCloneImportViewModel internal constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                recordFailure(e)
+                recordFailure(e, preparingSource = prepared == null)
             } finally {
                 // Covers parse/install failure and cancellation while switching back from I/O.
                 prepared?.close()
@@ -203,12 +208,16 @@ class ApkCloneImportViewModel internal constructor(
         )
     }
 
-    private fun recordFailure(error: Exception) {
+    private fun recordFailure(error: Exception, preparingSource: Boolean = false) {
         NexLog.e("Import", "action=itemFailed index=${mutableState.value.processed + 1} userId=${mutableState.value.target?.userId}", error)
         val current = mutableState.value
         mutableState.value = current.copy(
             processed = current.processed + 1,
-            failures = current.failures + ApkCloneImportFailure(current.processed + 1, error.description())
+            failures = current.failures + ApkCloneImportFailure(current.processed + 1, when {
+                error is SecurityException -> R.string.apk_clone_permission_denied
+                preparingSource -> R.string.apk_clone_source_failed
+                else -> R.string.install_fail
+            })
         )
     }
 
@@ -217,7 +226,7 @@ class ApkCloneImportViewModel internal constructor(
         val current = mutableState.value
         mutableState.value = current.copy(
             processed = current.total,
-            failures = sources.indices.map { ApkCloneImportFailure(it + 1, error.description()) },
+            failures = sources.indices.map { ApkCloneImportFailure(it + 1, R.string.apk_clone_user_unavailable) },
             importing = false,
             completed = true
         )
@@ -230,6 +239,3 @@ class ApkCloneImportViewModel internal constructor(
         super.onCleared()
     }
 }
-
-private fun Exception.description(): String =
-    localizedMessage?.takeIf { it.isNotBlank() } ?: javaClass.simpleName

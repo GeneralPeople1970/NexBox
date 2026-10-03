@@ -73,4 +73,6 @@ interface IBActivityManagerService {
     Intent prepareBroadcast(in Intent intent, String resolvedType, in String[] permissions, in String[] excludedPermissions, in String[] excludedPackages, int userId);
     void registerBroadcastReceiver(in IBinder receiver, in IntentFilter filter, String permission, int flags);
     void unregisterBroadcastReceiver(in IBinder receiver);
+    Bundle pendingIntentOperation(String operation, in Bundle request);
+    Bundle documentOperation(String operation, in Bundle request);
 }

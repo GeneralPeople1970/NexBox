@@ -44,12 +44,34 @@ public class BLocation implements Parcelable {
         return mLongitude;
     }
 
+    /** Value comparison for no-op persistence; keep Object identity and the Parcel layout unchanged. */
+    public boolean sameValueAs(BLocation other) {
+        return other != null
+                && Double.compare(mLatitude, other.mLatitude) == 0
+                && Double.compare(mLongitude, other.mLongitude) == 0
+                && Double.compare(mAltitude, other.mAltitude) == 0
+                && Float.compare(mSpeed, other.mSpeed) == 0
+                && Float.compare(mBearing, other.mBearing) == 0
+                && Float.compare(mAccuracy, other.mAccuracy) == 0;
+    }
+
     public BLocation() {
     }
 
     public BLocation(double latitude, double mLongitude) {
         this.mLatitude = latitude;
         this.mLongitude = mLongitude;
+    }
+
+    /** Explicit value factory for new wire contracts; the historical Parcel reader stays intact. */
+    public static BLocation createValue(double latitude, double longitude, double altitude,
+                                        float speed, float bearing, float accuracy) {
+        BLocation location = new BLocation(latitude, longitude);
+        location.mAltitude = altitude;
+        location.mSpeed = speed;
+        location.mBearing = bearing;
+        location.mAccuracy = accuracy;
+        return location;
     }
 
     public BLocation(Parcel in) {

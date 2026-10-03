@@ -171,13 +171,11 @@ class SearchInteractionUiTest {
         UiStyle.entries.forEach { skin ->
             rule.runOnIdle { style = skin; show = true }
             field().performClick().performTextInput("__no_such_device__")
-            rule.onNodeWithTag("device-catalog-templates").assertIsOff().performClick().assertIsOn()
-            rule.onNodeWithTag("device-catalog-compatible").assertIsOn()
+            rule.onNodeWithTag("device-catalog-compatible").assertIsOn().performClick().assertIsOff()
             rule.onNodeWithText(rule.activity.getString(R.string.device_catalog_use)).assertIsNotEnabled()
             rule.onNodeWithContentDescription(rule.activity.getString(R.string.app_search_close)).performClick()
             field().assertIsNotFocused().assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
-            rule.onNodeWithTag("device-catalog-templates").assertIsOn()
-            rule.onNodeWithTag("device-catalog-compatible").assertIsOn()
+            rule.onNodeWithTag("device-catalog-compatible").assertIsOff()
             rule.runOnIdle { assertEquals(0, selected) }
             rule.onNodeWithText(rule.activity.getString(R.string.cancel)).performClick()
             rule.waitUntil { !show }

@@ -1,6 +1,8 @@
 package com.nexbox.core.core.system.location;
 
 import android.os.IBinder;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.IInterface;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -13,6 +15,8 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -24,11 +28,16 @@ import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.env.BEnvironment;
 import com.nexbox.core.core.env.MetadataParcel;
 import com.nexbox.core.core.system.ISystemService;
+import com.nexbox.core.core.system.pm.BPackageManagerService;
+import com.nexbox.core.core.system.pm.PackageMonitor;
 import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.entity.location.BCell;
 import com.nexbox.core.entity.location.BLocation;
 import com.nexbox.core.entity.location.BLocationConfig;
+import com.nexbox.core.entity.location.BLocationState;
+import com.nexbox.core.core.system.xposed.XposedCallerGuard;
+import com.nexbox.core.core.system.xposed.XposedModulePolicy;
 import com.nexbox.core.fake.frameworks.BLocationManager;
 import com.nexbox.core.utils.compat.LocationListenerCompat;
 import com.nexbox.core.utils.CloseUtils;
@@ -52,6 +61,9 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
             });
     private boolean mConfigLoaded;
     private RuntimeException mConfigLoadError;
+    private boolean mConfigDirty;
+    private final LocationTargetCache mTargetCache = new LocationTargetCache();
+    private final AtomicBoolean mMonitorRegistered = new AtomicBoolean();
 
     public static BLocationManagerService get() {
         return sService;
@@ -189,7 +201,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         synchronized (mLocationConfigs) {
             getOrCreateConfig(userId, pkg).location = location;
             save();
-            Slog.i(TAG, "setLocation userId=" + userId + " pkg=" + pkg + " loc=" + (location != null ? location.toString() : "null"));
+            Slog.iLazy(TAG, () -> "setLocation userId=" + userId + " pkg=" + pkg + " loc=" + (location != null ? location.toString() : "null"));
         }
     }
 
@@ -238,22 +250,87 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
             loadConfig();
             synchronized (mLocationConfigs) {
                 if (mConfigLoadError != null) throw mConfigLoadError;
-                BLocationConfig config = getOrCreateConfig(userId, pkg);
-                BLocation previousLocation = config.location;
-                int previousPattern = config.pattern;
-                config.location = location;
-                config.pattern = pattern;
-                if (!save()) {
-                    config.location = previousLocation;
-                    config.pattern = previousPattern;
-                    throw new IllegalStateException("Could not persist location configuration");
+                applyBatch(userId, null, Collections.singletonList(new BLocationState(pkg, pattern, location, false)));
+            }
+        }
+    }
+
+    @Override
+    public List<BLocationState> getLocationStates(int userId, long userCreateTime, List<String> packages) {
+        XposedCallerGuard.enforceHostManager();
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            synchronized (BUserManagerService.get().mUserLock) {
+                requireUser(userId, userCreateTime);
+                Map<String, Boolean> targets = locationTargets(userId, userCreateTime);
+                loadConfig();
+                synchronized (mLocationConfigs) {
+                    if (mConfigLoadError != null) throw mConfigLoadError;
+                    Map<String, BLocationConfig> configs = mLocationConfigs.get(userId);
+                    return LocationBatch.snapshot(configs == null ? Collections.emptyMap() : configs, targets, packages);
                 }
             }
         }
     }
 
+    @Override
+    public List<BLocationState> setLocationStates(int userId, long userCreateTime, List<BLocationState> states) {
+        XposedCallerGuard.enforceHostManager();
+        if (states == null) throw new IllegalArgumentException("Location states are required");
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            synchronized (BUserManagerService.get().mUserLock) {
+                requireUser(userId, userCreateTime);
+                Map<String, Boolean> targets = locationTargets(userId, userCreateTime);
+                loadConfig();
+                synchronized (mLocationConfigs) {
+                    if (mConfigLoadError != null) throw mConfigLoadError;
+                    return applyBatch(userId, targets, states);
+                }
+            }
+        }
+    }
+
+    private void requireUser(int userId, long generation) {
+        BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+        if (user == null || generation <= 0 || user.createTime != generation) {
+            throw new IllegalStateException("Location user identity changed");
+        }
+    }
+
+    /** Called under the lifecycle/user locks; a normal rocker tick hits metadata in memory. */
+    private Map<String, Boolean> locationTargets(int userId, long generation) {
+        return mTargetCache.get(userId, generation, NexBoxCore.get().isHideRoot(), () -> {
+            List<ApplicationInfo> apps = BPackageManagerService.get().getInstalledApplications(PackageManager.GET_META_DATA, userId);
+            if (apps == null) throw new IllegalStateException("Location package list unavailable");
+            Map<String, Boolean> targets = new LinkedHashMap<>();
+            for (ApplicationInfo app : apps) {
+                if (app == null || app.packageName == null || app.packageName.isEmpty()) {
+                    throw new IllegalStateException("Incomplete location package metadata");
+                }
+                targets.put(app.packageName, !app.packageName.equals(NexBoxCore.getHostPkg())
+                        && !app.packageName.equals("com.nexbox.gallery") && !XposedModulePolicy.isCandidate(app));
+            }
+            return targets;
+        });
+    }
+
+    /** mLocationConfigs must be held. Reading a snapshot never creates per-package state. */
+    private List<BLocationState> applyBatch(int userId, Map<String, Boolean> targets, List<BLocationState> states) {
+        HashMap<String, BLocationConfig> previous = mLocationConfigs.get(userId);
+        HashMap<String, BLocationConfig> configs = previous == null ? new HashMap<>() : previous;
+        try {
+            return LocationBatch.apply(configs, targets, states, mConfigDirty, () -> {
+                if (previous != null || !configs.isEmpty()) mLocationConfigs.put(userId, configs);
+                return save();
+            });
+        } catch (RuntimeException | Error failure) {
+            if (previous == null) mLocationConfigs.remove(userId);
+            throw failure;
+        }
+    }
+
     /** Called by the user lifecycle, including creation after an older build reused an id. */
     public boolean removeUser(int userId) {
+        mTargetCache.removeUser(userId);
         loadConfig();
         synchronized (mLocationConfigs) {
             if (mConfigLoadError != null) return false;
@@ -277,7 +354,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         synchronized (mLocationConfigs) {
             mGlobalConfig.location = location;
             save();
-            Slog.i(TAG, "setGlobalLocation loc=" + (location != null ? location.toString() : "null"));
+            Slog.iLazy(TAG, () -> "setGlobalLocation loc=" + (location != null ? location.toString() : "null"));
         }
     }
 
@@ -418,8 +495,12 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                 fileOutputStream = atomicFile.startWrite();
                 BzFileUtils.writeParcelToOutput(parcel, fileOutputStream);
                 atomicFile.finishWrite(fileOutputStream);
+                mConfigDirty = false;
                 return true;
             } catch (Exception e) {
+                // A legacy setter can leave memory changed after a failed save. A later
+                // no-op management batch must still flush that state before confirming it.
+                mConfigDirty = true;
                 Slog.e("BLocationManagerService", "Container operation failed", e);
                 atomicFile.failWrite(fileOutputStream);
                 return false;
@@ -475,5 +556,15 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     @Override
     public void systemReady() {
         loadConfig();
+        if (mMonitorRegistered.compareAndSet(false, true)) {
+            BPackageManagerService.get().addPackageMonitor(new PackageMonitor() {
+                @Override public void onPackageInstalled(String packageName, int userId) {
+                    mTargetCache.invalidatePackage(packageName, userId);
+                }
+                @Override public void onPackageUninstalled(String packageName, boolean isRemove, int userId) {
+                    mTargetCache.invalidatePackage(packageName, userId);
+                }
+            });
+        }
     }
 }

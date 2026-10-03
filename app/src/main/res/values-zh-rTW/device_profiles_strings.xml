@@ -6,15 +6,12 @@
     <string name="device_mode_legacy">既有裝置資訊</string>
     <string name="device_catalog_open">從機型目錄選擇</string>
     <string name="device_catalog_search">搜尋品牌、型號或裝置代號</string>
-    <string name="device_catalog_templates_only">只顯示具有韌體範本的機型</string>
     <string name="device_catalog_compatible_only">排除已知不相容的 ABI</string>
     <string name="device_catalog_count">%1$d 個手機候選</string>
     <string name="device_catalog_failed">無法載入機型目錄。</string>
-    <string name="device_catalog_fallback">主目錄無法使用，目前僅顯示附加範本。</string>
     <string name="device_catalog_random">隨機選擇</string>
     <string name="device_catalog_use">使用此機型</string>
     <string name="device_basic_warning">僅模擬基本機型資訊</string>
-    <string name="device_template_warning">範本未經實機驗證</string>
     <string name="device_randomize_ids">一鍵隨機</string>
     <string name="sim_profile_title">SIM 模擬</string>
     <string name="sim_none">無卡</string>

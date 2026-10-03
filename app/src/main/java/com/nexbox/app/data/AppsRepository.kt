@@ -6,8 +6,8 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
-import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.MutableLiveData
 import com.nexbox.app.R
 import com.nexbox.app.app.App
@@ -17,7 +17,6 @@ import com.nexbox.app.bean.InstalledAppBean
 import com.nexbox.app.util.AppListPermission
 import com.nexbox.app.util.HostAppListAccessException
 import com.nexbox.app.util.LogPrivacy
-import com.nexbox.app.util.MemoryManager
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.getString
 import com.nexbox.core.NexBoxCore
@@ -33,6 +32,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
+// Android 12-13 still send these running-process pressure levels; Android 14+ no longer does.
+private const val LEGACY_RUNNING_TRIM_MODERATE = 5
+private const val LEGACY_RUNNING_TRIM_CRITICAL = 15
+
 class AppsRepository {
     private val tag = "AppsRepository"
     private val metadataLock = Any()
@@ -43,9 +46,7 @@ class AppsRepository {
     private var hostConfiguration = ""
     private val vmLoadVersion = AtomicLong()
     private var vmSnapshot: VmSnapshot? = null
-    private val icons = BoundedIconCache<AppIconKey, Bitmap>(
-        appIconCacheBudget(Runtime.getRuntime().maxMemory())
-    ) { it.allocationByteCount.toLong() }
+    private val icons get() = AppIconLoader.cache
 
     private data class CachedHostApp(
         val revision: HostPackageRevision,
@@ -103,11 +104,13 @@ class AppsRepository {
     fun onTrimMemory(level: Int) {
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> icons.trimTo(0)
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    level in LEGACY_RUNNING_TRIM_CRITICAL until ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) -> icons.trimTo(0)
             // UI_HIDDEN signals a visibility change, not memory pressure. Retain a small
             // warm cache for returning from a guest or the system permission screen.
             level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> icons.trimTo(icons.maxBytes / 2)
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> icons.trimTo(icons.maxBytes / 2)
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                level >= LEGACY_RUNNING_TRIM_MODERATE -> icons.trimTo(icons.maxBytes / 2)
         }
     }
 
@@ -118,26 +121,9 @@ class AppsRepository {
         application.packageName
     }
 
-    private fun safeLoadAppIcon(application: ApplicationInfo): Bitmap? {
-        if (MemoryManager.shouldSkipIconLoading()) return null
-        return try {
-            NexBoxCore.getPackageManager().getApplicationIcon(application).toBitmap(width = 96, height = 96)
-        } catch (error: OutOfMemoryError) {
-            icons.trimTo(0)
-            NexLog.w(tag, "action=loadIcon deferred=memory package=${application.packageName}")
-            null
-        } catch (error: Exception) {
-            NexLog.w(tag, "action=loadIcon package=${application.packageName}", error)
-            null
-        }
-    }
+    private fun safeLoadAppIcon(application: ApplicationInfo): Bitmap? = AppIconLoader.decode(application)
 
-    private fun iconSources(application: ApplicationInfo): List<AppIconSource> =
-        (listOfNotNull(application.sourceDir) + application.splitSourceDirs.orEmpty())
-            .distinct().map { path ->
-                val file = File(path)
-                AppIconSource(path, file.length(), file.lastModified())
-            }
+    private fun iconSources(application: ApplicationInfo): List<AppIconSource> = AppIconLoader.sources(application)
 
     suspend fun previewInstallList(): Boolean = hostScanMutex.withLock {
         currentCoroutineContext().ensureActive()
@@ -377,9 +363,7 @@ class AppsRepository {
                                     NexBoxCore.getPackageManager()
                                             .getPackageArchiveInfo(file.absolutePath, 0)
                             if (packageInfo != null && packageInfo.packageName == hostPackageName) {
-                                resultLiveData.postValue(
-                                        "Cannot install NexBox from within NexBox. This would create infinite recursion and is not allowed for security reasons."
-                                )
+                                resultLiveData.postValue(getString(R.string.clone_self_not_allowed))
                                 operation.finish(false, "reason=self_install")
                                 return@synchronized
                             }
@@ -393,7 +377,7 @@ class AppsRepository {
             val nexBoxCore = NexBoxCore.get()
 
             val installResult = when {
-                isContentOrFileUri && parsedUri != null -> {
+                isContentOrFileUri -> {
                     nexBoxCore.installPackageAsUser(parsedUri, userId)
                 }
 
@@ -432,12 +416,11 @@ class AppsRepository {
             )
             operation.finish(confirmed, "package=$installedPackage generation=${installedUser?.createTime} readBackConfirmed=$confirmed")
             if (!confirmed) {
-                resultLiveData.postValue(getString(R.string.install_fail,
-                    installResult.msg ?: getString(R.string.install_not_confirmed)))
+                resultLiveData.postValue(getString(R.string.install_not_confirmed))
             }
         } catch (e: Exception) {
             operation.fail(e)
-            resultLiveData.postValue("Installation failed: ${e.message}")
+            resultLiveData.postValue(getString(R.string.install_fail))
         }
     }
 
@@ -473,7 +456,7 @@ class AppsRepository {
             operation.finish(detail = "stageResult=request_returned")
         } catch (e: Exception) {
             operation.fail(e)
-            resultLiveData.postValue("Uninstallation failed: ${e.message}")
+            resultLiveData.postValue(getString(R.string.uninstall_fail))
         }
     }
 
@@ -497,7 +480,7 @@ class AppsRepository {
             operation.finish(detail = "stageResult=request_returned")
         } catch (e: Exception) {
             operation.fail(e)
-            resultLiveData.postValue("Clear failed: ${e.message}")
+            resultLiveData.postValue(getString(R.string.app_clear_failed))
         }
     }
 

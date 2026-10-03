@@ -33,6 +33,7 @@ public final class ApkBundle {
 
     public interface Progress {
         void step(String stage, String details);
+        default void checkCancelled() throws IOException { }
     }
 
     public interface ManifestReader {
@@ -161,7 +162,7 @@ public final class ApkBundle {
                 String entryDetails = "entry=" + (index + 1) + " name=" + safeEntryName(entry.getName());
                 progress.step("bundleEntryRead", entryDetails + " declaredBytes=" + entry.getSize());
                 try {
-                    extractedBytes += extract(zip, entry, apk, MAX_DOCUMENT_BYTES - extractedBytes);
+                    extractedBytes += extract(zip, entry, apk, MAX_DOCUMENT_BYTES - extractedBytes, progress);
                 } catch (IOException error) {
                     ImportException failure = failure("bundleEntryRead", "entry", "Could not read APK entry "
                             + (index + 1) + " (" + safeEntryName(entry.getName()) + "): corrupt, unsupported compression, or size limit exceeded.");
@@ -296,7 +297,8 @@ public final class ApkBundle {
         }
     }
 
-    private static long extract(ZipFile archive, ZipEntry entry, File target, long remaining) throws IOException {
+    private static long extract(ZipFile archive, ZipEntry entry, File target, long remaining,
+                                Progress progress) throws IOException {
         long limit = Math.min(MAX_APK_BYTES, remaining);
         if (entry.getSize() > limit || limit <= 0L) throw new IOException("APK size limit exceeded");
         long count = 0L;
@@ -304,7 +306,11 @@ public final class ApkBundle {
         try (InputStream input = archive.getInputStream(entry); FileOutputStream output = new FileOutputStream(target)) {
             byte[] buffer = new byte[64 * 1024];
             int read;
-            while ((read = input.read(buffer)) != -1) {
+            while (true) {
+                progress.checkCancelled();
+                read = input.read(buffer);
+                if (read == -1) break;
+                progress.checkCancelled();
                 count += read;
                 if (count > limit) throw new IOException("APK size limit exceeded");
                 output.write(buffer, 0, read);

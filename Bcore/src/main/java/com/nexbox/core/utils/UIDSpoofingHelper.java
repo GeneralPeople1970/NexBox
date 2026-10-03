@@ -122,6 +122,7 @@ public class UIDSpoofingHelper {
     
     
     public static void logUIDInfo(String operation, String targetPackage) {
+        if (!Slog.isLoggable(TAG, android.util.Log.DEBUG)) return;
         try {
             int currentUid = Process.myUid();
             int bestUid = getBestUIDForOperation(operation, targetPackage);

@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.graphics.drawable.Drawable
+import androidx.core.content.pm.PackageInfoCompat
 import com.nexbox.app.app.App
 import com.nexbox.core.core.system.xposed.XposedModulePolicy
 import com.nexbox.core.fake.frameworks.BPackageManager
@@ -13,8 +13,8 @@ import com.nexbox.core.fake.frameworks.BPackageManager
 data class ScopeApp(
     val packageName: String,
     val label: String,
-    val icon: Drawable? = null,
-    val versionName: String? = null
+    val versionName: String? = null,
+    val iconKey: AppIconKey? = null
 )
 
 /** IO-only. A failed package-service read must not be mistaken for an empty scope. */
@@ -23,22 +23,28 @@ class ScopeAppRepository(private val context: Context = App.getContext()) {
         userId: Int,
         allowedPackages: Set<String>? = null,
         excludedPackages: Set<String> = emptySet()
-    ): List<ScopeApp> = packages(userId, allowedPackages, excludedPackages).map { info ->
-        val application = checkNotNull(info.applicationInfo)
-        ScopeApp(
-            packageName = info.packageName,
-            label = runCatching { application.loadLabel(context.packageManager)?.toString() }
-                .getOrNull()?.takeIf { it.isNotBlank() } ?: info.packageName,
-            icon = runCatching { application.loadIcon(context.packageManager) }.getOrNull(),
-            versionName = info.versionName
-        )
-    }.sortedWith(compareBy<ScopeApp> { it.label.lowercase() }.thenBy { it.packageName })
+    ): List<ScopeApp> {
+        val owner = CloneTarget(userId, checkNotNull(FakeLocationPrefs.userIdentity(userId)) { "Scope user unavailable" })
+        val revision = UsersRepository.changes.value
+        val apps = packages(userId, allowedPackages, excludedPackages).map { info ->
+            val application = checkNotNull(info.applicationInfo)
+            ScopeApp(
+                packageName = info.packageName,
+                label = runCatching { application.loadLabel(context.packageManager)?.toString() }
+                    .getOrNull()?.takeIf { it.isNotBlank() } ?: info.packageName,
+                versionName = info.versionName,
+                iconKey = AppIconLoader.key(application, owner, PackageInfoCompat.getLongVersionCode(info),
+                    info.lastUpdateTime)
+            )
+        }.sortedWith(compareBy<ScopeApp> { it.label.lowercase() }.thenBy { it.packageName })
+        check(FakeLocationPrefs.userIdentity(userId) == owner.createTime && UsersRepository.changes.value == revision) {
+            "Scope user changed while loading"
+        }
+        return apps
+    }
 
     /** Applying a saved scope does not need to decode every app icon. */
     fun packageNames(userId: Int): Set<String> = packages(userId).mapTo(linkedSetOf()) { it.packageName }
-
-    /** Modules still establish a real clone group, even though they are never scope targets. */
-    fun hasClonedApps(userId: Int): Boolean = clonedPackages(userId).isNotEmpty()
 
     fun isModule(info: ApplicationInfo): Boolean = XposedModulePolicy.isCandidate(info)
 

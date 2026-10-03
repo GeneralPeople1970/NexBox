@@ -19,6 +19,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.Button
+import com.nexbox.app.ui.components.OutlinedButton
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.usesMiuix
 import com.nexbox.app.ui.theme.MiuixActionLabelStyle
@@ -55,7 +56,7 @@ internal fun FakeLocationActions(
         }
     }
     val disable: @Composable (Modifier) -> Unit = { buttonModifier ->
-        Button(onClick = onDisable, enabled = enabled,
+        OutlinedButton(onClick = onDisable, enabled = enabled,
             modifier = buttonModifier.testTag("location-disable")) {
             Text(disableLabel, style = labelStyle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }

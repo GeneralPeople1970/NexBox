@@ -30,7 +30,7 @@ class ApkCloneImportUiTest {
         var closed = 0
         val state = ApkCloneImportState(
             total = 3, processed = 3, successful = 1, skipped = 1,
-            failures = listOf(ApkCloneImportFailure(3, "Fixture failure")),
+            failures = listOf(ApkCloneImportFailure(3, R.string.install_fail)),
             target = CloneTarget(7, 107L), completed = true
         )
         compose.setContent {
@@ -42,7 +42,7 @@ class ApkCloneImportUiTest {
             compose.runOnIdle { style = nextStyle }
             compose.onNodeWithText(context.getString(R.string.apk_clone_import_complete)).assertIsDisplayed()
             compose.onNodeWithText(context.getString(R.string.apk_clone_import_summary, 1, 1, 1)).assertIsDisplayed()
-            compose.onNodeWithText(context.getString(R.string.apk_clone_import_failure, 3, "Fixture failure"))
+            compose.onNodeWithText(context.getString(R.string.apk_clone_import_failure, 3, context.getString(R.string.install_fail)))
                 .assertIsDisplayed()
             compose.runOnIdle { assertEquals(index, closed) }
             compose.onNodeWithText(context.getString(R.string.done)).performClick()

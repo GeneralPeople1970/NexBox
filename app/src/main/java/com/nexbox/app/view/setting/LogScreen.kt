@@ -84,7 +84,7 @@ fun LogScreen(onBack: () -> Unit = {}) {
     }
     fun export(diagnostics: Boolean) {
         if (exporting) return
-        val snapshot = entries.toList()
+        val snapshot = NexLog.snapshot()
         exporting = true
         NexLog.i("Diagnostics", "action=export diagnostics=$diagnostics snapshotEntries=${snapshot.size}")
         scope.launch {
@@ -95,7 +95,7 @@ fun LogScreen(onBack: () -> Unit = {}) {
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = if (diagnostics) "application/zip" else "text/plain"
                     putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri("NexBox logs", uri)
+                    clipData = ClipData.newRawUri(context.getString(R.string.logs_title), uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(Intent.createChooser(send, context.getString(R.string.logs_share_title)))
@@ -141,7 +141,10 @@ internal fun LogScreenContent(
     val query = search.query
     // Retained popup/lazy subcompositions read this render's immutable filter snapshot.
     val selectedLevel = minLevel
-    val visible = remember(entries, selectedLevel, query) { entries.newestLogsFirst(selectedLevel).searchLogs(query) }
+    val newest = remember(entries) { entries.newestLogsFirst(null) }
+    val visible = remember(newest, selectedLevel, query) {
+        newest.filter { selectedLevel == null || it.level.priority >= selectedLevel.priority }.searchLogs(query)
+    }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
     val actionsEnabled = entries.isNotEmpty() && !exporting
     val clearEnabled = !exporting && (entries.isNotEmpty() || onExportDiagnostics != null)

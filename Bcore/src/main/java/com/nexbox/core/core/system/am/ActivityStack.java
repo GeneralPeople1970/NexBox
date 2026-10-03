@@ -37,7 +37,6 @@ import com.nexbox.core.proxy.ProxyActivity;
 import com.nexbox.core.proxy.ProxyManifest;
 import com.nexbox.core.proxy.record.ProxyActivityRecord;
 import com.nexbox.core.utils.ComponentUtils;
-import com.nexbox.core.utils.IntentSanitizer;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.utils.compat.ActivityManagerCompat;
 
@@ -88,25 +87,41 @@ public class ActivityStack {
             throw new IllegalArgumentException("intents are length different than resolvedTypes");
         }
         for (int i = 0; i < intents.length; i++) {
-            startActivityLocked(userId, intents[i], resolvedTypes[i], resultTo, null, -1, 0, options);
+            ResolveInfo target = BPackageManagerService.get().resolveActivity(intents[i], GET_ACTIVITIES, resolvedTypes[i], userId);
+            if (target == null || target.activityInfo == null) return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
+        }
+        for (int i = 0; i < intents.length; i++) {
+            int result = startActivityLocked(userId, intents[i], resolvedTypes[i], resultTo, null, -1, 0, options);
+            if (result < 0) return result;
         }
         return 0;
     }
 
     public int startActivityLocked(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho, int requestCode, int flags, Bundle options) {
+        return startActivityLocked(userId, intent, resolvedType, resultTo, resultWho, requestCode, flags,
+                options, null, 0L);
+    }
+
+    int startActivityLocked(int userId, Intent intent, String resolvedType, IBinder resultTo, String resultWho,
+                            int requestCode, int flags, Bundle options, ProcessRecord preparedProcess,
+                            long expectedGeneration) {
         synchronized (mTasks) {
             synchronizeTasks();
         }
 
         ResolveInfo resolveInfo = BPackageManagerService.get().resolveActivity(intent, GET_ACTIVITIES, resolvedType, userId);
         if (resolveInfo == null || resolveInfo.activityInfo == null) {
-            return 0;
+            return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
         }
         Slog.d(TAG, "startActivityLocked : " + resolveInfo.activityInfo);
         ActivityInfo activityInfo = resolveInfo.activityInfo;
+        if (preparedProcess != null || expectedGeneration > 0L) {
+            BActivityManagerService.requirePreparedProcess(preparedProcess, activityInfo, userId, expectedGeneration);
+        }
 
         ActivityRecord sourceRecord = findActivityRecordByToken(userId, resultTo);
         if (sourceRecord == null) {
+            if (resultTo != null && requestCode >= 0) return ActivityManagerCompat.START_CANCELED;
             resultTo = null;
         }
         TaskRecord sourceTask = null;
@@ -139,7 +154,12 @@ public class ActivityStack {
 
         
         if (taskRecord == null || taskRecord.needNewTask()) {
-            return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags);
+            if (sourceRecord != null && requestCode >= 0) {
+                return startActivityInSourceTask(intent, resolvedType, resultTo, resultWho, requestCode,
+                        flags, options, userId, sourceRecord, activityInfo, launchModeFlags, preparedProcess, expectedGeneration);
+            }
+            return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags,
+                    preparedProcess, expectedGeneration);
         }
         
         mAms.moveTaskToFront(taskRecord.id, 0);
@@ -149,7 +169,9 @@ public class ActivityStack {
             notStartToFront = true;
         }
 
-        boolean startTaskToFront = !notStartToFront
+        boolean launcherRequest = requestCode < 0 && Intent.ACTION_MAIN.equals(intent.getAction())
+                && intent.hasCategory(Intent.CATEGORY_LAUNCHER);
+        boolean startTaskToFront = launcherRequest && !notStartToFront
                 && ComponentUtils.intentFilterEquals(taskRecord.rootIntent, intent)
                 && taskRecord.rootIntent.getFlags() == intent.getFlags();
 
@@ -190,7 +212,7 @@ public class ActivityStack {
             } else {
                 synchronized (mLaunchingActivities) {
                     for (ActivityRecord launchingActivity : mLaunchingActivities) {
-                        if (!launchingActivity.finished && launchingActivity.component.equals(intent.getComponent())) {
+                        if (launcherRequest && !launchingActivity.finished && launchingActivity.component.equals(intent.getComponent())) {
                             
                             ignore = true;
                         }
@@ -235,41 +257,51 @@ public class ActivityStack {
         }
         
 
-        if (newIntentRecord != null) {
+        if (newIntentRecord != null && requestCode < 0) {
             
-            deliverNewIntentLocked(newIntentRecord, intent);
+            deliverNewIntentLocked(newIntentRecord, intent, expectedGeneration);
             return 0;
         } else if (ignore) {
             return 0;
         }
 
-        if (resultTo == null) {
-            ActivityRecord top = taskRecord.getTopActivityRecord();
-            if (top != null) {
-                resultTo = top.token;
-            }
-        } else if (sourceTask != null) {
-            ActivityRecord top = sourceTask.getTopActivityRecord();
-            if (top != null) {
-                resultTo = top.token;
-            }
-        }
+        ActivityRecord launchSource = sourceRecord != null ? sourceRecord : topActivityRecord;
+        if (launchSource == null) return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo,
+                launchModeFlags, preparedProcess, expectedGeneration);
+        if (resultTo == null && requestCode < 0) resultTo = launchSource.token;
         return startActivityInSourceTask(intent,
-                resolvedType, resultTo, resultWho, requestCode, flags, options, userId, topActivityRecord, activityInfo, launchModeFlags);
+                resolvedType, resultTo, resultWho, requestCode, flags, options, userId, launchSource, activityInfo,
+                launchModeFlags, preparedProcess, expectedGeneration);
     }
 
-    private void deliverNewIntentLocked(ActivityRecord activityRecord, Intent intent) {
+    private void deliverNewIntentLocked(ActivityRecord activityRecord, Intent intent, long expectedGeneration) {
+        if (expectedGeneration > 0L) {
+            BActivityManagerService.requirePreparedProcess(activityRecord.processRecord, activityRecord.info,
+                    activityRecord.userId, expectedGeneration);
+        }
         try {
             activityRecord.processRecord.bActivityThread.handleNewIntent(activityRecord.token, intent);
         } catch (RemoteException e) {
-            Slog.e("ActivityStack", "Container operation failed", e);
+            throw new IllegalStateException("Activity process died before intent delivery", e);
         }
     }
 
     private Intent startActivityProcess(int userId, Intent intent, ActivityInfo
             info, ActivityRecord record) {
+        return startActivityProcess(userId, intent, info, record, null, 0L);
+    }
+
+    private Intent startActivityProcess(int userId, Intent intent, ActivityInfo info, ActivityRecord record,
+                                        ProcessRecord preparedProcess, long expectedGeneration) {
         ProxyActivityRecord stubRecord = new ProxyActivityRecord(userId, info, intent, record);
-        ProcessRecord targetApp = BProcessManagerService.get().startProcessLocked(info.packageName, info.processName, userId, -1, Binder.getCallingPid());
+        ProcessRecord targetApp;
+        if (preparedProcess != null || expectedGeneration > 0L) {
+            BActivityManagerService.requirePreparedProcess(preparedProcess, info, userId, expectedGeneration);
+            targetApp = preparedProcess;
+        } else {
+            targetApp = BProcessManagerService.get().startProcessLocked(info.packageName, info.processName,
+                    userId, -1, Binder.getCallingPid());
+        }
         if (targetApp == null) {
             throw new RuntimeException("Unable to create process, name:" + info.name);
         }
@@ -277,9 +309,9 @@ public class ActivityStack {
     }
 
     private int startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo
-            activityInfo, IBinder resultTo, int launchMode) {
+            activityInfo, IBinder resultTo, int launchMode, ProcessRecord preparedProcess, long expectedGeneration) {
         ActivityRecord record = newActivityRecord(intent, activityInfo, resultTo, userId);
-        Intent shadow = startActivityProcess(userId, intent, activityInfo, record);
+        Intent shadow = startActivityProcess(userId, intent, activityInfo, record, preparedProcess, expectedGeneration);
 
         shadow.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
         shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
@@ -290,12 +322,25 @@ public class ActivityStack {
         return 0;
     }
 
+    Intent prepareHostDocumentActivity(Intent intent, int userId) {
+        ResolveInfo resolved = BPackageManagerService.get().resolveActivity(intent, GET_ACTIVITIES, intent.getType(), userId);
+        if (resolved == null || resolved.activityInfo == null) throw new IllegalArgumentException("Picker candidate unavailable");
+        intent.setFlags(intent.getFlags() & ~(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK | Intent.FLAG_ACTIVITY_FORWARD_RESULT));
+        ActivityRecord record = newActivityRecord(intent, resolved.activityInfo, null, userId);
+        return startActivityProcess(userId, intent, resolved.activityInfo, record);
+    }
+
     private int startActivityInSourceTask(Intent intent, String resolvedType,
                                           IBinder resultTo, String resultWho, int requestCode, int flags,
                                           Bundle options,
-                                          int userId, ActivityRecord sourceRecord, ActivityInfo activityInfo, int launchMode) {
+                                          int userId, ActivityRecord sourceRecord, ActivityInfo activityInfo, int launchMode,
+                                          ProcessRecord preparedProcess, long expectedGeneration) {
+        if (expectedGeneration > 0L) {
+            BActivityManagerService.requirePreparedProcess(sourceRecord.processRecord, sourceRecord.info,
+                    userId, expectedGeneration);
+        }
         ActivityRecord selfRecord = newActivityRecord(intent, activityInfo, resultTo, userId);
-        Intent shadow = startActivityProcess(userId, intent, activityInfo, selfRecord);
+        Intent shadow = startActivityProcess(userId, intent, activityInfo, selfRecord, preparedProcess, expectedGeneration);
         shadow.setAction(UUID.randomUUID().toString());
         shadow.addFlags(launchMode);
         if (resultTo == null) {
@@ -312,12 +357,13 @@ public class ActivityStack {
             flags &= ~ActivityManagerCompat.START_FLAG_NATIVE_DEBUGGING;
             flags &= ~ActivityManagerCompat.START_FLAG_TRACK_ALLOCATION;
 
-            BRIActivityManager.get(BRActivityManagerNative.get().getDefault()).startActivity(appThread, NexBoxCore.getHostPkg(), intent,
+            Integer result = BRIActivityManager.getWithException(BRActivityManagerNative.get().getDefault()).startActivity(appThread, NexBoxCore.getHostPkg(), intent,
                     resolvedType, resultTo, resultWho, requestCode, flags, null, options);
+            if (result == null) throw new IllegalStateException("Activity manager returned no launch result");
+            return result;
         } catch (Throwable e) {
-            Slog.e("ActivityStack", "Container operation failed", e);
+            throw new IllegalStateException("Activity launch failed", e);
         }
-        return 0;
     }
 
     private ActivityRecord getTopActivityRecord() {
@@ -334,6 +380,7 @@ public class ActivityStack {
                                                    int userId, ProxyActivityRecord target,
                                                    ActivityInfo activityInfo) {
         Intent shadow = new Intent();
+        shadow.setFlags(intent.getFlags());
         TypedArray typedArray = null;
         try {
             Resources resources = PackageManagerCompat.getResources(NexBoxCore.getContext(), activityInfo.applicationInfo);
@@ -362,7 +409,8 @@ public class ActivityStack {
                 typedArray.recycle();
             }
         }
-        IntentSanitizer.sanitizeClassExtrasForIpc(intent);
+        // Guest extras may contain its own Parcelable classes. Keep the opaque Bundle here;
+        // class-extra sanitization happens in the originating guest before the core IPC.
         ProxyActivityRecord.saveStub(shadow, intent, target.mActivityInfo, target.mActivityRecord, target.mUserId);
         return shadow;
     }

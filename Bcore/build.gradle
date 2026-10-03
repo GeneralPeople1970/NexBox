@@ -1,20 +1,22 @@
 apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+apply plugin: 'org.jetbrains.kotlin.kapt'
 
 android {
-    namespace 'com.nexbox.core'
+    namespace = 'com.nexbox.core'
 
     compileSdk rootProject.ext.compileSdkVersion
-    ndkVersion '27.0.12077973'
+    ndkVersion = '27.0.12077973'
     aidlPackagedList "android/app/IServiceConnection.aidl"
     aidlPackagedList "android/accounts/IAccountManagerResponse.aidl"
     buildFeatures {
-        aidl true
-        prefab true
+        aidl = true
+        prefab = true
     }
     defaultConfig {
         minSdkVersion rootProject.ext.minSdk
 
-        consumerProguardFiles "consumer-rules.pro"
+        consumerProguardFiles "consumer-rules.pro", "core-retention.pro"
         ndk {
             abiFilters.addAll(rootProject.ext.nexboxAbis)
         }
@@ -23,7 +25,7 @@ android {
     buildTypes {
         release {
             minifyEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'core-retention.pro'
         }
     }
 
@@ -37,6 +39,9 @@ android {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
+    kotlinOptions {
+        jvmTarget = '21'
+    }
     tasks.withType(JavaCompile) {
         options.compilerArgs << "-Xlint:-deprecation" << "-Xlint:-unchecked" << "-Xlint:-rawtypes"
         options.fork = true
@@ -47,37 +52,40 @@ android {
     }
     packagingOptions {
         jniLibs {
-            useLegacyPackaging true
+            useLegacyPackaging = true
         }
     }
     lintOptions {
-        checkReleaseBuilds false
-        abortOnError false
-        warningsAsErrors false
+        checkReleaseBuilds = false
+        abortOnError = false
+        warningsAsErrors = false
         disable "UnusedResources", 'RestrictedApi'
         textOutput "stdout"
-        textReport false
+        textReport = false
         checkOnly 'NewApi', 'InlinedApi'
     }
 }
+
+kapt {
+    // Java mirror declarations still produce JavaPoet sources, before Kotlin consumes them.
+    correctErrorTypes = true
+}
+
 tasks.withType(Javadoc) {
     options.addStringOption('Xdoclint:none', '-quiet')
     options.addStringOption('encoding', 'UTF-8')
     options.addStringOption('charSet', 'UTF-8')
 }
 
-tasks.withType(JavaCompile).configureEach { task ->
-    task.doFirst {
-        def genDir = layout.buildDirectory.dir("generated").get().asFile
-        if (genDir.exists()) {
-            genDir.eachFileRecurse { file ->
-                if (file.name.endsWith(".java")) {
-                    def text = file.getText('UTF-8')
-                    if (text.contains("* Using:")) {
-                        def cleaned = text.replaceAll("\\* Using:.*", "* Using: [cleaned for windows]")
-                        if (cleaned != text) file.setText(cleaned, 'UTF-8')
-                    }
-                }
+// AIDL embeds Windows paths in Java comments. Clean at the producer so kapt and
+// javac both see valid source (a backslash followed by u starts a Unicode escape).
+tasks.matching { it.name.startsWith('compile') && it.name.endsWith('Aidl') }.configureEach { task ->
+    task.doLast {
+        task.outputs.files.asFileTree.matching { include '**/*.java' }.each { file ->
+            def text = file.getText('UTF-8')
+            if (text.contains("* Using:")) {
+                def cleaned = text.replaceAll("\\* Using:.*", "* Using: [cleaned for windows]")
+                if (cleaned != text) file.setText(cleaned, 'UTF-8')
             }
         }
     }
@@ -92,7 +100,7 @@ dependencies {
     implementation project(':xposed-runtime')
     // The module-app Binder ABI is distinct from the code-injection API. Keep the official ABI.
     implementation 'io.github.libxposed:interface:102.0.0'
-    annotationProcessor(project(":compiler"))
+    kapt(project(":compiler"))
     implementation 'androidx.appcompat:appcompat:1.2.0'
 
     implementation 'com.moandjiezana.toml:toml4j:0.7.2'

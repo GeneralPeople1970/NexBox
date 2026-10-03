@@ -13,23 +13,22 @@ import com.nexbox.core.fake.device.DeviceSpoofProfile
 /** Checks the bundled catalogue without installing a fixture or changing user profiles. */
 @RunWith(AndroidJUnit4::class)
 class DeviceCatalogIntegrationTest {
-    @Test fun bundledCatalogGeneratesTemplateBackedProfiles() {
+    @Test fun bundledCatalogGeneratesProfilesFromTheMainCatalog() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val catalog = DeviceCatalog.get(context)
-        assertEquals("", catalog.warning)
-        assertTrue(catalog.entries.any { !it.supplementalOnly && it.template == null })
-        val templates = catalog.search("", true, true).associateBy { it.id }
-        assertTrue(templates.isNotEmpty())
+        assertTrue(catalog.search("", false).size > 10_000)
+        val candidates = catalog.search("", true).associateBy { it.id }
+        assertTrue(candidates.isNotEmpty())
         repeat(25) {
             val profile = DeviceSpoofManager.generateRandomProfile()
-            val template = requireNotNull(templates[profile.catalogId]?.template)
-            assertEquals(DeviceSpoofProfile.MODE_TEMPLATE, profile.buildMode)
-            assertEquals(template.manufacturer, profile.manufacturer)
-            assertEquals(template.brand, profile.brand)
-            assertEquals(template.model, profile.model)
-            assertEquals(template.device, profile.device)
-            assertEquals(template.product, profile.product)
-            assertEquals(template.fingerprint, profile.fingerprint)
+            val candidate = requireNotNull(candidates[profile.catalogId])
+            assertEquals(DeviceSpoofProfile.MODE_BASIC, profile.buildMode)
+            assertEquals(candidate.manufacturer, profile.manufacturer)
+            assertEquals(candidate.brand, profile.brand)
+            assertEquals(candidate.modelName, profile.model)
+            assertEquals(candidate.device, profile.device)
+            assertEquals("", profile.product)
+            assertEquals("", profile.fingerprint)
             assertTrue(DeviceIdentifierGenerator.isValidAndroidId(profile.androidId))
             assertTrue(DeviceIdentifierGenerator.isValidSerial(profile.serial))
             assertTrue(DeviceIdentifierGenerator.isValidImei(profile.imei))
@@ -47,23 +46,24 @@ class DeviceCatalogIntegrationTest {
         assertEquals(values(expected), values(actual))
     }
 
-    @Test fun fullRandomizationChangesTheModelIdentifiersAndSimWithoutSaving() {
+    @Test fun fullRandomizationChangesTheModelAndIdentifiersButPreservesSimWithoutSaving() {
         val original = DeviceSpoofManager.generateRandomProfile()
+            .withSimProfile(com.nexbox.core.fake.device.SimProfile.randomized())
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val templates = DeviceCatalog.get(context).search("", true, true)
+        val candidates = DeviceCatalog.get(context).search("", true)
         val randomized = DeviceSpoofManager.randomizeAll(original)
-        if (templates.map { it.template!!.manufacturer to it.template.model }.distinct().size > 1) {
+        if (candidates.map { it.manufacturer to it.modelName }.distinct().size > 1) {
             assertNotEquals(original.manufacturer to original.model, randomized.manufacturer to randomized.model)
         }
-        assertEquals(DeviceSpoofProfile.MODE_TEMPLATE, randomized.buildMode)
-        assertTrue(randomized.product.isNotBlank())
-        assertTrue(randomized.fingerprint.isNotBlank())
+        assertEquals(DeviceSpoofProfile.MODE_BASIC, randomized.buildMode)
+        assertTrue(randomized.product.isBlank())
+        assertTrue(randomized.fingerprint.isBlank())
         assertNotEquals(original.androidId, randomized.androidId)
         assertNotEquals(original.serial, randomized.serial)
         assertNotEquals(original.imei, randomized.imei)
         assertNotEquals(original.macAddress, randomized.macAddress)
         assertNotEquals(original.oaid, randomized.oaid)
-        assertTrue(randomized.simProfile.enabled)
+        assertEquals(original.simProfile.toJson(), randomized.simProfile.toJson())
         assertNull(randomized.simProfile.validationError())
     }
 }

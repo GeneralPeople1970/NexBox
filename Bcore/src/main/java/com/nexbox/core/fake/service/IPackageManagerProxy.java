@@ -190,12 +190,16 @@ public class IPackageManagerProxy extends BinderInvocationStub {
 
             String resolvedType = (String) args[1];
             int flags = MethodParameterUtils.toInt(args[2]);
-            ResolveInfo resolveInfo = NexBoxCore.getBPackageManager().resolveIntent(intent, resolvedType, flags, NexBoxCore.getUserId());
+            IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
+            ResolveInfo resolveInfo = packages.resolveIntent(intent, resolvedType, flags, NexBoxCore.getUserId());
             if (resolveInfo != null) {
                 return resolveInfo;
             }
             MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
-            return method.invoke(who, args);
+            ResolveInfo host = (ResolveInfo) invokeOriginal(who, method, args);
+            return com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.activityInfo)
+                    ? null : host;
         }
     }
 
@@ -206,12 +210,16 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             Intent intent = (Intent) args[0];
             String resolvedType = (String) args[1];
             int flags = MethodParameterUtils.toInt(args[2]);
-            ResolveInfo resolveInfo = NexBoxCore.getBPackageManager().resolveService(intent, flags, resolvedType, NexBoxCore.getUserId());
+            IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
+            ResolveInfo resolveInfo = packages.resolveService(intent, flags, resolvedType, NexBoxCore.getUserId());
             if (resolveInfo != null) {
                 return resolveInfo;
             }
             MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
-            return method.invoke(who, args);
+            ResolveInfo host = (ResolveInfo) invokeOriginal(who, method, args);
+            return com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.serviceInfo)
+                    ? null : host;
         }
     }
 
@@ -584,7 +592,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String type = MethodParameterUtils.getFirstParam(args, String.class);
             Integer flags = MethodParameterUtils.getFirstParam(args, Integer.class);
             List<ResolveInfo> resolves = NexBoxCore.getBPackageManager().queryBroadcastReceivers(intent, flags, type, BActivityThread.getUserId());
-            Slog.d(TAG, "queryIntentReceivers count=" + (resolves == null ? 0 : resolves.size()));
+            Slog.dLazy(TAG, () -> "queryIntentReceivers count=" + (resolves == null ? 0 : resolves.size()));
 
             
             return ParceledListSliceCompat.create(resolves);
@@ -606,9 +614,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                     return providerInfo;
                 }
             }
-            ProviderInfo providerInfo = NexBoxCore.getBPackageManager().resolveContentProvider(authority, flags, BActivityThread.getUserId());
+            IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
+            ProviderInfo providerInfo = packages.resolveContentProvider(authority, flags, BActivityThread.getUserId());
             if (providerInfo == null) {
                 providerInfo = NexBoxCore.getPackageManager().resolveContentProvider(authority, flags);
+                if (providerInfo != null && com.nexbox.core.core.GmsCompat.isCorePackage(providerInfo.packageName)) return null;
                 if (providerInfo != null && AppSystemEnv.isOpenPackage(providerInfo.packageName)) {
                     return providerInfo;
                 }
@@ -637,7 +648,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 uid = (int) args[0];
             }
             String[] packagesForUid = NexBoxCore.getBPackageManager().getPackagesForUid(uid);
-            Slog.d(TAG, args[0] + " , " + BActivityThread.getAppProcessName() + " GetPackagesForUid: " + Arrays.toString(packagesForUid));
+            Slog.dLazy(TAG, () -> args[0] + " , " + BActivityThread.getAppProcessName() + " GetPackagesForUid: " + Arrays.toString(packagesForUid));
             return packagesForUid;
         }
     }

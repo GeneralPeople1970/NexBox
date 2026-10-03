@@ -32,6 +32,7 @@ public class ProxyContentProvider extends ContentProvider {
 
             Bundle bundle = new Bundle();
             BundleCompat.putBinder(bundle, "_Black_|_client_", NexBoxCore.currentActivityThread());
+            bundle.putInt("_Black_|_pid_", android.os.Process.myPid());
             return bundle;
         }
         return super.call(method, arg, extras);

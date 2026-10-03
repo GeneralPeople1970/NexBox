@@ -19,6 +19,12 @@ public class IssuedModuleStateTest {
         assertTrue(issued().requiresRestart(original.withModule(0, "com.test.module", false, List.of("com.test.app"))));
         assertTrue(issued().requiresRestart(original.removePackage(0, "com.test.module", false)));
     }
+    @Test public void scopeChangesOnlyInvalidateTargetsWhoseInjectionChanges() {
+        assertFalse(issued().requiresRestart(original.withModule(0, "com.test.module", true,
+                List.of("com.test.app", "com.test.other"))));
+        assertTrue(issued().requiresRestart(original.withModule(0, "com.test.module", true,
+                List.of("com.test.other"))));
+    }
     @Test public void codeUpdateBeforeFirstReportStillRequiresRestart() {
         var state = issued();
         state.invalidate("com.test.module", -1, false);

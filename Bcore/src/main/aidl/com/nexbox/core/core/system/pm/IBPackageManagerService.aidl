@@ -10,10 +10,12 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.content.Intent;
 import android.content.ComponentName;
+import android.os.Bundle;
 import java.util.List;
 import com.nexbox.core.entity.pm.InstallResult;
 import com.nexbox.core.entity.pm.InstallOption;
 import com.nexbox.core.entity.pm.InstalledPackage;
+import com.nexbox.core.core.system.pm.IBCloneInstallSession;
 
 
 interface IBPackageManagerService {
@@ -47,10 +49,15 @@ interface IBPackageManagerService {
     boolean clearPackageIfMatches(String packageName, int userId, long expectedUserCreateTime);
     void stopPackage(String packageName, int userId);
     boolean stopPackageIfMatches(String packageName, int userId, long expectedUserCreateTime);
+    boolean stopPackagesIfMatches(in List<String> packageNames, int userId, long expectedUserCreateTime);
     void deleteUser(int userId);
 
     boolean isInstalled(String packageName, int userId);
     List<InstalledPackage> getInstalledPackagesAsUser(int userId);
     String[] getPackagesForUid(int uid, int userId);
     IBinder getGuestPackageInstaller();
+    Bundle getApplicationLocaleState(String packageName, int userId);
+    void setApplicationLocales(String packageName, String languageTags, int userId);
+    void setOverrideLocaleConfig(String packageName, String languageTags, int userId);
+    IBCloneInstallSession prepareCloneInstall(String source, in InstallOption option, IBinder owner);
 }

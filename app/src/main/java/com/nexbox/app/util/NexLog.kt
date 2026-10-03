@@ -45,7 +45,10 @@ object NexLog {
     private const val PREFS_NAME = "app_prefs"
     private val session = UUID.randomUUID().toString().take(12)
     private val operationIds = AtomicLong()
-    private val io = Executors.newSingleThreadExecutor { Thread(it, "nexlog-io").apply { isDaemon = true } }
+    private val io = Executors.newSingleThreadScheduledExecutor { Thread(it, "nexlog-io").apply { isDaemon = true } }
+    private val publications = Executors.newSingleThreadScheduledExecutor { Thread(it, "nexlog-snapshot").apply { isDaemon = true } }
+    private val writeLock = Any()
+    private val writeBatch = ArrayList<Entry>(64)
     private val pendingWrites = AtomicInteger()
     private val droppedWrites = AtomicLong()
     private val rateLimiter = LogRateLimiter()
@@ -75,20 +78,26 @@ object NexLog {
         },
         append = ::enqueueWrite,
         clearFiles = { clearEpoch ->
-            io.execute {
-                RuntimeLog.withoutLogging {
-                    try {
-                        fileStore?.clear(clearEpoch)
-                        legacyDiagnostics().forEach { file ->
-                            check(file.delete() || !file.exists()) { "Could not clear legacy diagnostic file" }
-                        }
-                        mutableStorageError.value = null
-                    } catch (error: Exception) { storageFailure("clear", error) }
+            synchronized(writeLock) {
+                enqueueBatchLocked()
+                io.execute {
+                    RuntimeLog.withoutLogging {
+                        try {
+                            fileStore?.clear(clearEpoch)
+                            legacyDiagnostics().forEach { file ->
+                                check(file.delete() || !file.exists()) { "Could not clear legacy diagnostic file" }
+                            }
+                            mutableStorageError.value = null
+                        } catch (error: Exception) { storageFailure("clear", error) }
+                    }
                 }
             }
         },
         persistenceFailure = { error ->
             mutableStorageError.value = "Debugging settings were not saved: ${error.javaClass.simpleName}"
+        },
+        scheduleSnapshot = { publish ->
+            publications.schedule({ publish() }, 50, TimeUnit.MILLISECONDS)
         }
     )
     val entries = recorder.entries
@@ -125,7 +134,7 @@ object NexLog {
             override fun crash(thread: Thread, error: Throwable) { captureCrash(thread, error) }
         })
         remote?.start()
-        i("Session", "stage=attach ${environmentSummary()}")
+        i("Session") { "stage=attach ${environmentSummary()}" }
     }
 
     fun setRecordingEnabled(enabled: Boolean): Boolean = changeSettings { recorder.setRecordingEnabled(enabled) }
@@ -137,7 +146,7 @@ object NexLog {
         val changed = change()
         if (changed) {
             publishConfiguration()
-            i("Session", "stage=settings recording=${settings.value.recordingEnabled} adb=${settings.value.adbEnabled} ${environmentSummary()}")
+            i("Session") { "stage=settings recording=${settings.value.recordingEnabled} adb=${settings.value.adbEnabled} ${environmentSummary()}" }
         }
         return changed
     }
@@ -152,12 +161,41 @@ object NexLog {
         RuntimeLog.configurationChanged()
     }
     internal fun configuration() = recorder.configuration()
+    fun isEnabled(): Boolean = recorder.configuration().enabled
+    fun snapshot(): List<Entry> = recorder.snapshot()
 
     @JvmStatic @JvmOverloads fun v(tag: String, message: String, error: Throwable? = null) = log(Level.VERBOSE, tag, message, error)
     @JvmStatic @JvmOverloads fun d(tag: String, message: String, error: Throwable? = null) = log(Level.DEBUG, tag, message, error)
     @JvmStatic @JvmOverloads fun i(tag: String, message: String, error: Throwable? = null) = log(Level.INFO, tag, message, error)
     @JvmStatic @JvmOverloads fun w(tag: String, message: String, error: Throwable? = null) = log(Level.WARN, tag, message, error)
     @JvmStatic @JvmOverloads fun e(tag: String, message: String, error: Throwable? = null) = log(Level.ERROR, tag, message, error)
+
+    inline fun v(tag: String, error: Throwable? = null, message: () -> String) {
+        logLazy(Level.VERBOSE, tag, error, message)
+    }
+    inline fun d(tag: String, error: Throwable? = null, message: () -> String) {
+        logLazy(Level.DEBUG, tag, error, message)
+    }
+    inline fun i(tag: String, error: Throwable? = null, message: () -> String) {
+        logLazy(Level.INFO, tag, error, message)
+    }
+    inline fun w(tag: String, error: Throwable? = null, message: () -> String) {
+        logLazy(Level.WARN, tag, error, message)
+    }
+    inline fun e(tag: String, error: Throwable? = null, message: () -> String) {
+        logLazy(Level.ERROR, tag, error, message)
+    }
+
+    @PublishedApi
+    internal inline fun logLazy(level: Level, tag: String, error: Throwable?, message: () -> String) {
+        if (!isEnabled()) return
+        try { log(level, tag, message(), error) }
+        catch (failure: Exception) { reportLazyFailure(failure) }
+        catch (failure: LinkageError) { reportLazyFailure(failure) }
+    }
+
+    @PublishedApi
+    internal fun reportLazyFailure(failure: Throwable) = pipelineFailure(failure)
 
     fun log(level: Level, tag: String, message: String, error: Throwable? = null) {
         val configuration = recorder.configuration()
@@ -181,11 +219,15 @@ object NexLog {
 
     private fun pipelineFailure(error: Throwable) {
         // Fail closed: do not fall back to printing an unredacted message or exception.
-        val message = "Diagnostic pipeline unavailable: ${error.javaClass.simpleName}"
-        if (mutableStorageError.value != message) {
-            mutableStorageError.value = message
-            recorder.log(Level.ERROR, "LogPipeline", writeFile = false) { message }
-        }
+        try {
+            val message = "Diagnostic pipeline unavailable: ${error.javaClass.simpleName}"
+            if (mutableStorageError.value != message) {
+                mutableStorageError.value = message
+                recorder.log(Level.ERROR, "LogPipeline", writeFile = false) { message }
+            }
+        } catch (_: Exception) {
+            // A broken mirror/snapshot destination must not make the diagnostic fallback fatal.
+        } catch (_: LinkageError) { }
     }
     internal fun acceptRemote(entry: PendingLog, callerPid: Int) {
         if (!mainProcess) return
@@ -206,7 +248,8 @@ object NexLog {
         )
     }
     fun operation(tag: String, name: String, fields: String = "") = LogOperation(
-        "$session-${operationIds.incrementAndGet()}", name, fields, { level, message, error -> log(level, tag, message, error) }
+        "$session-${operationIds.incrementAndGet()}", name, fields,
+        { level, message, error -> log(level, tag, message, error) }, enabled = ::isEnabled
     )
     fun <T> trace(tag: String, name: String, fields: String = "", block: (LogOperation) -> T): T {
         val operation = operation(tag, name, fields)
@@ -232,13 +275,27 @@ object NexLog {
             mutableStorageError.value = "Disk queue full; some entries were not persisted"
             return
         }
+        synchronized(writeLock) {
+            writeBatch.add(entry)
+            if (writeBatch.size == 1) io.schedule({
+                synchronized(writeLock) { enqueueBatchLocked() }
+            }, 50, TimeUnit.MILLISECONDS)
+            if (writeBatch.size >= 64) enqueueBatchLocked()
+        }
+    }
+
+    /** Called while holding writeLock; clear/history barriers enqueue the preceding partial batch. */
+    private fun enqueueBatchLocked() {
+        if (writeBatch.isEmpty()) return
+        val batch = writeBatch.toList()
+        writeBatch.clear()
         io.execute {
             try {
                 RuntimeLog.withoutLogging {
-                    try { fileStore?.append(format(entry)) }
+                    try { fileStore?.appendBatch(batch.map(::format)) }
                     catch (error: Exception) { storageFailure("append", error) }
                 }
-            } finally { pendingWrites.decrementAndGet() }
+            } finally { pendingWrites.addAndGet(-batch.size) }
         }
     }
     private fun storageFailure(action: String, error: Throwable) {
@@ -293,7 +350,7 @@ object NexLog {
     }
 
     /** Current snapshot only; all display levels, chronological, never appends a Logcat dump. */
-    fun exportForShare(snapshot: List<Entry> = entries.value, scope: String = "all levels"): Uri? {
+    fun exportForShare(snapshot: List<Entry> = recorder.snapshot(), scope: String = "all levels"): Uri? {
         val context = appContext ?: return null
         return try {
             val out = newExport(context, ".txt")
@@ -312,24 +369,28 @@ object NexLog {
     fun exportDiagnosticsForShare(): Uri? {
         val context = appContext ?: return null
         return try {
-            io.submit(Callable {
-                var result: Uri? = null
-                RuntimeLog.withoutLogging {
-                    val out = newExport(context, ".zip")
-                    ZipOutputStream(out.outputStream().buffered()).use { zip ->
-                        fun add(name: String, text: String) {
-                            zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray(Charsets.UTF_8)); zip.closeEntry()
+            val export = synchronized(writeLock) {
+                enqueueBatchLocked()
+                io.submit(Callable {
+                    var result: Uri? = null
+                    RuntimeLog.withoutLogging {
+                        val out = newExport(context, ".zip")
+                        ZipOutputStream(out.outputStream().buffered()).use { zip ->
+                            fun add(name: String, text: String) {
+                                zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray(Charsets.UTF_8)); zip.closeEntry()
+                            }
+                            add("environment.txt", environmentSummary() + "\nrecording=${settings.value.recordingEnabled} adb=${settings.value.adbEnabled}" +
+                                "\ndiskQueueDropped=${droppedWrites.get()} storageError=${storageError.value ?: "none"}\n" + exitHistory(context))
+                            (fileStore?.files().orEmpty() + legacyDiagnostics().sortedByDescending { it.lastModified() }.take(12)).forEachIndexed { index, file ->
+                                add("history/$index-${file.name}", readSanitized(file))
+                            }
                         }
-                        add("environment.txt", environmentSummary() + "\nrecording=${settings.value.recordingEnabled} adb=${settings.value.adbEnabled}" +
-                            "\ndiskQueueDropped=${droppedWrites.get()} storageError=${storageError.value ?: "none"}\n" + exitHistory(context))
-                        (fileStore?.files().orEmpty() + legacyDiagnostics().sortedByDescending { it.lastModified() }.take(12)).forEachIndexed { index, file ->
-                            add("history/$index-${file.name}", readSanitized(file))
-                        }
+                        result = shareUri(context, out)
                     }
-                    result = shareUri(context, out)
-                }
-                result
-            }).get(30, TimeUnit.SECONDS)
+                    result
+                })
+            }
+            export.get(30, TimeUnit.SECONDS)
         } catch (error: Exception) { storageFailure("diagnostic-export", error); null }
     }
 
@@ -337,11 +398,17 @@ object NexLog {
     fun historyForDebug(): List<HistoryFile> {
         if (!mainProcess) return emptyList()
         return runCatching {
-            (fileStore?.files().orEmpty() + legacyDiagnostics())
-                .filter { it.isFile }
-                .distinctBy { it.canonicalPath }
-                .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
-                .map { HistoryFile(it.name, readSanitized(it)) }
+            val history = synchronized(writeLock) {
+                enqueueBatchLocked()
+                io.submit(Callable {
+                    (fileStore?.files().orEmpty() + legacyDiagnostics())
+                        .filter { it.isFile }
+                        .distinctBy { it.canonicalPath }
+                        .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
+                        .map { HistoryFile(it.name, readSanitized(it)) }
+                })
+            }
+            history.get(30, TimeUnit.SECONDS)
         }.getOrElse {
             storageFailure("history", it)
             throw it

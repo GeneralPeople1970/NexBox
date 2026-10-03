@@ -28,6 +28,36 @@ class LogRecorderTest {
         assertTrue(disk.isEmpty())
     }
 
+    @Test fun uiPublicationCoalescesButExactSnapshotsIncludeEveryAcceptedEntry() {
+        val publications = mutableListOf<() -> Unit>()
+        val logger = LogRecorder(persist = { _, _ -> }, mirror = { _, _, _ -> },
+            append = { disk += it }, clearFiles = { disk.clear() },
+            scheduleSnapshot = { publications += it })
+        logger.setRecordingEnabled(true)
+        repeat(40) { value -> logger.log(NexLog.Level.INFO, "batch") { "$value" } }
+        assertEquals(1, publications.size)
+        assertTrue(logger.entries.value.isEmpty())
+        assertEquals(40, logger.snapshot().size)
+        assertEquals(logger.snapshot(), disk)
+        publications.single().invoke()
+        assertEquals(logger.snapshot(), logger.entries.value)
+    }
+
+    @Test fun clearInvalidatesQueuedUiPublicationWithoutSuppressingNewLogs() {
+        val publications = mutableListOf<() -> Unit>()
+        val logger = LogRecorder(persist = { _, _ -> }, mirror = { _, _, _ -> },
+            append = {}, clearFiles = {}, scheduleSnapshot = { publications += it })
+        logger.setRecordingEnabled(true)
+        logger.log(NexLog.Level.INFO, "batch") { "old" }
+        logger.clear()
+        logger.log(NexLog.Level.INFO, "batch") { "new" }
+        assertEquals(2, publications.size)
+        publications[0]()
+        assertTrue(logger.entries.value.isEmpty())
+        publications[1]()
+        assertEquals("new", logger.entries.value.single().message)
+    }
+
     @Test fun fatalCrashRequiresCurrentRecordingEpochNotAdbAlone() {
         val logger = recorder()
         logger.setAdbEnabled(true)

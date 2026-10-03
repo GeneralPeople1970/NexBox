@@ -113,7 +113,7 @@ public class JarManager {
     }
     
     
-    private void initializeJarEnvironment() {
+    private synchronized void initializeJarEnvironment() {
         Context context = NexBoxCore.getContext();
         if (context == null) {
             throw new IllegalStateException("NexBoxCore context is null");
@@ -255,7 +255,7 @@ public class JarManager {
         }
         
         if (!allValid) {
-            Slog.w(TAG, "JAR environment verification failed - some required files are missing");
+            throw new IllegalStateException("Required JAR environment is incomplete");
         } else {
             Slog.i(TAG, "JAR environment verification passed");
         }

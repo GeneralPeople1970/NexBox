@@ -49,6 +49,12 @@ class LogFileStoreTest {
         store.append("日志"); store.append("日志")
         assertEquals(2, store.files().size)
     }
+    @Test fun aBatchRetainsPerEntryRotationAndOrder() {
+        val store = LogFileStore(temporary.newFolder(), maxBytes = 12, backups = 2)
+        store.appendBatch((0 until 5).map { "entry-$it" })
+        assertEquals(listOf("entry-2\n", "entry-3\n", "entry-4\n"), store.files().map { it.readText() })
+        assertTrue(store.files().all { it.length() <= 12 })
+    }
     @Test fun crashNamesNeverCollideAndRetentionIsBounded() {
         val store = LogFileStore(temporary.newFolder(), crashLimit = 2)
         val first = checkNotNull(store.writeCrash("token=secret", 1, 99))

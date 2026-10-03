@@ -6,6 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.ComponentInfo;
+import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.DeadObjectException;
@@ -15,6 +18,8 @@ import android.os.RemoteException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Arrays;
+import java.util.Objects;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.system.BProcessManagerService;
@@ -338,6 +343,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public AppConfig initProcess(String packageName, String processName, int userId) throws RemoteException {
+        requireCurrentUserCaller(userId);
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(packageName, processName, userId, -1, Binder.getCallingPid());
         if (processRecord == null)
             return null;
@@ -359,6 +365,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public void restartProcess(String packageName, String processName, int userId) throws RemoteException {
+        requireCurrentUserCaller(userId);
         BProcessManagerService.get().restartAppProcess(packageName, processName, userId);
     }
 
@@ -387,6 +394,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     private UserSpace getOrCreateSpaceLocked(int userId) {
+        requireCurrentUserCaller(userId);
         synchronized (mUserSpace) {
             UserSpace userSpace = mUserSpace.get(userId);
             if (userSpace != null)
@@ -397,8 +405,181 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         }
     }
 
+    private void requireCurrentUserCaller(int userId) {
+        com.nexbox.core.core.system.user.BUserInfo user =
+                com.nexbox.core.core.system.user.BUserManagerService.get().getUserInfo(userId);
+        if (userId < 0 || user == null) throw new IllegalArgumentException("Virtual user does not exist");
+        int pid = Binder.getCallingPid();
+        if (pid == android.os.Process.myPid() && Binder.getCallingUid() == NexBoxCore.getHostUid()) return;
+        ProcessRecord caller = BProcessManagerService.get().findProcessByPid(pid);
+        if (caller == null) {
+            com.nexbox.core.core.system.xposed.XposedCallerGuard.enforceHostManager();
+            return;
+        }
+        if (Binder.getCallingUid() != NexBoxCore.getHostUid() || caller.userId != userId
+                || caller.userGeneration != user.createTime || caller.bActivityThread == null
+                || !caller.bActivityThread.asBinder().isBinderAlive()) {
+            throw new SecurityException("Activity/service request belongs to another user lifetime");
+        }
+    }
+
     @Override
     public void systemReady() {
         mBroadcastManager.startup();
+    }
+
+    @Override public Bundle pendingIntentOperation(String operation, Bundle request) {
+        return VirtualPendingIntents.operation(operation, request);
+    }
+    @Override public Bundle documentOperation(String operation, Bundle request) {
+        return com.nexbox.core.media.PrivateDocuments.operation(operation, request);
+    }
+    public Intent prepareDocumentCandidate(Intent intent, int userId) {
+        com.nexbox.core.core.system.xposed.XposedCallerGuard.enforceHostManager();
+        UserSpace space = getOrCreateSpaceLocked(userId);
+        synchronized (space.mStack) { return space.mStack.prepareHostDocumentActivity(intent, userId); }
+    }
+    public void dispatchPendingBroadcast(Intent intent, int userId, long generation, String creator) {
+        mBroadcastManager.dispatchPending(intent, userId, generation, creator);
+    }
+
+    /** Prepare without global locks; dispatch only into the originally captured user space. */
+    public void startPendingActivity(Intent intent, int userId, long generation, String creator) {
+        Intent selected = new Intent(intent);
+        UserSpace space;
+        ApplicationInfo creatorInfo;
+        ApplicationInfo targetApplication;
+        String targetActivityName;
+        String targetProcess;
+        synchronized (mPms.getLifecycleLock()) {
+            creatorInfo = copyPendingApplication(requirePendingCreator(creator, userId, generation));
+            space = getOrCreateSpaceLocked(userId);
+            ResolveInfo target = mPms.resolveActivity(selected, PackageManager.GET_ACTIVITIES, selected.getType(), userId);
+            if (target == null || target.activityInfo == null
+                    || !canAccessPendingComponent(creator, target.activityInfo, target.activityInfo.permission, userId)) {
+                throw new SecurityException("Pending activity not accessible");
+            }
+            // ActivityInfo.name is the real target for aliases. Keep the original intent
+            // so final resolution still checks the alias's exported/permission contract.
+            targetActivityName = target.activityInfo.name;
+            targetApplication = copyPendingApplication(target.activityInfo.applicationInfo);
+            targetProcess = target.activityInfo.processName;
+        }
+        ProcessRecord prepared = BProcessManagerService.get().startProcessLocked(targetApplication.packageName,
+                targetProcess, userId, -1, Binder.getCallingPid(), generation);
+        if (prepared == null) throw new IllegalStateException("Pending activity process could not start");
+        // Match ordinary launch ordering (per-user stack -> lifecycle), never the reverse.
+        synchronized (space.mStack) {
+            synchronized (mPms.getLifecycleLock()) {
+                requirePendingSpace(space, creatorInfo, userId, generation);
+                ResolveInfo current = mPms.resolveActivity(selected, PackageManager.GET_ACTIVITIES, selected.getType(), userId);
+                if (current == null || current.activityInfo == null
+                        || !PendingLaunchPolicy.isSameResolvedTarget(targetApplication.packageName, targetActivityName,
+                        targetProcess, current.activityInfo.packageName, current.activityInfo.name, current.activityInfo.processName)
+                        || !samePendingApplication(targetApplication, current.activityInfo.applicationInfo)
+                        || !canAccessPendingComponent(creator, current.activityInfo, current.activityInfo.permission, userId)) {
+                    throw new SecurityException("Pending activity is no longer accessible");
+                }
+                requirePreparedProcess(prepared, current.activityInfo, userId, generation);
+                int result = space.mStack.startActivityLocked(userId, selected, selected.getType(), null,
+                        null, -1, -1, null, prepared, generation);
+                if (result < 0) throw new IllegalStateException("Pending activity dispatch failed: " + result);
+            }
+        }
+    }
+
+    public ComponentName startPendingService(Intent intent, String resolvedType, boolean requireForeground,
+                                             int userId, long generation, String creator) {
+        Intent selected = new Intent(intent);
+        UserSpace space;
+        ApplicationInfo creatorInfo;
+        ApplicationInfo targetApplication;
+        String targetProcess;
+        synchronized (mPms.getLifecycleLock()) {
+            creatorInfo = copyPendingApplication(requirePendingCreator(creator, userId, generation));
+            space = getOrCreateSpaceLocked(userId);
+            ResolveInfo target = mPms.resolveService(selected, 0, resolvedType, userId);
+            if (target == null || target.serviceInfo == null
+                    || !canAccessPendingComponent(creator, target.serviceInfo, target.serviceInfo.permission, userId)) {
+                throw new SecurityException("Pending service not accessible");
+            }
+            selected.setComponent(new ComponentName(target.serviceInfo.packageName, target.serviceInfo.name));
+            targetApplication = copyPendingApplication(target.serviceInfo.applicationInfo);
+            targetProcess = target.serviceInfo.processName;
+        }
+        ProcessRecord prepared = BProcessManagerService.get().startProcessLocked(selected.getComponent().getPackageName(),
+                targetProcess, userId, -1, Binder.getCallingPid(), generation);
+        if (prepared == null) return null;
+        synchronized (space.mActiveServices) {
+            synchronized (mPms.getLifecycleLock()) {
+                requirePendingSpace(space, creatorInfo, userId, generation);
+                ResolveInfo current = mPms.resolveService(selected, 0, resolvedType, userId);
+                if (current == null || current.serviceInfo == null
+                        || !samePendingApplication(targetApplication, current.serviceInfo.applicationInfo)
+                        || !canAccessPendingComponent(creator, current.serviceInfo, current.serviceInfo.permission, userId)) {
+                    throw new SecurityException("Pending service is no longer accessible");
+                }
+                requirePreparedProcess(prepared, current.serviceInfo, userId, generation);
+                return space.mActiveServices.startService(selected, resolvedType, requireForeground, userId,
+                        prepared, generation);
+            }
+        }
+    }
+
+    private ApplicationInfo requirePendingCreator(String creator, int userId, long generation) {
+        com.nexbox.core.core.system.user.BUserInfo user =
+                com.nexbox.core.core.system.user.BUserManagerService.get().getUserInfo(userId);
+        if (user == null || generation <= 0L || user.createTime != generation) {
+            throw new SecurityException("PendingIntent user lifetime expired");
+        }
+        ApplicationInfo info = mPms.getApplicationInfo(creator, 0, userId);
+        if (info == null) throw new SecurityException("PendingIntent creator is no longer installed");
+        return info;
+    }
+
+    private void requirePendingSpace(UserSpace expectedSpace, ApplicationInfo expectedCreator,
+                                      int userId, long generation) {
+        com.nexbox.core.core.system.user.BUserInfo user =
+                com.nexbox.core.core.system.user.BUserManagerService.get().getUserInfo(userId);
+        ApplicationInfo creator = requirePendingCreator(expectedCreator.packageName, userId, generation);
+        synchronized (mUserSpace) {
+            if (!PendingLaunchPolicy.isCurrentSpace(generation, user == null ? 0L : user.createTime,
+                    expectedSpace, mUserSpace.get(userId))) {
+                throw new SecurityException("PendingIntent user space was replaced");
+            }
+        }
+        if (!samePendingApplication(expectedCreator, creator)) {
+            throw new SecurityException("PendingIntent creator changed while connecting");
+        }
+    }
+
+    private static boolean samePendingApplication(ApplicationInfo expected, ApplicationInfo current) {
+        return expected != null && current != null && expected.uid == current.uid
+                && Objects.equals(expected.packageName, current.packageName)
+                && Objects.equals(expected.sourceDir, current.sourceDir)
+                && Arrays.equals(expected.splitSourceDirs, current.splitSourceDirs);
+    }
+
+    private static ApplicationInfo copyPendingApplication(ApplicationInfo source) {
+        if (source == null) throw new SecurityException("PendingIntent application metadata unavailable");
+        ApplicationInfo copy = new ApplicationInfo(source);
+        if (source.splitSourceDirs != null) copy.splitSourceDirs = source.splitSourceDirs.clone();
+        return copy;
+    }
+
+    /** The owning user-space lock and lifecycle lock are held; this never starts/retries a process. */
+    static void requirePreparedProcess(ProcessRecord expected, ComponentInfo component, int userId, long generation) {
+        ProcessRecord current = component == null ? null : BProcessManagerService.get()
+                .findProcessRecord(component.packageName, component.processName, userId);
+        if (expected == null || component == null || !Objects.equals(expected.processName, component.processName)
+                || !PendingLaunchPolicy.isCurrentProcess(userId, generation, expected.userId, expected.userGeneration,
+                expected, current, expected.bActivityThread != null && expected.appThread != null
+                        && expected.bActivityThread.asBinder().isBinderAlive())) {
+            throw new SecurityException("Prepared PendingIntent process is no longer current");
+        }
+    }
+
+    public boolean canAccessPendingComponent(String creator, android.content.pm.ComponentInfo target, String permission, int userId) {
+        return creator.equals(target.packageName) || target.exported && mBroadcastManager.hasPermission(creator, permission, userId);
     }
 }

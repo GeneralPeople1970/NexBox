@@ -14,7 +14,7 @@
     <string name="nav_settings">设置</string>
     <!-- 应用管理主页 -->
     <string name="search_apps_hint">搜索名称</string>
-    <string name="user_prefix">用户分组 %d</string>
+    <string name="user_prefix">用户 %d</string>
     <!-- 虚拟定位 -->
     <string name="fake_location">虚拟定位</string>
     <string name="fake_location_pick">选择虚拟定位地点</string>
@@ -38,7 +38,6 @@
     <string name="nexbox_gallery_import_failed">导入失败</string>
     <string name="nexbox_gallery_item_missing">该媒体文件已不存在</string>
     <string name="nexbox_gallery_delete_failed">删除失败</string>
-    <string name="nexbox_gallery_share_failed">分享失败</string>
     <string name="nexbox_gallery_share_label">发送至 NexBox 相册</string>
     <string name="nexbox_gallery_video_badge">视频</string>
 
@@ -51,7 +50,7 @@
     <string name="enable_gms_warning">开启后可能影响原本正常的应用，已有数据不会被清除。</string>
     <string name="disable_gms">关闭服务</string>
     <string name="disable_gms_hint">清除当前 Google 服务环境？相关数据将被清空。</string>
-    <string name="wipe_gms">重置环境</string>
+    <string name="wipe_gms">重置</string>
     <string name="wipe_gms_hint">停止此分组内的 Google 服务，清除此分组的 Google 账号、登录令牌及相关组件数据。\n\n保留分组、已安装的应用及其他应用数据，不影响真机账号。重置后需在容器内重新登录。</string>
     <string name="gms_reset_success">谷歌服务环境已重置</string>
     <string name="gms_reset_failed">谷歌服务环境重置未完成，部分数据可能已清除。</string>
@@ -98,7 +97,7 @@
 
     <!-- 应用克隆 -->
     <string name="empty_no_profile">暂无克隆应用</string>
-    <string name="load_failed">加载失败：%s</string>
+    <string name="load_failed">加载失败，请重试</string>
 
     <!-- 虚拟定位 -->
     <string name="fake_location_coords">经度：%1$s，纬度：%2$s</string>

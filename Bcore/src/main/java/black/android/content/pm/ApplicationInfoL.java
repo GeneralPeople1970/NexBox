@@ -35,4 +35,7 @@ public interface ApplicationInfoL {
 
     @BField
     String[] splitSourceDirs();
+
+    @BField
+    String[] resourceDirs();
 }

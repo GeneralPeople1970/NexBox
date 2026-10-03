@@ -1,6 +1,6 @@
 package com.nexbox.app.bean
 
-import android.graphics.drawable.Drawable
+import com.nexbox.app.data.AppIconKey
 
 /**
  * 宿主上声明了 Xposed 模块元数据的一个应用。
@@ -11,7 +11,6 @@ import android.graphics.drawable.Drawable
 data class XpModuleBean(
     val packageName: String,
     val name: String,
-    val icon: Drawable?,
     val versionName: String?,
     val description: String?,
     val minXposedVersion: Int?,
@@ -25,5 +24,6 @@ data class XpModuleBean(
     val pendingLegacySelection: Boolean = false,
     val modern: Boolean = false,
     val recommendedScope: Set<String> = emptySet(),
-    val staticScope: Boolean = false
+    val staticScope: Boolean = false,
+    val iconKey: AppIconKey? = null
 )

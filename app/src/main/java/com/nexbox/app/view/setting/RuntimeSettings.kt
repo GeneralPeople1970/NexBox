@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,11 +19,17 @@ import androidx.compose.ui.res.stringResource
 import com.nexbox.app.R
 import com.nexbox.app.app.AppFreezeManager
 import com.nexbox.app.app.AppManager
+import com.nexbox.app.data.RuntimeSettingsChanges
+import com.nexbox.app.data.RuntimeSettingsRepository
+import com.nexbox.app.data.RuntimeSettingsSaveException
+import com.nexbox.app.ui.navigation.NexBoxBackGuard
 import com.nexbox.app.ui.components.NexBoxCard
+import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
 import com.nexbox.app.ui.components.NexBoxNavRow
 import com.nexbox.app.ui.components.Switch
 import com.nexbox.core.NexBoxCore
 import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +38,7 @@ import kotlinx.coroutines.withContext
 
 /** Reusable settings group; the parent owns scrolling and navigation. */
 @Composable
-fun RuntimeSettings() {
+fun RuntimeSettings(onBusyChanged: (Boolean) -> Unit = {}) {
     var isHideRoot by remember { mutableStateOf(NexBoxCore.get().isHideRoot) }
     var isAutoFreeze by remember { mutableStateOf(AppFreezeManager.isGlobalAutoFreezeEnabled()) }
     val context = LocalContext.current
@@ -39,6 +46,31 @@ fun RuntimeSettings() {
     var isEsimEnabled by remember { mutableStateOf<Boolean?>(null) }
     var esimBusy by remember { mutableStateOf(false) }
     var esimLoadAttempt by remember { mutableStateOf(0) }
+    var stopFailure by remember { mutableStateOf<ConfigurationStopException?>(null) }
+    var runtimeBusy by remember { mutableStateOf(false) }
+
+    fun saveRuntime(changes: RuntimeSettingsChanges) {
+        if (runtimeBusy || esimBusy) return
+        runtimeBusy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { RuntimeSettingsRepository.apply(changes) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ConfigurationStopException) {
+                stopFailure = failure
+            } catch (failure: Exception) {
+                NexLog.e("Settings", "action=saveRuntime", failure)
+                val message = if (failure is RuntimeSettingsSaveException && failure.unconfirmedKeys.isNotEmpty())
+                    R.string.runtime_settings_partial_save else R.string.runtime_settings_save_failed
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            } finally {
+                isHideRoot = AppManager.mNexBoxLoader.hideRoot()
+                isAutoFreeze = AppFreezeManager.isGlobalAutoFreezeEnabled()
+                runtimeBusy = false
+            }
+        }
+    }
 
     LaunchedEffect(esimLoadAttempt) {
         esimBusy = true
@@ -54,6 +86,8 @@ fun RuntimeSettings() {
         }
     }
 
+    SideEffect { onBusyChanged(runtimeBusy || esimBusy) }
+    NexBoxBackGuard(blocked = runtimeBusy || esimBusy, onBlocked = {})
     Column {
         NexBoxCard {
             NexBoxNavRow(
@@ -63,11 +97,8 @@ fun RuntimeSettings() {
                 trailing = {
                     Switch(
                         checked = isHideRoot,
-                        onCheckedChange = { checked ->
-                            isHideRoot = checked
-                            // 该值由 ClientConfiguration.isHideRoot() 读取，供 Bcore 做隐藏检测
-                            AppManager.mNexBoxLoader.invalidHideRoot(checked)
-                        }
+                        enabled = !runtimeBusy && !esimBusy,
+                        onCheckedChange = { saveRuntime(RuntimeSettingsChanges(hideRoot = it)) }
                     )
                 }
             )
@@ -78,10 +109,8 @@ fun RuntimeSettings() {
                 trailing = {
                     Switch(
                         checked = isAutoFreeze,
-                        onCheckedChange = { checked ->
-                            isAutoFreeze = checked
-                            AppFreezeManager.setGlobalAutoFreezeEnabled(checked)
-                        }
+                        enabled = !runtimeBusy && !esimBusy,
+                        onCheckedChange = { saveRuntime(RuntimeSettingsChanges(autoFreeze = it)) }
                     )
                 }
             )
@@ -94,9 +123,9 @@ fun RuntimeSettings() {
                 trailing = {
                     Switch(
                         checked = isEsimEnabled == true,
-                        enabled = isEsimEnabled != null && !esimBusy,
+                        enabled = isEsimEnabled != null && !esimBusy && !runtimeBusy,
                         onCheckedChange = { checked ->
-                            if (!esimBusy) {
+                            if (!esimBusy && !runtimeBusy) {
                                 esimBusy = true
                                 scope.launch {
                                     try {
@@ -104,6 +133,9 @@ fun RuntimeSettings() {
                                         isEsimEnabled = checked
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
+                                    } catch (failure: ConfigurationStopException) {
+                                        isEsimEnabled = checked
+                                        stopFailure = failure
                                     } catch (failure: Exception) {
                                         NexLog.e("DeviceProfile", "action=saveGlobalEsim", failure)
                                         Toast.makeText(context, R.string.device_esim_setting_failed, Toast.LENGTH_SHORT).show()
@@ -118,4 +150,5 @@ fun RuntimeSettings() {
             )
         }
     }
+    ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
 }

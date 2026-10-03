@@ -1,6 +1,7 @@
 package com.nexbox.app.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -23,10 +25,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.nexbox.app.R
 import com.nexbox.app.data.ScopeApp
+import com.nexbox.app.data.AppIconLoader
 import com.nexbox.app.ui.theme.NexBoxSpacing
+import com.nexbox.app.view.apps.rememberAppBitmap
 
 /** Scope emptiness is a status, never an invitation to leave settings and clone an app. */
 @Composable
@@ -55,8 +58,9 @@ fun ScopeAppRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (app.icon != null) {
-                AsyncImage(model = app.icon, contentDescription = null, modifier = Modifier.size(44.dp))
+            val bitmap = rememberAppBitmap(app.iconKey, null, true) { AppIconLoader.load(app.iconKey) }
+            if (bitmap != null) {
+                Image(bitmap.asImageBitmap(), contentDescription = null, modifier = Modifier.size(44.dp))
             } else {
                 Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(44.dp),
                     tint = MaterialTheme.colorScheme.primary)

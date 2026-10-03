@@ -24,7 +24,7 @@ import android.os.Bundle;
  * Service that allows the interaction with an authentication server.
  * @hide
  */
-interface IAccountAuthenticator {
+oneway interface IAccountAuthenticator {
     /**
      * prompts the user for account information and adds the result to the IAccountManager
      */
@@ -83,4 +83,13 @@ interface IAccountAuthenticator {
      */
     void addAccountFromCredentials(in IAccountAuthenticatorResponse response, in Account account,
             in Bundle accountCredentials);
+
+    void startAddAccountSession(in IAccountAuthenticatorResponse response, String accountType,
+        String authTokenType, in String[] requiredFeatures, in Bundle options);
+    void startUpdateCredentialsSession(in IAccountAuthenticatorResponse response, in Account account,
+        String authTokenType, in Bundle options);
+    void finishSession(in IAccountAuthenticatorResponse response, String accountType,
+        in Bundle sessionBundle);
+    void isCredentialsUpdateSuggested(in IAccountAuthenticatorResponse response, in Account account,
+        String statusToken);
 }

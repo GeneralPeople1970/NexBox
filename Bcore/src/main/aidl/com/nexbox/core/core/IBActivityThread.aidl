@@ -30,4 +30,5 @@ interface IBActivityThread {
     void handleNewIntent(IBinder token, in Intent intent);
 
     void scheduleReceiver(in ReceiverData data);
+    void refreshApplicationLocales(in IBinder processToken);
 }

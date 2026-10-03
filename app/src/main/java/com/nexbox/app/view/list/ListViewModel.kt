@@ -9,7 +9,7 @@ import com.nexbox.app.bean.InstalledAppBean
 import com.nexbox.app.data.AppsRepository
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.data.CloneInstallSource
-import com.nexbox.app.data.prepareCloneSource
+import com.nexbox.app.data.prepareCloneSourceCancellable
 import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.CloneInstallReceipt
 import com.nexbox.app.data.CloneInstallCoordinator
@@ -205,7 +205,7 @@ class ListViewModel(
             var prepared: CloneInstallSource? = null
             try {
                 val choices = withContext(Dispatchers.IO) {
-                    val request = prepareCloneSource(source).also { prepared = it }
+                    val request = prepareCloneSourceCancellable(source).also { prepared = it }
                     synchronized(UsersRepository.mutationLock) {
                         CloneInstallCoordinator.validateTarget(target)
                         val groups = CloneInstallCoordinator.availableGroups(request)

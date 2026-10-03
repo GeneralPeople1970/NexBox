@@ -1,13 +1,16 @@
 package com.nexbox.reflection;
 
 import java.lang.annotation.Annotation;
+import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.nexbox.reflection.annotation.BClass;
 import com.nexbox.reflection.annotation.BClassName;
@@ -23,194 +26,294 @@ import com.nexbox.reflection.annotation.BParamClass;
 import com.nexbox.reflection.annotation.BParamClassName;
 import com.nexbox.reflection.utils.Reflector;
 
-
 @SuppressWarnings("unchecked")
 public class NexReflection {
     public static boolean DEBUG = false;
     public static boolean CACHE = false;
-    private static final Map<Class<?>, Object> sProxyCache = new HashMap<>();
-    private static final Map<Class<?>, Object> sProxyWithExceptionCache = new HashMap<>();
 
-    
-    private static final WeakHashMap<Object, Map<Class<?>, Object>> sCallerProxyCache = new WeakHashMap<>();
+    // A strong value behind a weak Class key would retain the key through Methods,
+    // proxies and target Classes. Only live proxies own their metadata strongly.
+    private static final Map<Class<?>, WeakReference<MirrorState>> MIRRORS = new WeakHashMap<>();
+    private static volatile Object cacheEpoch = new Object();
 
-
-
-
-
-    public static <T> T create(Class<T> clazz, final Object caller, boolean withException) {
+    public static <T> T create(Class<T> clazz, Object caller, boolean withException) {
         try {
-            T proxy = getProxy(clazz, caller, withException);
-            if (proxy != null)
-                return proxy;
-            final WeakReference<Object> weakCaller = caller == null ? null : new WeakReference<>(caller);
-
-            final Class<?> aClass = getClassNameByMirrorClass(clazz);
-            Object o = Proxy.newProxyInstance(clazz.getClassLoader(), new Class[]{clazz}, new InvocationHandler() {
-                @Override
-                public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-                    String name = method.getName();
-                    Class<?> returnType = method.getReturnType();
-
-                    try {
-                        boolean isStatic = weakCaller == null;
-
-                        Object callerByWeak = isStatic ? null : weakCaller.get();
-
-                        
-                        BField bField = method.getAnnotation(BField.class);
-                        BFieldNotProcess bFieldNotProcess = method.getAnnotation(BFieldNotProcess.class);
-                        if (bField != null || bFieldNotProcess != null) {
-                            Object call;
-                            Reflector on = Reflector.on(aClass).field(name);
-                            if (isStatic) {
-                                call = on.get();
-                            } else {
-                                if (callerByWeak == null) {
-                                    return generateNullValue(returnType);
-                                }
-                                call = on.get(callerByWeak);
-                            }
-                            return call;
-                        }
-
-                        
-                        BFieldSetNotProcess bFieldSetNotProcess = method.getAnnotation(BFieldSetNotProcess.class);
-                        if (bFieldSetNotProcess != null) {
-                            
-                            name = name.substring("_set_".length());
-                            Reflector on = Reflector.on(aClass).field(name);
-                            if (isStatic) {
-                                on.set(args[0]);
-                            } else {
-                                if (callerByWeak == null) {
-                                    return 0;
-                                }
-                                on.set(callerByWeak, args[0]);
-                            }
-                            return 0;
-                        }
-
-                        
-                        BFieldCheckNotProcess bFieldCheckNotProcess = method.getAnnotation(BFieldCheckNotProcess.class);
-                        if (bFieldCheckNotProcess != null) {
-                            
-                            name = name.substring("_check_".length());
-                            try {
-                                Reflector on = Reflector.on(aClass).field(name);
-                                return on.getField();
-                            } catch (Throwable ignored) {
-                                return null;
-                            }
-                        }
-
-                        Class<?>[] paramClass = getParamClass(method);
-
-                        
-                        BMethodCheckNotProcess bMethodCheckNotProcess = method.getAnnotation(BMethodCheckNotProcess.class);
-                        if (bMethodCheckNotProcess != null) {
-                            
-                            name = name.substring("_check_".length());
-                            try {
-                                return Reflector.on(aClass).method(name, paramClass).getMethod();
-                            } catch (Throwable ignored) {
-                                return null;
-                            }
-                        }
-
-                        
-                        BConstructor bConstructor = method.getAnnotation(BConstructor.class);
-                        BConstructorNotProcess bConstructorNotProcess = method.getAnnotation(BConstructorNotProcess.class);
-                        if (bConstructor != null || bConstructorNotProcess != null) {
-                            Reflector on = Reflector.on(aClass).constructor(paramClass);
-                            return on.newInstance(args);
-                        }
-
-                        Object call;
-                        Reflector on = Reflector.on(aClass).method(name, paramClass);
-                        if (isStatic) {
-                            call = on.call(args);
-                        } else {
-                            if (callerByWeak == null) {
-                                return generateNullValue(returnType);
-                            }
-                            call = on.callByCaller(callerByWeak, args);
-                        }
-                        return call;
-                    } catch (Throwable throwable) {
-                        if (DEBUG) {
-                            if (throwable.getCause() != null) {
-                                throwable.getCause().printStackTrace();
-                            } else {
-                                throwable.printStackTrace();
-                            }
-                        }
-                        if (throwable instanceof ReflectionNullPointerException) {
-                            throw new NullPointerException(throwable.getMessage());
-                        }
-                        if (withException) {
-                            throw throwable;
-                        }
-                    }
-
-                    return generateNullValue(returnType);
-                }
-            });
-
-            if (caller == null) {
-                if (withException) {
-                    sProxyWithExceptionCache.put(clazz, o);
-                } else {
-                    sProxyCache.put(clazz, o);
-                }
-            }
-            return (T) o;
-        } catch (ClassNotFoundException e) {
-            e.printStackTrace();
+            return (T) mirror(clazz).proxy(caller, withException);
+        } catch (ClassNotFoundException failure) {
+            failure.printStackTrace();
+            return null;
         }
-        return null;
     }
 
-    private static <T> T getProxy(Class<T> clazz, final Object caller, boolean withException) {
-        try {
-            if (caller == null) {
-                Object o;
-                if (withException) {
-                    o = sProxyWithExceptionCache.get(clazz);
-                } else {
-                    o = sProxyCache.get(clazz);
+    /** Hidden-API bootstrap may turn an earlier missing-member probe into a success. */
+    public static void clearCaches() {
+        synchronized (MIRRORS) {
+            Reflector.clearCaches();
+            cacheEpoch = new Object();
+            MIRRORS.clear();
+        }
+    }
+
+    private static MirrorState mirror(Class<?> type) throws ClassNotFoundException {
+        synchronized (MIRRORS) {
+            WeakReference<MirrorState> reference = MIRRORS.get(type);
+            MirrorState state = reference == null ? null : reference.get();
+            if (state != null) return state;
+        }
+        // Resolving the target may initialize a class; do not run it under the registry lock.
+        MirrorState created = new MirrorState(type, getClassNameByMirrorClass(type));
+        synchronized (MIRRORS) {
+            WeakReference<MirrorState> reference = MIRRORS.get(type);
+            MirrorState state = reference == null ? null : reference.get();
+            if (state != null) return state;
+            MIRRORS.put(type, new WeakReference<>(created));
+            return created;
+        }
+    }
+
+    private static final class MirrorState {
+        private static final int MAX_CALLERS = 256;
+        final Class<?> mirror;
+        final Class<?> target;
+        final ConcurrentHashMap<Method, InvocationPlan> plans = new ConcurrentHashMap<>();
+        final ReferenceQueue<Object> retiredCallers = new ReferenceQueue<>();
+        final Map<CallerKey, ProxyPair> callers = new LinkedHashMap<>();
+        final ProxyPair staticProxies = new ProxyPair();
+
+        MirrorState(Class<?> mirror, Class<?> target) {
+            this.mirror = mirror;
+            this.target = target;
+        }
+
+        Object proxy(Object caller, boolean withException) {
+            CallerKey key = caller == null ? null : new CallerKey(caller, retiredCallers);
+            synchronized (this) {
+                retireCallers();
+                ProxyPair pair = key == null ? staticProxies : callers.get(key);
+                Object cached = pair == null ? null : pair.get(withException);
+                if (cached != null) return cached;
+            }
+            Object created = Proxy.newProxyInstance(mirror.getClassLoader(), new Class<?>[]{mirror},
+                    new MirrorInvocation(this, key, withException));
+            synchronized (this) {
+                retireCallers();
+                ProxyPair pair = key == null ? staticProxies : callers.get(key);
+                if (pair == null) {
+                    if (callers.size() >= MAX_CALLERS) callers.remove(callers.keySet().iterator().next());
+                    pair = new ProxyPair();
+                    callers.put(key, pair);
                 }
-                if (o != null) {
-                    return (T) o;
+                Object cached = pair.get(withException);
+                if (cached != null) return cached;
+                pair.put(withException, created);
+                return created;
+            }
+        }
+
+        private void retireCallers() {
+            CallerKey key;
+            while ((key = (CallerKey) retiredCallers.poll()) != null) callers.remove(key);
+        }
+
+        InvocationPlan plan(Method method) throws Throwable {
+            Object epoch = cacheEpoch;
+            InvocationPlan plan = plans.get(method);
+            if (plan != null && plan.epoch == epoch) return plan;
+            InvocationPlan created = new InvocationPlan(target, method, epoch);
+            plans.put(method, created);
+            return created;
+        }
+    }
+
+    private static final class CallerKey extends WeakReference<Object> {
+        final int hash;
+
+        CallerKey(Object caller, ReferenceQueue<Object> queue) {
+            super(caller, queue);
+            hash = System.identityHashCode(caller);
+        }
+
+        @Override public int hashCode() { return hash; }
+
+        @Override public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof CallerKey)) return false;
+            Object caller = get();
+            return caller != null && caller == ((CallerKey) other).get();
+        }
+    }
+
+    private static final class ProxyPair {
+        WeakReference<Object> quiet;
+        WeakReference<Object> strict;
+
+        Object get(boolean withException) {
+            WeakReference<Object> reference = withException ? strict : quiet;
+            return reference == null ? null : reference.get();
+        }
+
+        void put(boolean withException, Object proxy) {
+            if (withException) strict = new WeakReference<>(proxy);
+            else quiet = new WeakReference<>(proxy);
+        }
+    }
+
+    private static final class MirrorInvocation implements InvocationHandler {
+        final MirrorState mirror;
+        final CallerKey caller;
+        final boolean withException;
+
+        MirrorInvocation(MirrorState mirror, CallerKey caller, boolean withException) {
+            this.mirror = mirror;
+            this.caller = caller;
+            this.withException = withException;
+        }
+
+        @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            try {
+                InvocationPlan plan = mirror.plan(method);
+                return plan.invoke(caller == null, caller == null ? null : caller.get(), args);
+            } catch (Throwable failure) {
+                if (DEBUG) {
+                    if (failure.getCause() != null) failure.getCause().printStackTrace();
+                    else failure.printStackTrace();
+                }
+                if (failure instanceof ReflectionNullPointerException) {
+                    throw new NullPointerException(failure.getMessage());
+                }
+                if (withException) throw failure;
+            }
+            return generateNullValue(method.getReturnType());
+        }
+    }
+
+    private enum Operation { GET, SET, CHECK_FIELD, CHECK_METHOD, CONSTRUCT, CALL }
+
+    private static final class InvocationPlan {
+        final Object epoch;
+        final Class<?> target;
+        final Class<?> returnType;
+        final String name;
+        final Class<?>[] parameters;
+        final Operation operation;
+        private volatile Reflector resolved;
+        private volatile boolean missingProbe;
+
+        InvocationPlan(Class<?> target, Method method, Object epoch) throws Throwable {
+            this.epoch = epoch;
+            this.target = target;
+            returnType = method.getReturnType();
+            String methodName = method.getName();
+            if (method.isAnnotationPresent(BField.class) || method.isAnnotationPresent(BFieldNotProcess.class)) {
+                operation = Operation.GET;
+                name = methodName;
+                parameters = null;
+            } else if (method.isAnnotationPresent(BFieldSetNotProcess.class)) {
+                operation = Operation.SET;
+                name = methodName.substring("_set_".length());
+                parameters = null;
+            } else if (method.isAnnotationPresent(BFieldCheckNotProcess.class)) {
+                operation = Operation.CHECK_FIELD;
+                name = methodName.substring("_check_".length());
+                parameters = null;
+            } else {
+                parameters = getParamClass(method);
+                if (method.isAnnotationPresent(BMethodCheckNotProcess.class)) {
+                    operation = Operation.CHECK_METHOD;
+                    name = methodName.substring("_check_".length());
+                } else {
+                    operation = method.isAnnotationPresent(BConstructor.class)
+                            || method.isAnnotationPresent(BConstructorNotProcess.class)
+                            ? Operation.CONSTRUCT : Operation.CALL;
+                    name = methodName;
                 }
             }
-        } catch (Throwable ignore) {
         }
-        return null;
+
+        private Reflector resolve() throws Throwable {
+            Reflector current = resolved;
+            if (current != null || missingProbe) return current;
+            synchronized (this) {
+                current = resolved;
+                if (current != null || missingProbe) return current;
+                try {
+                    current = Reflector.on(target);
+                    switch (operation) {
+                        case GET:
+                        case SET:
+                        case CHECK_FIELD:
+                            current.field(name);
+                            break;
+                        case CONSTRUCT:
+                            current.constructor(parameters);
+                            break;
+                        default:
+                            current.method(name, parameters);
+                            break;
+                    }
+                    resolved = current;
+                    return current;
+                } catch (Throwable failure) {
+                    if (!isProbe()) throw failure;
+                    Throwable cause = failure.getCause();
+                    missingProbe = cause instanceof NoSuchFieldException || cause instanceof NoSuchMethodException;
+                    return null;
+                }
+            }
+        }
+
+        private boolean isProbe() {
+            return operation == Operation.CHECK_FIELD || operation == Operation.CHECK_METHOD;
+        }
+
+        Object invoke(boolean isStatic, Object caller, Object[] args) throws Throwable {
+            Reflector member = resolve();
+            if (isProbe()) {
+                if (member == null) return null;
+                try {
+                    AccessibleObject checked = operation == Operation.CHECK_FIELD
+                            ? member.getField() : member.getMethod();
+                    makeAccessible(checked);
+                    return checked;
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+            if (operation == Operation.CONSTRUCT) return member.newInstance(args);
+            if (!isStatic && caller == null) {
+                return operation == Operation.SET ? 0 : generateNullValue(returnType);
+            }
+            switch (operation) {
+                case GET:
+                    return member.get(caller);
+                case SET:
+                    member.set(caller, args[0]);
+                    return 0;
+                default:
+                    return member.callByCaller(caller, args);
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void makeAccessible(AccessibleObject member) {
+        if (!member.isAccessible()) member.setAccessible(true);
     }
 
     private static Class<?>[] getParamClass(Method method) throws Throwable {
         Annotation[][] parameterAnnotations = method.getParameterAnnotations();
         Class<?>[] parameterTypes = method.getParameterTypes();
-        Class<?>[] param = new Class[parameterTypes.length];
-
-        for (int i = 0; i < parameterTypes.length; i++) {
-            Annotation[] parameterAnnotation = parameterAnnotations[i];
-            boolean found = false;
-            for (Annotation annotation : parameterAnnotation) {
+        Class<?>[] param = new Class<?>[parameterTypes.length];
+        for (int index = 0; index < parameterTypes.length; index++) {
+            param[index] = parameterTypes[index];
+            for (Annotation annotation : parameterAnnotations[index]) {
                 if (annotation instanceof BParamClassName) {
-                    found = true;
-                    param[i] = Class.forName(((BParamClassName) annotation).value());
+                    param[index] = Class.forName(((BParamClassName) annotation).value());
                     break;
                 } else if (annotation instanceof BParamClass) {
-                    found = true;
-                    param[i] = ((BParamClass) annotation).value();
+                    param[index] = ((BParamClass) annotation).value();
                     break;
                 }
-            }
-
-            if (!found) {
-                param[i] = parameterTypes[i];
             }
         }
         return param;
@@ -223,23 +326,14 @@ public class NexReflection {
         if (bClass == null && bClassName == null && bClassNameNotProcess == null) {
             throw new RuntimeException("Not found @MirrorClass or @MirrorNamedClass");
         }
-
-        if (bClass != null) {
-            return bClass.value();
-        } else if (bClassName != null) {
-            return Class.forName(bClassName.value());
-        } else {
-            return Class.forName(bClassNameNotProcess.value());
-        }
+        if (bClass != null) return bClass.value();
+        if (bClassName != null) return Class.forName(bClassName.value());
+        return Class.forName(bClassNameNotProcess.value());
     }
 
     private static Object generateNullValue(Class<?> returnType) {
-        if (returnType == void.class) {
-            return 0;
-        }
-        if (returnType.isPrimitive()) {
-            throw new ReflectionNullPointerException("value is null!");
-        }
+        if (returnType == void.class) return 0;
+        if (returnType.isPrimitive()) throw new ReflectionNullPointerException("value is null!");
         return null;
     }
 }

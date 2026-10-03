@@ -20,6 +20,7 @@ import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.fake.frameworks.BPackageManager;
 import com.nexbox.core.fake.frameworks.BAccountManager;
 import com.nexbox.core.core.system.accounts.IBAccountManagerService;
+import com.nexbox.core.core.system.accounts.AccountAuthenticatorTransport;
 import com.nexbox.core.utils.Slog;
 
 /** Manifest + host grants, with narrow Google exceptions backed by enabled virtual data sources. */
@@ -64,6 +65,10 @@ final class GuestPermissionChecks {
                 && args[layout.pid] instanceof Integer && args[layout.uid] instanceof Integer) {
             int callerPid = (Integer) args[layout.pid];
             int callerUid = (Integer) args[layout.uid];
+            if (AccountAuthenticatorTransport.isAccountManagerCall(callerPid, callerUid)) {
+                Slog.d(TAG, "action=accountPermission result=granted transport=authenticatedOneway");
+                return PackageManager.PERMISSION_GRANTED;
+            }
             // Only a live incoming Binder call from our account-service process qualifies.
             // Sharing the host UID alone is insufficient: every guest has that Linux UID.
             if (callerPid != Process.myPid() && callerPid == Binder.getCallingPid()

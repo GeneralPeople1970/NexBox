@@ -21,6 +21,8 @@ public final class ProviderRoutePolicy {
     public static boolean isContainerAuthority(String authority, String hostPackage, int proxyCount) {
         if (authority == null || hostPackage == null || hostPackage.isEmpty()) return false;
         if ((hostPackage + ".diagnostics").equals(authority)
+                || (hostPackage + ".rocker").equals(authority)
+                || (hostPackage + ".nexbox.Documents").equals(authority)
                 || (hostPackage + ".nexbox.MediaProvider").equals(authority)
                 || (hostPackage + ".nexbox.SystemCallProvider").equals(authority)) return true;
         String prefix = hostPackage + ".proxy_content_provider_";

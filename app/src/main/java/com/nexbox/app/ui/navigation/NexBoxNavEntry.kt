@@ -67,12 +67,13 @@ internal fun NexBoxNavEntry(
     animatedScope: AnimatedContentScope,
     entry: NavBackStackEntry,
     retainForPredictive: Boolean = false,
+    gestureActive: Boolean = false,
     content: @Composable AnimatedContentScope.(NavBackStackEntry) -> Unit
 ) {
     val navController = checkNotNull(LocalNexBoxNavController.current)
     val currentEntry by navController.currentBackStackEntryAsState()
     val lifecycleState by entry.lifecycle.currentStateFlow.collectAsState()
-    val interactive = currentEntry == entry && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val interactive = !gestureActive && currentEntry == entry && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     if (retainForPredictive) {
         // AOSP geometry lives in graphicsLayer instead of enter/exit transforms. Give each
         // child's EnterExitState a real seekable duration even though its base alpha stays 1.

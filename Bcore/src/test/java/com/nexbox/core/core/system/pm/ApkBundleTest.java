@@ -154,6 +154,27 @@ public class ApkBundleTest {
         assertEquals(0, cache.listFiles().length);
     }
 
+    @Test public void cancellationStopsInsideOneLargeEntryAndCleansItsDirectory() throws Exception {
+        File archive = archive("cancelled.apks", "base.apk", "x".repeat(192 * 1024));
+        File cache = temporary.newFolder();
+        int[] checks = {0};
+        try {
+            ApkBundle.prepare(archive, cache, new String[]{"arm64-v8a"}, apk -> {
+                throw new AssertionError("A cancelled entry must not reach manifest parsing");
+            }, new ApkBundle.Progress() {
+                @Override public void step(String stage, String details) { }
+                @Override public void checkCancelled() throws IOException {
+                    if (++checks[0] == 3) throw new IOException("cancelled");
+                }
+            });
+            fail("Expected cancellation while extracting the first APK");
+        } catch (ApkBundle.ImportException error) {
+            assertEquals("cancelled", error.getCause().getMessage());
+            assertEquals(3, checks[0]);
+        }
+        assertEquals(0, cache.listFiles().length);
+    }
+
     @Test public void emptyEntryAndEncryptedArchiveAreRejectedAndCleaned() throws Exception {
         assertRejected(archive("empty.apks", "base.apk", ""), manifests(), "entry");
         File encrypted = temporary.newFile("encrypted.apkm");

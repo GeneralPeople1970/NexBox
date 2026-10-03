@@ -17,4 +17,6 @@ interface IBUserManagerService {
     boolean resetGmsEnvironmentIfMatches(int userId, long userCreateTime);
     boolean hasGmsEnvironmentIfMatches(int userId, long userCreateTime);
     int getNextAvailableUserId();
+    // A host-only, generation-bearing display snapshot; this never prunes users.
+    List<BUserInfo> getCloneGroups();
 }

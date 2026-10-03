@@ -19,15 +19,20 @@ final class MediaPickerRouting {
             if (!(target instanceof Intent)) return null;
             request = (Intent) target;
         }
-        // A named destination is not permission to substitute our own picker.
-        if (request.getComponent() != null || request.getPackage() != null) return null;
         String action = request.getAction();
+        boolean document = Intent.ACTION_OPEN_DOCUMENT.equals(action) ||
+                Intent.ACTION_CREATE_DOCUMENT.equals(action) || Intent.ACTION_OPEN_DOCUMENT_TREE.equals(action);
+        // A system document result would bypass the private container library. Until
+        // virtual persisted grants exist, return an explicit cancellation, never a host URI.
+        if (document || Intent.ACTION_CHOOSER.equals(original.getAction()) && (Intent.ACTION_GET_CONTENT.equals(action) || Intent.ACTION_PICK.equals(action))) return privatePicker(hostPackage, original);
+        // A named guest destination is resolved before this fallback routing stage.
+        if (request.getComponent() != null || request.getPackage() != null) return null;
         boolean pickImages = MediaStore.ACTION_PICK_IMAGES.equals(action);
         if (pickImages && request != original) {
             // This addition covers only a plain chooser wrapper; complex dispatch is still separate work.
             if (original.getComponent() != null || original.getPackage() != null) return null;
             for (String key : original.getExtras().keySet()) {
-                if (!Intent.EXTRA_INTENT.equals(key) && !Intent.EXTRA_TITLE.equals(key)) return null;
+                if (!Intent.EXTRA_INTENT.equals(key) && !Intent.EXTRA_TITLE.equals(key)) return unavailable(hostPackage, original);
             }
         }
         if (!pickImages && !Intent.ACTION_GET_CONTENT.equals(action) && !Intent.ACTION_PICK.equals(action)) {
@@ -43,7 +48,7 @@ final class MediaPickerRouting {
         }
         String[] types = pickImages ? MediaPickerMimePolicy.resolvePickImages(type)
                 : MediaPickerMimePolicy.resolve(type, request.getStringArrayExtra(Intent.EXTRA_MIME_TYPES));
-        if (types == null && !pickImages) return null;
+        if (types == null && !pickImages) return privatePicker(hostPackage, original);
         Intent picker = new Intent().setComponent(new ComponentName(hostPackage,
                 "com.nexbox.app.view.gallery.NexBoxMediaPickerActivity"));
         // Invalid PICK_IMAGES requests still reach this activity, which returns RESULT_CANCELED.
@@ -61,6 +66,34 @@ final class MediaPickerRouting {
         }
         picker.setFlags(original.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT);
         return picker;
+    }
+
+    static boolean needsPrivatePicker(Intent original) {
+        Intent target = original;
+        if (Intent.ACTION_CHOOSER.equals(original.getAction())) {
+            target = original.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (target == null) return false;
+            if (Intent.ACTION_GET_CONTENT.equals(target.getAction()) || Intent.ACTION_PICK.equals(target.getAction())) return true;
+        }
+        return Intent.ACTION_OPEN_DOCUMENT.equals(target.getAction()) || Intent.ACTION_CREATE_DOCUMENT.equals(target.getAction()) || Intent.ACTION_OPEN_DOCUMENT_TREE.equals(target.getAction());
+    }
+    static Intent privatePicker(String hostPackage, Intent original) {
+        try {
+            android.os.Bundle request = new android.os.Bundle();
+            Intent copy = new Intent(original);
+            com.nexbox.core.utils.IntentSanitizer.sanitizeClassExtrasForIpc(copy);
+            request.putParcelable("intent", copy);
+            String session = com.nexbox.core.NexBoxCore.getBActivityManager().getService().documentOperation("session", request).getString("session");
+            return new Intent().setComponent(new ComponentName(hostPackage, "com.nexbox.app.view.gallery.PrivateDocumentPickerActivity"))
+                    .putExtra("session", session).setFlags(original.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT);
+        } catch (android.os.RemoteException failure) { throw new IllegalStateException("File picker unavailable", failure); }
+    }
+
+    private static Intent unavailable(String hostPackage, Intent original) {
+        return new Intent().setComponent(new ComponentName(hostPackage,
+                "com.nexbox.app.view.gallery.NexBoxMediaPickerActivity"))
+                .putExtra("nexbox.unsupportedDocument", true)
+                .setFlags(original.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT);
     }
 
     private static int getPlatformPickImagesMaxLimit() {

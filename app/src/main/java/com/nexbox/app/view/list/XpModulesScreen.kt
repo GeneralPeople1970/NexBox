@@ -40,6 +40,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.nexbox.core.NexBoxCore
+import com.nexbox.core.utils.ConfigurationStopException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Installed modules -> per-user app switches. userId only prefers a module-management copy. */
@@ -60,6 +61,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     var loadFailed by remember { mutableStateOf(false) }
     var showFailure by remember { mutableStateOf(false) }
     var failureMessage by remember { mutableIntStateOf(R.string.xp_change_failed) }
+    var stopFailure by remember { mutableStateOf<ConfigurationStopException?>(null) }
     var configurationUser by remember(selectedPackage) { mutableStateOf<Int?>(null) }
     val modules = remember(profiles) { groupInstalledModules(profiles) }
     val modulePackages = remember(modules) { modules.mapTo(hashSetOf()) { it.module.packageName } }
@@ -68,12 +70,12 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     val scopeListState = key(selectedPackage) { rememberLazyListState() }
 
     suspend fun load(): Map<Int, XpModuleRepository.Snapshot> = withContext(Dispatchers.IO) {
-        repo.users().distinct().sorted().associateWith { repo.load(it) }
+        repo.loadProfiles(includeTargets = selectedPackage != null)
     }
 
     fun canHandleInput() = active.get() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
-    fun mutate(block: suspend () -> Unit) {
+    fun mutate(after: (() -> Unit)? = null, block: suspend () -> Unit) {
         if (busy || loading || !canHandleInput()) return
         busy = true
         scope.launch {
@@ -81,8 +83,20 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                 withContext(Dispatchers.IO) { block() }
                 profiles = load()
                 loadFailed = false
+                after?.invoke()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (failure: ConfigurationStopException) {
+                stopFailure = failure
+                try {
+                    profiles = load()
+                    loadFailed = false
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (reloadFailure: Exception) {
+                    loadFailed = true
+                    NexLog.w("XpModulesScreen", "Could not reload saved module configuration", reloadFailure)
+                }
             } catch (failure: Exception) {
                 NexLog.w("XpModulesScreen", "Could not update module configuration", failure)
                 failureMessage = R.string.xp_change_failed
@@ -106,7 +120,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
         refreshLifecycle.addObserver(observer)
         onDispose { active.set(false); refreshLifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(repo, refreshVersion) {
+    LaunchedEffect(repo, refreshVersion, selectedPackage) {
         loadGeneration++
         val generation = loadGeneration
         loading = true
@@ -153,6 +167,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     fun openModule(packageName: String) {
         if (!canHandleInput() || moduleNavigation.currentDestination?.route != "modules") return
         selectedPackage = packageName
+        loading = true
         moduleNavigation.navigate("scope") { launchSingleTop = true }
     }
     val ready = !busy && !loading && !loadFailed
@@ -267,21 +282,38 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                                         XpModuleRow(group.module, ready,
                                             onOpen = { openModule(group.module.packageName) },
                                             onToggle = { enabled ->
-                                                val selections = group.profiles.mapValues { (id, module) ->
-                                                    val snapshot = profiles[id]
-                                                    val available = if (snapshot == null) emptySet() else {
-                                                        moduleScopeTargets(snapshot, module, modulePackages)
-                                                            .mapTo(hashSetOf()) { it.packageName }
-                                                    }
-                                                    module.targets.intersect(available)
-                                                }
-                                                if (enabled && selections.values.all { it.isEmpty() } && canHandleInput()) {
+                                                if (enabled && group.profiles.values.all { it.targets.isEmpty() } && canHandleInput()) {
                                                     openModule(group.module.packageName)
-                                                } else mutate {
-                                                    group.profiles.forEach { (id, module) ->
-                                                        currentCoroutineContext().ensureActive()
-                                                        val targets = selections[id].orEmpty()
-                                                        repo.save(id, module.packageName, enabled && targets.isNotEmpty(), targets)
+                                                } else {
+                                                    var needsScope = false
+                                                    mutate(after = { if (needsScope) openModule(group.module.packageName) }) {
+                                                        // Overview loads only module metadata. Fetch target lists only for
+                                                        // the groups whose switches are actually being changed.
+                                                        val selections = group.profiles.mapValues { (id, module) ->
+                                                            currentCoroutineContext().ensureActive()
+                                                            val available = moduleScopeTargets(repo.load(id), module, modulePackages)
+                                                                .mapTo(hashSetOf()) { it.packageName }
+                                                            module.targets.intersect(available)
+                                                        }
+                                                        if (enabled && selections.values.all { it.isEmpty() }) {
+                                                            needsScope = true
+                                                            return@mutate
+                                                        }
+                                                        val stopFailures = mutableListOf<ConfigurationStopException>()
+                                                        group.profiles.forEach { (id, module) ->
+                                                            currentCoroutineContext().ensureActive()
+                                                            val targets = selections[id].orEmpty()
+                                                            try {
+                                                                repo.save(id, module.packageName, enabled && targets.isNotEmpty(), targets)
+                                                            } catch (failure: ConfigurationStopException) {
+                                                                stopFailures += failure
+                                                            }
+                                                        }
+                                                        if (stopFailures.isNotEmpty()) {
+                                                            throw ConfigurationStopException(stopFailures.flatMap { it.failedTargets }.distinct()).also { combined ->
+                                                                stopFailures.forEach(combined::addSuppressed)
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             })
@@ -330,4 +362,5 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     if (showFailure) AlertDialog(onDismissRequest = { showFailure = false },
         title = { Text(stringResource(failureMessage)) },
         confirmButton = { TextButton(onClick = { showFailure = false }) { Text(stringResource(R.string.done)) } })
+    ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
 }

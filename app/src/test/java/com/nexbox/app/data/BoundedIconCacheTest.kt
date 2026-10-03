@@ -218,6 +218,38 @@ class BoundedIconCacheTest {
         assertEquals(Icon("new-user"), cache.getOrLoad("old-user") { Icon("new-user") })
     }
 
+    @Test fun selectiveInvalidationKeepsUnrelatedPendingDecodes() = runBlocking {
+        val cache = cache(100)
+        val release = CompletableDeferred<Unit>()
+        val removed = async(start = CoroutineStart.UNDISPATCHED) {
+            cache.getOrLoad("removed") { release.await(); Icon("removed") }
+        }
+        val kept = async(start = CoroutineStart.UNDISPATCHED) {
+            cache.getOrLoad("kept") { release.await(); Icon("kept") }
+        }
+        cache.invalidate { it == "removed" }
+        release.complete(Unit)
+        assertNull(removed.await())
+        assertEquals(Icon("kept"), kept.await())
+    }
+
+    @Test fun selectiveInvalidationBetweenCancellationAndWaiterResumptionPreventsTakeover() = runBlocking {
+        val cache = cache()
+        val finish = CompletableDeferred<Unit>()
+        var replacementDecodes = 0
+        val owner = async(start = CoroutineStart.UNDISPATCHED) {
+            cache.getOrLoad("same") { finish.await(); Icon("old") }
+        }
+        val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+            cache.getOrLoad("same") { replacementDecodes++; Icon("new") }
+        }
+        owner.invokeOnCompletion { cache.invalidate { it == "same" } }
+        owner.cancelAndJoin()
+        assertNull(waiter.await())
+        assertEquals(0, replacementDecodes)
+        assertEquals(Icon("fresh"), cache.getOrLoad("same") { Icon("fresh") })
+    }
+
     @Test fun partialTrimKeepsRecentEntriesAndHonorsItsSmallerBudget() = runBlocking {
         val cache = cache(12)
         (1..4).forEach { cache.getOrLoad(it.toString()) { Icon(it.toString()) } }

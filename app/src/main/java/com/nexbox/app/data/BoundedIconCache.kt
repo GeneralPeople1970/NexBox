@@ -25,9 +25,12 @@ internal class BoundedIconCache<K : Any, V : Any>(
         val result = CompletableDeferred<LoadResult<V>>()
     }
 
+    private class KeyRequests(var callers: Int = 0, var invalidated: Boolean = false)
+
     private val lock = Any()
     private val values = LinkedHashMap<K, V>(16, 0.75f, true)
     private val pending = mutableMapOf<K, Pending<V>>()
+    private val requestsByKey = mutableMapOf<K, KeyRequests>()
     private val decoders = Semaphore(2)
     private var generation = 0L
     private var bytes = 0L
@@ -38,11 +41,24 @@ internal class BoundedIconCache<K : Any, V : Any>(
     val entryCount: Int get() = synchronized(lock) { values.size }
 
     suspend fun getOrLoad(key: K, load: suspend () -> V?): V? {
+        val requests = synchronized(lock) { requestsByKey.getOrPut(key) { KeyRequests() }.also { it.callers++ } }
+        try {
+            return getOrLoadCurrent(key, requests, load)
+        } finally {
+            synchronized(lock) {
+                requests.callers--
+                if (requests.callers == 0 && requestsByKey[key] === requests) requestsByKey.remove(key)
+            }
+        }
+    }
+
+    private suspend fun getOrLoadCurrent(key: K, requests: KeyRequests, load: suspend () -> V?): V? {
         var retryGeneration: Long? = null
         while (true) {
             currentCoroutineContext().ensureActive()
             var ownsLoad = false
             val request = synchronized(lock) {
+                if (requests.invalidated) return null
                 if (retryGeneration != null && retryGeneration != generation) return null
                 values[key]?.let { return it }
                 pending[key] ?: Pending<V>(generation).also {
@@ -53,7 +69,7 @@ internal class BoundedIconCache<K : Any, V : Any>(
             if (!ownsLoad) {
                 when (val result = request.result.await()) {
                     is LoadResult.Loaded -> return synchronized(lock) {
-                        result.value.takeIf { request.generation == generation }
+                        result.value.takeIf { request.generation == generation && !requests.invalidated }
                     }
                     LoadResult.Invalidated -> return null
                     LoadResult.OwnerCancelled -> {
@@ -65,11 +81,11 @@ internal class BoundedIconCache<K : Any, V : Any>(
             try {
                 val loaded = decoders.withPermit {
                     currentCoroutineContext().ensureActive()
-                    if (synchronized(lock) { request.generation != generation }) null else load()
+                    if (synchronized(lock) { requests.invalidated || request.generation != generation || pending[key] !== request }) null else load()
                 }
                 currentCoroutineContext().ensureActive()
                 val accepted = synchronized(lock) {
-                    if (request.generation != generation || pending[key] !== request) null
+                    if (requests.invalidated || request.generation != generation || pending[key] !== request) null
                     else loaded?.also { putLocked(key, it) }
                 }
                 request.result.complete(LoadResult.Loaded(accepted))
@@ -96,7 +112,24 @@ internal class BoundedIconCache<K : Any, V : Any>(
     }
 
     fun invalidate(predicate: (K) -> Boolean) = synchronized(lock) {
-        invalidatePendingLocked()
+        // A package/user change must not cancel unrelated visible rows waiting on the same queue.
+        // Track callers as well as owners: cancellation removes an owner before its waiters resume.
+        val callers = requestsByKey.entries.iterator()
+        while (callers.hasNext()) {
+            val entry = callers.next()
+            if (predicate(entry.key)) {
+                entry.value.invalidated = true
+                callers.remove()
+            }
+        }
+        val requests = pending.entries.iterator()
+        while (requests.hasNext()) {
+            val entry = requests.next()
+            if (predicate(entry.key)) {
+                entry.value.result.complete(LoadResult.Invalidated)
+                requests.remove()
+            }
+        }
         val iterator = values.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()

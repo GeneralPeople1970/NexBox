@@ -9,9 +9,8 @@
     <string name="location_scope_load_failed">定位作用域載入失敗</string>
     <string name="location_scope_save_failed">定位作用域儲存失敗</string>
     <string name="location_app_title">單獨模擬</string>
-    <string name="location_app_independent">獨立設定</string>
+    <string name="location_app_independent">獨立</string>
     <string name="location_app_inherited">使用群組定位設定</string>
     <string name="location_app_outside_scope">此應用程式未在作用域中啟用</string>
-    <string name="location_app_use_group">恢復群組定位設定</string>
     <string name="location_save_position">儲存位置</string>
 </resources>

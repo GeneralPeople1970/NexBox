@@ -53,8 +53,9 @@ class LoggingCoverageTest {
             "data/AppearanceRepository.kt" to listOf("NexLog.i", "NexLog.e", "action=save"),
             "view/install/ApkCloneImportViewModel.kt" to listOf("action=confirmNewUser", "action=skipDuplicate", "action=finishApkBatch", "action=itemFailed"),
             "view/base/NexBoxImportScreen.kt" to listOf("importBatch", "operation.finish", "operation.fail"),
-            "view/gallery/NexBoxGalleryPreviewActivity.kt" to listOf("loadEntry", "deleteEntry", "action=previewImage", "action=playVideo", "setOnErrorListener", "operation.fail"),
-            "view/gallery/GallerySharing.kt" to listOf("resolveShareTargets", "shareToGuest", "\"shareToSystem\"", "recipientCompletion=unconfirmed", "operation.fail"),
+            "view/gallery/NexBoxGalleryPreviewActivity.kt" to listOf("action=previewImage", "action=playVideo", "setOnErrorListener"),
+            "view/gallery/GalleryPreviewViewModel.kt" to listOf("loadEntry", "deleteEntry", "action=export", "operation.fail"),
+            "view/gallery/GalleryExport.kt" to listOf("exportMedia", "\"published\"", "\"rollback\"", "operation.fail"),
             "view/gallery/GalleryScreen.kt" to listOf("\"openSystemPicker\"", "action=systemPickerResult", "\"openPreview\"", "action=thumbnail", "operation.fail"),
             "view/gallery/NexBoxGalleryImportActivity.kt" to listOf("receiveSharedMedia", "action=openGalleryFromImport", "operation.fail"),
             "view/gallery/GalleryViewModel.kt" to listOf("\"load\"", "deleteBatch", "importBatch", "operation.step(\"item\"", "operation.fail"),
@@ -63,7 +64,6 @@ class LoggingCoverageTest {
             "app/AppFreezeManager.kt" to listOf("action=saveRule", "stage=scheduled", "action=clearFreezeRules"),
             "util/ShortcutUtil.kt" to listOf("requestPin", "launcherRequestAccepted", "unsupported=true", "NexLog.w"),
             "util/AppListPermission.kt" to listOf("action=enumerateApps", "action=requestHostAppList", "action=openSettings"),
-            "view/setting/AboutSettingScreen.kt" to listOf("action=openSourceLink", "reason=no_handler"),
             "ui/NexBoxApp.kt" to listOf("NexLog.i(\"Navigation\""),
             "util/HostLifecycleLogging.kt" to listOf("created", "resumed", "destroyed")
         )

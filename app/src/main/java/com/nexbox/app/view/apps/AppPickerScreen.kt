@@ -186,7 +186,7 @@ fun AppPickerScreen(
         }
     ) { innerPadding ->
         NexBoxPullToRefresh(
-            refreshing = loading,
+            refreshing = loading && !permission.requesting,
             onRefresh = { search.clearFocus(); permission.refresh() },
             enabled = !permission.requesting && !installing,
             modifier = Modifier.fillMaxSize().padding(innerPadding)
@@ -208,7 +208,7 @@ fun AppPickerScreen(
                     }
                     loadError != null -> {
                         NexBoxScrollableEmptyState(
-                            message = stringResource(R.string.load_failed, loadError.orEmpty()),
+                            message = stringResource(R.string.load_failed),
                             action = { Button(onClick = permission.refresh) { Text(stringResource(R.string.xp_refresh)) } })
                     }
                     visible.isEmpty() && loading -> {

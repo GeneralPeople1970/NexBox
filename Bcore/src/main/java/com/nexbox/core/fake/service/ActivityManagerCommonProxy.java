@@ -65,11 +65,26 @@ public class ActivityManagerCommonProxy {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             MethodParameterUtils.replaceFirstAppPkg(args);
             Intent intent = getIntent(args);
-            Slog.d(TAG, "Hook in : " + intent);
-            assert intent != null;
+            if (intent == null) throw new IllegalArgumentException("Missing activity intent");
+            ClassLoader guestLoader = BActivityThread.getApplication() == null
+                    ? Thread.currentThread().getContextClassLoader() : BActivityThread.getApplication().getClassLoader();
+            intent.setExtrasClassLoader(guestLoader);
+            Slog.d(TAG, "action=startActivity component=" + intent.getComponent() + " user=" + BActivityThread.getUserId());
             
             
             if (intent.getParcelableExtra("_B_|_target_") != null) {
+                ComponentName component = intent.getComponent();
+                boolean transport = false;
+                if (component != null && NexBoxCore.getHostPkg().equals(component.getPackageName())) {
+                    for (int i = 0; i < com.nexbox.core.proxy.ProxyManifest.FREE_COUNT; i++) {
+                        if (component.getClassName().equals(com.nexbox.core.proxy.ProxyManifest.getProxyActivity(i))
+                                || component.getClassName().equals(com.nexbox.core.proxy.ProxyManifest.TransparentProxyActivity(i))) {
+                            transport = true;
+                            break;
+                        }
+                    }
+                }
+                if (!transport) throw new SecurityException("Invalid virtual activity transport");
                 return method.invoke(who, args);
             }
             if (ComponentUtils.isRequestInstall(intent)) {
@@ -126,6 +141,13 @@ public class ActivityManagerCommonProxy {
                 intent = webSdkRewritten;
             }
 
+            if (MediaPickerRouting.needsPrivatePicker(intent)) {
+                Intent picker = MediaPickerRouting.privatePicker(NexBoxCore.getHostPkg(), intent);
+                replaceIntentArg(args, intent, picker);
+                args[StartActivityCompat.getResolvedTypeIndex()] = null;
+                return method.invoke(who, args);
+            }
+
             if (Intent.ACTION_CHOOSER.equals(intent.getAction())
                     && !intent.hasExtra(Intent.EXTRA_INITIAL_INTENTS)) {
                 Object candidate = intent.getParcelableExtra(Intent.EXTRA_INTENT);
@@ -146,21 +168,7 @@ public class ActivityManagerCommonProxy {
                 }
             }
 
-            ResolveInfo resolveInfo = NexBoxCore.getBPackageManager().resolveActivity(
-                    intent,
-                    GET_META_DATA,
-                    StartActivityCompat.getResolvedType(args),
-                    BActivityThread.getUserId());
-            if (resolveInfo == null) {
-                java.util.List<ResolveInfo> candidates = NexBoxCore.getBPackageManager().queryIntentActivities(
-                        intent,
-                        GET_META_DATA,
-                        StartActivityCompat.getResolvedType(args),
-                        BActivityThread.getUserId());
-                if (candidates != null && !candidates.isEmpty()) {
-                    resolveInfo = candidates.get(0);
-                }
-            }
+            ResolveInfo resolveInfo = resolveGuestActivity(intent, StartActivityCompat.getResolvedType(args));
             if (resolveInfo == null) {
                 String origPackage = intent.getPackage();
                 if (intent.getPackage() == null && intent.getComponent() == null) {
@@ -168,23 +176,13 @@ public class ActivityManagerCommonProxy {
                 } else {
                     origPackage = intent.getPackage();
                 }
-                resolveInfo = NexBoxCore.getBPackageManager().resolveActivity(
-                        intent,
-                        GET_META_DATA,
-                        StartActivityCompat.getResolvedType(args),
-                        BActivityThread.getUserId());
-                if (resolveInfo == null) {
-                    java.util.List<ResolveInfo> candidates = NexBoxCore.getBPackageManager().queryIntentActivities(
-                            intent,
-                            GET_META_DATA,
-                            StartActivityCompat.getResolvedType(args),
-                            BActivityThread.getUserId());
-                    if (candidates != null && !candidates.isEmpty()) {
-                        resolveInfo = candidates.get(0);
-                    }
-                }
+                resolveInfo = resolveGuestActivity(intent, StartActivityCompat.getResolvedType(args));
                 if (resolveInfo == null) {
                     intent.setPackage(origPackage);
+                    ResolveInfo host = NexBoxCore.getPackageManager().resolveActivity(intent, GET_META_DATA);
+                    if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.activityInfo)) {
+                        return getStartIntentNotResolvedCode();
+                    }
 
                     Intent mediaPicker = MediaPickerRouting.redirect(intent, NexBoxCore.getHostPkg());
                     if (mediaPicker != null) {
@@ -219,9 +217,11 @@ public class ActivityManagerCommonProxy {
             }
 
 
-            intent.setExtrasClassLoader(who.getClass().getClassLoader());
+            com.nexbox.core.utils.IntentSanitizer.sanitizeClassExtrasForIpc(intent);
             intent.setComponent(new ComponentName(resolveInfo.activityInfo.packageName, resolveInfo.activityInfo.name));
-            NexBoxCore.getBActivityManager().startActivityAms(BActivityThread.getUserId(),
+            com.nexbox.core.core.system.am.IBActivityManagerService activities = NexBoxCore.getBActivityManager().getService();
+            if (activities == null) throw new IllegalStateException("Virtual activity service is unavailable");
+            return activities.startActivityAms(BActivityThread.getUserId(),
                     StartActivityCompat.getIntent(args),
                     StartActivityCompat.getResolvedType(args),
                     StartActivityCompat.getResultTo(args),
@@ -229,7 +229,16 @@ public class ActivityManagerCommonProxy {
                     StartActivityCompat.getRequestCode(args),
                     StartActivityCompat.getFlags(args),
                     StartActivityCompat.getOptions(args));
-            return 0;
+        }
+
+        private ResolveInfo resolveGuestActivity(Intent intent, String type) throws android.os.RemoteException {
+            com.nexbox.core.core.system.pm.IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Virtual package service is unavailable");
+            int userId = BActivityThread.getUserId();
+            ResolveInfo result = packages.resolveActivity(intent, GET_META_DATA, type, userId);
+            if (result != null) return result;
+            java.util.List<ResolveInfo> candidates = packages.queryIntentActivities(intent, GET_META_DATA, type, userId);
+            return candidates == null || candidates.isEmpty() ? null : candidates.get(0);
         }
 
         private Intent getIntent(Object[] args) {
@@ -849,25 +858,41 @@ public class ActivityManagerCommonProxy {
     public static class StartActivities extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            int index = getIntents();
-            Intent[] intents = (Intent[]) args[index++];
-            String[] resolvedTypes = (String[]) args[index++];
-            IBinder resultTo = (IBinder) args[index++];
-            Bundle options = (Bundle) args[index];
-            
-            if (!ComponentUtils.isSelf(intents)) {
-                return method.invoke(who, args);
+            int index = -1;
+            for (int i = 0; args != null && i < args.length; i++) if (args[i] instanceof Intent[]) { index = i; break; }
+            if (index < 0 || index + 3 >= args.length) throw new IllegalArgumentException("Invalid activity batch");
+            Intent[] intents = (Intent[]) args[index];
+            String[] types = (String[]) args[index + 1];
+            IBinder resultTo = (IBinder) args[index + 2];
+            Bundle options = (Bundle) args[index + 3];
+            if (types == null || types.length != intents.length) throw new IllegalArgumentException("Invalid activity types");
+            com.nexbox.core.core.system.pm.IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Virtual package service is unavailable");
+            Intent[] requests = new Intent[intents.length];
+            int virtual = 0;
+            ClassLoader loader = BActivityThread.getApplication() == null ? Thread.currentThread().getContextClassLoader()
+                    : BActivityThread.getApplication().getClassLoader();
+            for (int i = 0; i < intents.length; i++) {
+                if (intents[i] == null) throw new IllegalArgumentException("Missing activity intent");
+                ResolveInfo target = packages.resolveActivity(intents[i], GET_META_DATA, types[i], BActivityThread.getUserId());
+                requests[i] = new Intent(intents[i]);
+                if (target != null && target.activityInfo != null) {
+                    virtual++;
+                    requests[i].setComponent(new ComponentName(target.activityInfo.packageName, target.activityInfo.name));
+                    requests[i].setExtrasClassLoader(loader);
+                    com.nexbox.core.utils.IntentSanitizer.sanitizeClassExtrasForIpc(requests[i]);
+                } else {
+                    ResolveInfo host = NexBoxCore.getPackageManager().resolveActivity(intents[i], GET_META_DATA);
+                    if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intents[i], host == null ? null : host.activityInfo)) {
+                        return getStartIntentNotResolvedCode();
+                    }
+                }
             }
-
-            for (Intent intent : intents) {
-                intent.setExtrasClassLoader(who.getClass().getClassLoader());
-            }
-            return NexBoxCore.getBActivityManager().startActivities(BActivityThread.getUserId(),
-                    intents, resolvedTypes, resultTo, options);
-        }
-
-        public int getIntents() {
-            return 3;
+            if (virtual == 0) return method.invoke(who, args);
+            if (virtual != intents.length) return getStartIntentNotResolvedCode();
+            com.nexbox.core.core.system.am.IBActivityManagerService activities = NexBoxCore.getBActivityManager().getService();
+            if (activities == null) throw new IllegalStateException("Virtual activity service is unavailable");
+            return activities.startActivities(BActivityThread.getUserId(), requests, types, resultTo, options);
         }
     }
 

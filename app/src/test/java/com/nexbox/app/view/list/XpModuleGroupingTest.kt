@@ -8,7 +8,7 @@ import com.nexbox.core.entity.pm.XposedRuntimeStatus
 
 class XpModuleGroupingTest {
     private fun module(user: Int, enabled: Boolean, target: String) = XpModuleBean(
-        "com.test.module", "Module", null, "1", null, 102, 1, enabled,
+        "com.test.module", "Module", "1", null, 102, 1, enabled,
         userId = user, targets = setOf(target), installed = true
     )
     private fun snapshot(module: XpModuleBean) = XpModuleRepository.Snapshot(

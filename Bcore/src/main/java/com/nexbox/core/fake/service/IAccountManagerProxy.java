@@ -1,53 +1,137 @@
 package com.nexbox.core.fake.service;
 
 import android.accounts.Account;
+import android.accounts.AccountManager;
 import android.accounts.IAccountManagerResponse;
 import android.content.Context;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.IInterface;
 
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 import black.android.accounts.BRIAccountManagerStub;
+import black.android.accounts.BRAccountManager;
 import black.android.os.BRServiceManager;
+import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.fake.frameworks.BAccountManager;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
+import com.nexbox.core.fake.hook.ProxyMethods;
 import com.nexbox.core.utils.Slog;
 
 
 public class IAccountManagerProxy extends BinderInvocationStub {
     public static final String TAG = "IAccountManagerProxy";
+    private static volatile IAccountManagerProxy installed;
+    private static final Map<Object, Boolean> CACHED_MANAGERS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Set<String> VIRTUAL_METHODS = virtualMethods();
+    private final IInterface platformService;
 
     public IAccountManagerProxy() {
-        super(BRServiceManager.get().getService(Context.ACCOUNT_SERVICE));
+        this(originalBinder());
+    }
+
+    private IAccountManagerProxy(IBinder binder) {
+        super(binder);
+        platformService = BRIAccountManagerStub.getWithException().asInterface(binder);
+    }
+
+    private static IBinder originalBinder() {
+        IBinder binder = BRServiceManager.get().getService(Context.ACCOUNT_SERVICE);
+        while (binder instanceof IAccountManagerProxy) {
+            IInterface original = ((IAccountManagerProxy) binder).platformService;
+            binder = original == null ? null : original.asBinder();
+        }
+        return binder;
+    }
+
+    private static Set<String> virtualMethods() {
+        Set<String> names = new HashSet<>();
+        for (Class<?> type : IAccountManagerProxy.class.getDeclaredClasses()) {
+            ProxyMethod method = type.getAnnotation(ProxyMethod.class);
+            if (method != null) names.add(method.value());
+            ProxyMethods methods = type.getAnnotation(ProxyMethods.class);
+            if (methods != null) Collections.addAll(names, methods.value());
+        }
+        return Collections.unmodifiableSet(names);
     }
 
     @Override
     protected Object getWho() {
-        return BRIAccountManagerStub.get().asInterface(BRServiceManager.get().getService(Context.ACCOUNT_SERVICE));
+        return platformService;
     }
 
     @Override
     protected void inject(Object baseInvocation, Object proxyInvocation) {
         replaceSystemService(Context.ACCOUNT_SERVICE);
+        installed = this;
+        synchronized (CACHED_MANAGERS) {
+            for (Object manager : CACHED_MANAGERS.keySet()) replaceManagerService(manager);
+        }
+        fixContext(NexBoxCore.getContext());
+        fixContext(BActivityThread.getApplication());
     }
 
-    @Override
-    protected void onBindMethod() {
-        super.onBindMethod();
+    public static void fixContext(Context context) {
+        IAccountManagerProxy hook = installed;
+        if (context == null || hook == null || hook.getProxyInvocation() == null
+                || !NexBoxCore.get().isGuestProcess()) return;
+        Object manager = context.getSystemService(Context.ACCOUNT_SERVICE);
+        if (manager == null) throw new IllegalStateException("AccountManager is unavailable");
+        CACHED_MANAGERS.put(manager, Boolean.TRUE);
+        hook.replaceManagerService(manager);
+    }
+
+    private void replaceManagerService(Object manager) {
+        BRAccountManager.getWithException(manager)._set_mService((IInterface) getProxyInvocation());
     }
 
     @Override
     public boolean isBadEnv() {
+        if (getProxyInvocation() == null || BRServiceManager.get().getService(Context.ACCOUNT_SERVICE) != this) return true;
+        synchronized (CACHED_MANAGERS) {
+            for (Object manager : CACHED_MANAGERS.keySet()) {
+                if (BRAccountManager.getWithException(manager).mService() != getProxyInvocation()) return true;
+            }
+        }
         return false;
     }
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        Slog.d(TAG, "call " + method.getName());
+        if ("asBinder".equals(method.getName())) return this;
+        if (!NexBoxCore.get().isGuestProcess() || method.getDeclaringClass() == Object.class) {
+            return super.invoke(proxy, method, args);
+        }
+        if (!VIRTUAL_METHODS.contains(method.getName())) {
+            // An uncovered API must not query or mutate the device owner's accounts.
+            if (args != null) for (Object argument : args) {
+                if (argument instanceof IAccountManagerResponse) {
+                    ((IAccountManagerResponse) argument).onError(AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION,
+                            "Account API is not yet supported: " + method.getName());
+                    return null;
+                }
+            }
+            throw new UnsupportedOperationException("Account API is not yet supported: " + method.getName());
+        }
+        Slog.dLazy(TAG, () -> "call " + method.getName());
         return super.invoke(proxy, method, args);
+    }
+
+    @ProxyMethods({"getAccounts", "getAccountsByType"})
+    public static class GetAccounts extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return BAccountManager.get().getAccountsAsUser(args == null || args.length == 0 ? null : (String) args[0]);
+        }
     }
 
     @ProxyMethod("getPassword")
@@ -56,6 +140,46 @@ public class IAccountManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             return BAccountManager.get().getPassword((Account) args[0]);
+        }
+    }
+
+    @ProxyMethod("startAddAccountSession")
+    public static class StartAddAccountSession extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            BAccountManager.get().startAddAccountSession((IAccountManagerResponse) args[0], (String) args[1],
+                    (String) args[2], (String[]) args[3], (Boolean) args[4], (Bundle) args[5]);
+            return null;
+        }
+    }
+
+    @ProxyMethod("startUpdateCredentialsSession")
+    public static class StartUpdateCredentialsSession extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            BAccountManager.get().startUpdateCredentialsSession((IAccountManagerResponse) args[0], (Account) args[1],
+                    (String) args[2], (Boolean) args[3], (Bundle) args[4]);
+            return null;
+        }
+    }
+
+    @ProxyMethod("finishSessionAsUser")
+    public static class FinishSessionAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            BAccountManager.get().finishSessionAsUser((IAccountManagerResponse) args[0], (Bundle) args[1],
+                    (Boolean) args[2], (Bundle) args[3]);
+            return null;
+        }
+    }
+
+    @ProxyMethod("isCredentialsUpdateSuggested")
+    public static class IsCredentialsUpdateSuggested extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            BAccountManager.get().isCredentialsUpdateSuggested((IAccountManagerResponse) args[0], (Account) args[1],
+                    (String) args[2]);
+            return null;
         }
     }
 
@@ -320,8 +444,7 @@ public class IAccountManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            BAccountManager.get().accountAuthenticated((Account) args[0]);
-            return 0;
+            return BAccountManager.get().accountAuthenticated((Account) args[0]);
         }
     }
 

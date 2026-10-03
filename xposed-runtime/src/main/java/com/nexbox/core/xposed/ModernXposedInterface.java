@@ -11,6 +11,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.XposedBridge;
 import io.github.libxposed.api.XposedInterface;
@@ -18,6 +19,7 @@ import io.github.libxposed.api.XposedInterface;
 /** API 101/102 adapter for an embedded, guest-only framework (no privileged daemon). */
 final class ModernXposedInterface implements XposedInterface {
     private final ApplicationInfo moduleInfo;
+    private final AtomicBoolean remotePreferencesReported = new AtomicBoolean();
     final ModernHooks hooks;
 
     ModernXposedInterface(ApplicationInfo moduleInfo, ModuleMetadata metadata) {
@@ -40,7 +42,14 @@ final class ModernXposedInterface implements XposedInterface {
         RuntimeLog.write(priority, tag == null ? "NexBox-Xposed" : tag,
                 "[" + moduleInfo.packageName + "] " + msg, tr);
     }
-    @Override public SharedPreferences getRemotePreferences(String group) { throw noRemote(); }
+    @Override public SharedPreferences getRemotePreferences(String group) {
+        Objects.requireNonNull(group, "group");
+        if (remotePreferencesReported.compareAndSet(false, true)) {
+            RuntimeLog.w("NexBox-Xposed", "[" + moduleInfo.packageName
+                    + "] Remote preferences are unavailable; using read-only defaults (PROP_CAP_REMOTE is unset)");
+        }
+        return EmptyRemotePreferences.INSTANCE;
+    }
     @Override public String[] listRemoteFiles() { throw noRemote(); }
     @Override public ParcelFileDescriptor openRemoteFile(String name) { throw noRemote(); }
     private static UnsupportedOperationException noRemote() {

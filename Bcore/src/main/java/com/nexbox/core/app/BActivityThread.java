@@ -193,7 +193,8 @@ public class BActivityThread extends IBActivityThread.Stub {
             if (mAppConfig != null && (!mAppConfig.packageName.equals(appConfig.packageName)
                     || !mAppConfig.processName.equals(appConfig.processName)
                     || mAppConfig.userId != appConfig.userId || mAppConfig.bpid != appConfig.bpid
-                    || mAppConfig.buid != appConfig.buid || mAppConfig.uid != appConfig.uid)) {
+                    || mAppConfig.buid != appConfig.buid || mAppConfig.uid != appConfig.uid
+                    || !mAppConfig.token.equals(appConfig.token))) {
                 throw new IllegalStateException("Cannot replace a running guest's identity");
             }
             // ProcessRecord is owned by :nexbox_core. Our own asBinder() is local and
@@ -324,42 +325,30 @@ public class BActivityThread extends IBActivityThread.Stub {
     public void bindApplication(final String packageName, final String processName) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             final ConditionVariable conditionVariable = new ConditionVariable();
-            NexBoxCore.get().getHandler().post(() -> {
-                
-                Object bindData = createBindApplicationData(packageName, processName);
-                handleBindApplication(packageName, processName);
-                conditionVariable.open();
-            });
-            conditionVariable.block();
-        } else {
-            
-            Object bindData = createBindApplicationData(packageName, processName);
-            handleBindApplication(packageName, processName);
-        }
-    }
-    
-    
-    private Object createBindApplicationData(String packageName, String processName) {
-        try {
-            
-            PackageInfo packageInfo = NexBoxCore.getBPackageManager().getPackageInfo(packageName, PackageManager.GET_PROVIDERS, getUserId());
-            ApplicationInfo applicationInfo = packageInfo.applicationInfo;
-            
-            
-            
-            return new Object() {
-                public ApplicationInfo getInfo() { return applicationInfo; }
-                public List<ProviderInfo> getProviders() { 
-                    return packageInfo.providers != null ? Arrays.asList(packageInfo.providers) : new ArrayList<>();
+            final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            boolean posted = NexBoxCore.get().getHandler().post(() -> {
+                try {
+                    handleBindApplication(packageName, processName);
+                } catch (Throwable cause) {
+                    failure.set(cause);
+                    // Binding mutates LoadedApk/framework state and cannot be rolled back.
+                    // Preserve the main-thread failure instead of leaving a half-bound guest alive.
+                    if (cause instanceof Error) throw (Error) cause;
+                    if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                    throw new IllegalStateException("Guest application binding failed", cause);
+                } finally {
+                    conditionVariable.open();
                 }
-            };
-        } catch (Exception e) {
-            Slog.e(TAG, "Error creating bind application data", e);
-            
-            return new Object() {
-                public ApplicationInfo getInfo() { return null; }
-                public List<ProviderInfo> getProviders() { return new ArrayList<>(); }
-            };
+            });
+            if (!posted) throw new IllegalStateException("Guest main thread is unavailable");
+            conditionVariable.block();
+            Throwable cause = failure.get();
+            if (cause instanceof Error) throw (Error) cause;
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause != null) throw new IllegalStateException("Guest application binding failed", cause);
+        } else {
+            handleBindApplication(packageName, processName);
         }
     }
 
@@ -500,6 +489,7 @@ public class BActivityThread extends IBActivityThread.Stub {
 
         assert packageContext != null;
         IOCore.get().enableRedirect(packageContext);
+        GuestLocaleController.initialize(packageContext);
 
         // Complete cached LoadedApk paths before makeApplication. Normal modern callbacks ran
         // at createAppFactory/createOrUpdateClassLoaderLocked, not late synthetic notifications.
@@ -581,6 +571,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             BRActivityThread.get(NexBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
             ContextCompat.fix((Context) BRActivityThread.get(NexBoxCore.mainThread()).getSystemContext());
             ContextCompat.fix(mInitialApplication);
+            GuestLocaleController.attach(mInitialApplication);
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
             ModuleServiceBridge.install(mInitialApplication, bindData.providers);
 
@@ -1474,6 +1465,16 @@ public class BActivityThread extends IBActivityThread.Stub {
     }
 
     @Override
+    public void refreshApplicationLocales(IBinder processToken) {
+        synchronized (mConfigLock) {
+            if (mAppConfig == null || !mAppConfig.token.equals(processToken)) {
+                throw new SecurityException("Locale refresh belongs to another guest process");
+            }
+        }
+        GuestLocaleController.requestRefresh();
+    }
+
+    @Override
     public void finishActivity(final IBinder token) {
         mH.post(() -> {
             Map<IBinder, Object> activities = BRActivityThread.get(NexBoxCore.mainThread()).mActivities();
@@ -1498,6 +1499,9 @@ public class BActivityThread extends IBActivityThread.Stub {
     @Override
     public void handleNewIntent(final IBinder token, final Intent intent) {
         mH.post(() -> {
+            intent.setExtrasClassLoader(mInitialApplication.getClassLoader());
+            com.nexbox.core.utils.IntentSanitizer.restoreSanitizedClassExtras(intent, mInitialApplication.getClassLoader());
+            com.nexbox.core.core.system.accounts.AccountAuthenticatorTransport.prepareActivityIntent(intent);
             Intent newIntent;
             newIntent = BRReferrerIntent.get()._new(intent, NexBoxCore.getHostPkg());
             Object mainThread = NexBoxCore.mainThread();

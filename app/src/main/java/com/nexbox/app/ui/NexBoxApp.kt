@@ -165,8 +165,8 @@ fun NexBoxApp() {
                 FakeLocationScopeScreen(
                     userId = userId,
                     onBack = { navController.popFrom(entry) },
-                    onOpenApp = { packageName, appLabel, generation ->
-                        navController.navigateFrom(entry, SubRoutes.fakeLocationApp(userId, packageName, appLabel, generation))
+                    onOpenApp = { targetUserId, packageName, appLabel, generation ->
+                        navController.navigateFrom(entry, SubRoutes.fakeLocationApp(targetUserId, packageName, appLabel, generation))
                     }
                 )
             }

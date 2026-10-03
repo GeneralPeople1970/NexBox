@@ -98,7 +98,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         // Provider, connection and permission operations preserve failures and execute once.
         // A default result or replay can hide a denial or register a second service binding.
         String name = method.getName();
-        if ("getContentProvider".equals(name) || ServiceBindingPolicy.isBindMethod(name)
+        if (NexBoxCore.get().isGuestProcess() && "getInfoForIntentSender".equals(name)) {
+            Bundle request = new Bundle(); request.putBinder("target", ((IInterface) args[0]).asBinder());
+            Bundle info = NexBoxCore.getBActivityManager().getService().pendingIntentOperation("info", request);
+            return Class.forName("android.app.ActivityManager$PendingIntentInfo")
+                    .getConstructor(String.class, int.class, boolean.class, int.class)
+                    .newInstance(info.getString("package"), info.getInt("uid"), info.getBoolean("immutable"), info.getInt("type"));
+        }
+        if (NexBoxCore.get().isGuestProcess() && IUriGrantsManagerProxy.handles(name)) return IUriGrantsManagerProxy.handle(name, args);
+        if (name.startsWith("getIntentSender") || "getContentProvider".equals(name) || ServiceBindingPolicy.isBindMethod(name)
                 || name.startsWith("startActivit") || "startNextMatchingActivity".equals(name)
                 || "unbindService".equals(name) || "updateServiceGroup".equals(name)
                 || "checkPermission".equals(name) || "checkPermissionForDevice".equals(name)
@@ -205,6 +213,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
 
             ProviderInfo host = NexBoxCore.getPackageManager().resolveContentProvider(authority, GET_META_DATA);
+            if (host != null && com.nexbox.core.core.GmsCompat.isCorePackage(host.packageName)) {
+                logRoute(authority, "UNAVAILABLE", callerPackage, userId, host.packageName);
+                return null;
+            }
             boolean open = host != null && AppSystemEnv.isOpenPackage(host.packageName);
             boolean allowed = !open || !ProviderRoutePolicy.requiresSamsungAccountOptIn(callerPackage, authority, host.packageName)
                     || SamsungHealthCompat.isHostSamsungAccountFallbackEnabled(userId, callerPackage);
@@ -339,6 +351,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
             ResolveInfo resolveInfo = packages.resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
             if (resolveInfo == null) {
+                ResolveInfo host = NexBoxCore.getPackageManager().resolveService(intent, GET_META_DATA);
+                if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.serviceInfo)) return null;
                 String targetPackage = intent.getComponent() == null ? intent.getPackage()
                         : intent.getComponent().getPackageName();
                 if (targetPackage != null && (com.nexbox.core.core.GmsCompat.isCorePackage(targetPackage)
@@ -470,7 +484,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 ComponentName target = intent.getComponent();
                 component = target == null ? "" : target.flattenToShortString();
                 int requestedUser = intent.getIntExtra("_B_|_UserId", -1);
-                if (requestedUser != -1) userId = requestedUser;
+                if (requestedUser != -1) {
+                    if (!NexBoxCore.get().isServerProcess() && requestedUser != userId) {
+                        throw new SecurityException("A guest cannot bind a service in another profile");
+                    }
+                    userId = requestedUser;
+                    intent.removeExtra("_B_|_UserId");
+                }
                 // A failed virtual lookup is not evidence that the service lives on the host.
                 IBPackageManagerService packages = BPackageManager.get().getService();
                 if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
@@ -515,9 +535,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     if (connection != null) {
                         request[4] = ServiceConnectionDelegate.createProxy(connection, intent, userId);
                     }
-                } else if (connection != null && OaidServiceBinder.matches(intent)) {
-                    route = "SYSTEM_OAID";
-                    request[4] = ServiceConnectionDelegate.createProxy(connection, intent);
+                } else {
+                    ResolveInfo host = NexBoxCore.getPackageManager().resolveService(intent, GET_META_DATA);
+                    if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.serviceInfo)) {
+                        return 0;
+                    }
+                    if (connection != null && OaidServiceBinder.matches(intent)) {
+                        route = "SYSTEM_OAID";
+                        request[4] = ServiceConnectionDelegate.createProxy(connection, intent);
+                    }
                 }
             }
             // System/external bindings keep their instance, full flags and framework dispatcher.
@@ -659,38 +685,26 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class GetIntentSender extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            int type = (int) args[0];
-            Intent[] intents = (Intent[]) args[getIntentsIndex(args)];
-            MethodParameterUtils.replaceFirstAppPkg(args);
-
-            int hostUserId = NexBoxCore.getHostUserId();
-            if (hostUserId != 0 && args.length > 0 && args[args.length - 1] instanceof Integer) {
-                int userId = (int) args[args.length - 1];
-                if (userId == 0 || userId == -1) {
-                    args[args.length - 1] = hostUserId;
-                }
+            if (!NexBoxCore.get().isGuestProcess()) return method.invoke(who, args);
+            int index = getIntentsIndex(args);
+            Intent[] intents = (Intent[]) args[index];
+            Intent[] copies = new Intent[intents.length];
+            for (int i = 0; i < copies.length; i++) {
+                copies[i] = new Intent(intents[i]);
+                com.nexbox.core.utils.IntentSanitizer.sanitizeClassExtrasForIpc(copies[i]);
             }
-
-            for (int i = 0; i < intents.length; i++) {
-                Intent intent = intents[i];
-                switch (type) {
-                    case ActivityManagerCompat.INTENT_SENDER_ACTIVITY:
-                        Intent shadow = new Intent();
-                        shadow.setComponent(new ComponentName(NexBoxCore.getHostPkg(), ProxyManifest.getProxyPendingActivity(BActivityThread.getAppPid())));
-                        ProxyPendingRecord.saveStub(shadow, intent, BActivityThread.getUserId());
-                        intents[i] = shadow;
-                        break;
-                }
-            }
-            IInterface invoke = (IInterface) method.invoke(who, args);
-            if (invoke != null) {
-                String[] packagesForUid = BPackageManager.get().getPackagesForUid(BActivityThread.getCallingBUid());
-                if (packagesForUid.length < 1) {
-                    packagesForUid = new String[]{NexBoxCore.getHostPkg()};
-                }
-                NexBoxCore.getBActivityManager().getIntentSender(invoke.asBinder(), packagesForUid[0], BActivityThread.getCallingBUid());
-            }
-            return invoke;
+            android.os.Bundle request = new android.os.Bundle();
+            request.putInt("type", (Integer) args[0]);
+            request.putInt("requestCode", (Integer) args[index - 1]);
+            request.putParcelableArray("intents", copies);
+            request.putStringArray("types", (String[]) args[index + 1]);
+            request.putInt("flags", (Integer) args[index + 2]);
+            android.os.Bundle response = NexBoxCore.getBActivityManager().getService().pendingIntentOperation("create", request);
+            android.app.PendingIntent pending = response.getParcelable("pending");
+            if (pending == null) return null;
+            IInterface sender = Reflector.with(pending).method("getTarget").call();
+            NexBoxCore.getBActivityManager().getIntentSender(sender.asBinder(), BActivityThread.getAppPackageName(), BActivityThread.getBUid());
+            return sender;
         }
 
         private int getIntentsIndex(Object[] args) {

@@ -17,6 +17,7 @@ import zipfile
 ARM_ABIS = {"armeabi-v7a", "arm64-v8a"}
 ARCHITECTURES = ARM_ABIS | {"universal"}
 BUILD_TYPES = ("release",)
+FEATURE_NOTES_PATH = ".github/release-notes.json"
 
 
 def environment(name: str) -> str:
@@ -213,6 +214,36 @@ def markdown_text(value: str) -> str:
     return value.replace("@", "@\u200b")
 
 
+def feature_notes(revision: str) -> dict[str, tuple[str, str]]:
+    if not command("git", "ls-tree", "--name-only", revision, "--", FEATURE_NOTES_PATH):
+        return {}
+    entries = json.loads(command("git", "show", f"{revision}:{FEATURE_NOTES_PATH}"))
+    if not isinstance(entries, list):
+        raise ValueError("Feature notes must be a list of bilingual entries")
+    result = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"id", "zh", "en"}:
+            raise ValueError("Each feature note must contain exactly id, zh and en")
+        identifier = entry["id"]
+        if not isinstance(identifier, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,99}", identifier):
+            raise ValueError("Invalid feature note id")
+        if identifier in result:
+            raise ValueError(f"Duplicate feature note id: {identifier}")
+        for language in ("zh", "en"):
+            text = entry[language]
+            if not isinstance(text, str) or not text.strip() or len(text) > 240 or "\n" in text or "\r" in text:
+                raise ValueError(f"Feature note {identifier} needs a short, single-line {language} description")
+        result[identifier] = (entry["zh"], entry["en"])
+    return result
+
+
+def feature_changes(commit: str, previous: str | None) -> list[tuple[str, str]]:
+    current = feature_notes(commit)
+    published = feature_notes(f"refs/tags/{previous}") if previous else {}
+    # Stable IDs keep wording corrections and publication retries from repeating old fixes.
+    return [text for identifier, text in current.items() if identifier not in published]
+
+
 def notes(bundle_dir: Path) -> None:
     if environment("GITHUB_REF") != "refs/heads/main" or environment("GITHUB_EVENT_NAME") != "workflow_dispatch":
         raise ValueError("Test releases require a manual run from main")
@@ -235,28 +266,27 @@ def notes(bundle_dir: Path) -> None:
     previous = previous_release(repository, commit)
     revision_range = f"refs/tags/{previous}..{commit}" if previous else commit
     total = int(command("git", "rev-list", "--count", revision_range))
-    commits = command("git", "log", "--max-count=100", "--reverse", "--format=%H%x09%s", revision_range).splitlines()
-    lines = [f"# NexBox {version} - Release 测试版", "",
-             "> 仅构建和发布 Release APK，保留优化与混淆；使用测试签名，不是正式签名版本。",
-             "> 同一运行的三个 Release APK 共用一个临时 Debug 密钥；不同运行的签名可能变化，不能保证覆盖安装。",
-             "> 这些包不能覆盖旧正式签名版本；正式更换密钥前请妥善保管分身数据，不要直接卸载重要数据。", "",
-             "## 下载", "", *[f"- `{name}`" for name in sorted(apk_names(version))], "",
-             "附件包含全部 APK 的校验和、构建信息与 Release 混淆映射，不受 Actions Artifacts 的 7 天保留期限制。", "",
-             "## 更新日志", ""]
-    if previous:
-        lines += [f"相对于 [{previous}]({repository_url}/releases/tag/{quote(previous, safe='')}) 的提交：", "",
-                  f"[完整提交差异]({repository_url}/compare/{quote(previous, safe='')}...{commit})", ""]
-    else:
-        lines += ["没有可达的已发布版本作为基线，以下列出当前分支提交记录。", ""]
     if total == 0:
-        lines.append("源代码与上一发布相同，本次仅重新构建或发布测试包。")
-    for entry in commits:
-        sha, _, subject = entry.partition("\t")
-        lines.append(f"- [{sha[:7]}]({repository_url}/commit/{sha}) {markdown_text(subject) or '(无提交说明)'}")
-    if total > len(commits):
-        lines += ["", f"共 {total} 个提交，此处仅展示最近 {len(commits)} 个。"]
-    info_text = (bundle_dir / "BUILD-INFO.txt").read_text(encoding="utf-8").rstrip()
-    lines += ["", "## 构建信息", "", "```text", info_text, "```", ""]
+        changes = [("与上一版本相同，本次仅重新打包或发布。",
+                    "Same source as the previous release; this is a rebuild or republication.")]
+    else:
+        changes = feature_changes(commit, previous)
+        if not changes:
+            changes = [("本次更新未提供新的功能说明。", "No new feature notes were provided for this update.")]
+    lines = [f"# NexBox {version}", "", "## 更新内容", "",
+             *[f"- {markdown_text(zh)}" for zh, _ in changes], "", "## What's new", "",
+             *[f"- {markdown_text(en)}" for _, en in changes], "", "## 下载 / Downloads", ""]
+    download_url = f"{repository_url}/releases/download/{quote(tag, safe='')}"
+    for abi, label in (("arm64-v8a", "64 位 / 64-bit"), ("armeabi-v7a", "32 位 / 32-bit"),
+                       ("universal", "通用 / Universal")):
+        filename = quote(f"NexBox-{version}-{abi}-release.apk", safe="")
+        lines.append(f"- [{label}]({download_url}/{filename})")
+    lines += ["", "不确定时选择通用版。 / Choose Universal if you're unsure.", "",
+              "> 测试版，尚未进行真机验证。不能覆盖正式版，更新旧测试版也可能失败；请勿为安装新包而直接卸载含重要数据的旧版本。",
+              "> This test build has not been tested on a device. It cannot replace an official build, and updating an older test build may fail. Do not uninstall an existing copy containing important data just to install this build."]
+    if previous:
+        lines += ["", f"[完整变更 / Full changes]({repository_url}/compare/{quote(previous, safe='')}...{commit})"]
+    lines.append("")
     (Path(environment("RUNNER_TEMP")) / "nexbox-release-notes.md").write_text("\n".join(lines), encoding="utf-8")
     output(tag=tag)
 

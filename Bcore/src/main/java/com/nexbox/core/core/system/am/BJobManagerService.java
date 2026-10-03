@@ -50,6 +50,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     private final Map<String, ProcessRecord> running = new HashMap<>();
     private final Map<String, JobRecord> previousRecords = new HashMap<>();
     private final Map<String, android.os.IBinder.DeathRecipient> deaths = new HashMap<>();
+    private final Map<String, Object> dispatching = new HashMap<>();
     private final Map<Integer, Integer> failures = new HashMap<>();
     private final java.util.Set<String> acknowledged = new java.util.HashSet<>();
     private boolean loaded;
@@ -297,62 +298,109 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
                 || !isHostMainProcess(Binder.getCallingPid())) {
             throw new SecurityException("Job bridge caller is not a host process");
         }
-        JobRecord record;
+        JobRecord record = null;
         ProcessRecord process;
-        synchronized (BPackageManagerService.get().getLifecycleLock()) {
-            synchronized (this) {
-                load();
-                if (!storageHealthy) return 0;
-                record = params == null ? null : records.get(params.getJobId());
-                if (params != null && (record == null || !matches(record, params.getExtras()))) {
-                    record = previousRecords.get(params.getJobId() + ":" + params.getExtras().getString(EXTRA_NONCE));
-                }
-                if (record == null || !matches(record, params.getExtras()) || !valid(record.userId, record.generation)) return 0;
-                if (start && !pending(record)) return 0;
-                if (start) {
-                    int attempts = failures.getOrDefault(record.hostId, 0) + 1;
-                    failures.put(record.hostId, attempts);
-                    save();
-                    if (attempts > 3) return 0;
-                }
-                process = start ? null : running.get(key(record));
-            }
-            ResolveInfo resolved = BPackageManagerService.get().resolveService(new Intent().setComponent(record.mJobInfo.getService()),
-                    PackageManager.GET_META_DATA, null, record.userId);
-            if (resolved == null || resolved.serviceInfo == null
-                    || !record.packageName.equals(resolved.serviceInfo.packageName)
-                    || !"android.permission.BIND_JOB_SERVICE".equals(resolved.serviceInfo.permission)) return 0;
-            record.mServiceInfo = resolved.serviceInfo;
-            if (start) process = BProcessManagerService.get().startProcessLocked(record.packageName,
-                    record.mServiceInfo.processName, record.userId, -1, Binder.getCallingPid());
-            else if (process == null) process = BProcessManagerService.get().findProcessRecord(record.packageName,
-                    record.mServiceInfo.processName, record.userId);
-            if (process == null || process.bActivityThread == null) return start ? 2 : 0;
-            if (process.userGeneration != record.generation) return 0;
-            if (start) {
-                final JobRecord active = record;
-                final ProcessRecord target = process;
-                android.os.IBinder.DeathRecipient death = () -> {
-                    boolean retry;
-                    boolean wasStarted;
-                    synchronized (BJobManagerService.this) {
-                        if (running.get(key(active)) != target) return;
-                        running.remove(key(active));
-                        deaths.remove(key(active));
-                        wasStarted = acknowledged.remove(key(active));
-                        retry = failures.getOrDefault(active.hostId, 0) < 3 && valid(active.userId, active.generation);
+        Object dispatchToken = new Object();
+        try {
+            String processName;
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                synchronized (this) {
+                    load();
+                    if (!storageHealthy) return 0;
+                    record = params == null ? null : records.get(params.getJobId());
+                    if (params != null && (record == null || !matches(record, params.getExtras()))) {
+                        record = previousRecords.get(params.getJobId() + ":" + params.getExtras().getString(EXTRA_NONCE));
                     }
-                    if (!wasStarted) JobCompat.acknowledge(params, true, true);
-                    JobCompat.finish(params, retry);
-                };
-                synchronized (this) { running.put(key(record), process); deaths.put(key(record), death); }
-                process.bActivityThread.asBinder().linkToDeath(death, 0);
+                    if (record == null || !matches(record, params.getExtras()) || !valid(record.userId, record.generation)) return 0;
+                    if (start && !pending(record)) return 0;
+                    if (start) {
+                        int attempts = failures.getOrDefault(record.hostId, 0) + 1;
+                        failures.put(record.hostId, attempts);
+                        save();
+                        if (attempts > 3) return 0;
+                        dispatching.put(key(record), dispatchToken);
+                    } else {
+                        // A stop received while Provider attachment is pending must prevent
+                        // that older start from being published after this stop returns.
+                        dispatching.remove(key(record));
+                    }
+                    process = start ? null : running.get(key(record));
+                }
+                ResolveInfo resolved = resolveJobService(record);
+                if (resolved == null) return 0;
+                processName = resolved.serviceInfo.processName;
+            }
+
+            // A cold Provider connection may call back into lifecycle services. Only the
+            // captured nonce/generation, not either global lock, crosses this boundary.
+            if (start) process = BProcessManagerService.get().startProcessLocked(record.packageName,
+                    processName, record.userId, -1, Binder.getCallingPid(), record.generation);
+            else if (process == null) process = BProcessManagerService.get().findProcessRecord(
+                    record.packageName, processName, record.userId);
+            if (process == null || process.bActivityThread == null) return start ? 2 : 0;
+
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                if (!valid(record.userId, record.generation) || process.userGeneration != record.generation) return 0;
+                ResolveInfo resolved = resolveJobService(record);
+                if (resolved == null || !Objects.equals(process.processName, resolved.serviceInfo.processName)
+                        || BProcessManagerService.get().findProcessRecord(record.packageName,
+                        process.processName, record.userId) != process) return 0;
+                synchronized (this) {
+                    if (!storageHealthy || !matches(record, params.getExtras())
+                            || (records.get(record.hostId) != record
+                            && previousRecords.get(key(record)) != record)) return 0;
+                    if (start && (dispatching.get(key(record)) != dispatchToken || !pending(record))) return 0;
+                    record.mServiceInfo = resolved.serviceInfo;
+                    if (start) {
+                        final JobRecord active = record;
+                        final ProcessRecord target = process;
+                        android.os.IBinder.DeathRecipient death = new android.os.IBinder.DeathRecipient() {
+                            @Override public void binderDied() {
+                                boolean retry;
+                                boolean wasStarted;
+                                synchronized (BJobManagerService.this) {
+                                    if (running.get(key(active)) != target || deaths.get(key(active)) != this) return;
+                                    running.remove(key(active));
+                                    deaths.remove(key(active));
+                                    wasStarted = acknowledged.remove(key(active));
+                                    retry = failures.getOrDefault(active.hostId, 0) < 3 && valid(active.userId, active.generation);
+                                }
+                                if (!wasStarted) JobCompat.acknowledge(params, true, true);
+                                JobCompat.finish(params, retry);
+                            }
+                        };
+                        process.bActivityThread.asBinder().linkToDeath(death, 0);
+                        ProcessRecord previous = running.put(key(record), process);
+                        android.os.IBinder.DeathRecipient previousDeath = deaths.put(key(record), death);
+                        if (previous != null && previousDeath != null) {
+                            previous.bActivityThread.asBinder().unlinkToDeath(previousDeath, 0);
+                        }
+                    } else {
+                        ProcessRecord current = running.get(key(record));
+                        if (current != null && current != process) return 0;
+                    }
+                }
+            }
+            if (start) process.bActivityThread.dispatchJobStart(record, params);
+            else process.bActivityThread.dispatchJobStop(record, params);
+            return 1;
+        } finally {
+            if (start && record != null) {
+                synchronized (this) {
+                    if (dispatching.get(key(record)) == dispatchToken) dispatching.remove(key(record));
+                }
             }
         }
-        // Do not hold lifecycle/storage locks across app callbacks.
-        if (start) process.bActivityThread.dispatchJobStart(record, params);
-        else process.bActivityThread.dispatchJobStop(record, params);
-        return 1;
+    }
+
+    private ResolveInfo resolveJobService(JobRecord record) {
+        ResolveInfo resolved = BPackageManagerService.get().resolveService(
+                new Intent().setComponent(record.mJobInfo.getService()),
+                PackageManager.GET_META_DATA, null, record.userId);
+        return resolved != null && resolved.serviceInfo != null
+                && record.packageName.equals(resolved.serviceInfo.packageName)
+                && "android.permission.BIND_JOB_SERVICE".equals(resolved.serviceInfo.permission)
+                ? resolved : null;
     }
     @Override public boolean canRunUserInitiatedJobs() {
         ProcessRecord owner = caller();

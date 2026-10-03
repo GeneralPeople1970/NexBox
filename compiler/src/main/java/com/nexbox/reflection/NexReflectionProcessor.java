@@ -75,7 +75,8 @@ public class NexReflectionProcessor extends AbstractProcessor {
 
     @Override
     public SourceVersion getSupportedSourceVersion() {
-        return SourceVersion.RELEASE_8;
+        // Processing uses javac's element model rather than parsing version-specific source syntax.
+        return SourceVersion.latestSupported();
     }
 
     @Override

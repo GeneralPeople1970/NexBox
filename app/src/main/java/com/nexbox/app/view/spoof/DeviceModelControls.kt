@@ -56,7 +56,6 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
     var failed by remember { mutableStateOf(false) }
     val search = rememberNexBoxSearchState()
     val query = search.query
-    var templatesOnly by rememberSaveable { mutableStateOf(false) }
     var compatibleOnly by rememberSaveable { mutableStateOf(true) }
     var matches by remember { mutableStateOf<List<DeviceCatalog.Entry>>(emptyList()) }
     var selected by remember { mutableStateOf<DeviceCatalog.Entry?>(null) }
@@ -65,11 +64,11 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
         catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { NexLog.e("DeviceCatalog", "action=load failed", error); failed = true }
     }
-    LaunchedEffect(catalog, query, templatesOnly, compatibleOnly) {
+    LaunchedEffect(catalog, query, compatibleOnly) {
         selected = null
         matches = emptyList()
-        matches = withContext(Dispatchers.Default) { catalog?.search(query, templatesOnly, compatibleOnly).orEmpty() }
-        NexLog.d("DeviceCatalog", "action=filter queryLength=${query.length} templatesOnly=$templatesOnly compatibleOnly=$compatibleOnly matches=${matches.size}")
+        matches = withContext(Dispatchers.Default) { catalog?.search(query, compatibleOnly).orEmpty() }
+        NexLog.d("DeviceCatalog", "action=filter queryLength=${query.length} compatibleOnly=$compatibleOnly matches=${matches.size}")
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -81,11 +80,6 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
                 NexBoxSearchField(search, stringResource(R.string.device_catalog_search))
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.device_catalog_templates_only), modifier = Modifier.weight(1f))
-                    Switch(checked = templatesOnly, onCheckedChange = { templatesOnly = it },
-                        modifier = Modifier.testTag("device-catalog-templates"))
-                }
-                Row(Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.device_catalog_compatible_only), modifier = Modifier.weight(1f))
                     Switch(checked = compatibleOnly, onCheckedChange = { compatibleOnly = it },
                         modifier = Modifier.testTag("device-catalog-compatible"))
@@ -94,7 +88,6 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
                     failed -> Text(stringResource(R.string.device_catalog_failed))
                     catalog == null -> CircularProgressIndicator()
                     else -> {
-                        if (catalog?.warning?.isNotEmpty() == true) Text(stringResource(R.string.device_catalog_fallback))
                         Text(stringResource(R.string.device_catalog_count, matches.size))
                         LazyColumn(Modifier.heightIn(min = 80.dp, max = 220.dp).fillMaxWidth()) {
                             items(matches, key = { it.id }) { entry ->
@@ -102,12 +95,10 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
                                     text = entry.manufacturer + " " + entry.modelName,
                                     selected = selected?.id == entry.id, onClick = { selected = entry },
                                     modifier = Modifier.padding(vertical = NexBoxSpacing.xs),
-                                    supporting = entry.device + " · " + stringResource(if (entry.template == null)
-                                        R.string.device_mode_basic else R.string.device_mode_template))
+                                    supporting = entry.device)
                                 else Column(Modifier.fillMaxWidth().clickable { selected = entry }.padding(vertical = NexBoxSpacing.sm)) {
                                     Text((if (selected?.id == entry.id) "✓ " else "") + entry.manufacturer + " " + entry.modelName)
-                                    Text(entry.device + " · " + stringResource(if (entry.template == null)
-                                        R.string.device_mode_basic else R.string.device_mode_template), style = MaterialTheme.typography.bodySmall)
+                                    Text(entry.device, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -118,7 +109,7 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
                 }
                 selected?.let { entry ->
                     Text(entry.details(), style = MaterialTheme.typography.bodySmall, maxLines = 4)
-                    Text(stringResource(if (entry.template == null) R.string.device_basic_warning else R.string.device_template_warning),
+                    Text(stringResource(R.string.device_basic_warning),
                         style = MaterialTheme.typography.bodySmall)
                 }
                 }

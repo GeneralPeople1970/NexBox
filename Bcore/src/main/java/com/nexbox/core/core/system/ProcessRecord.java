@@ -9,6 +9,8 @@ import android.os.IInterface;
 import android.os.Process;
 
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 import com.nexbox.core.core.IBActivityThread;
 import com.nexbox.core.entity.AppConfig;
@@ -19,6 +21,8 @@ public class ProcessRecord extends Binder {
     final public String processName;
     /** Captured under the package/user lifecycle lock, never inferred from a later reused id. */
     public final long userGeneration;
+    /** Accessed under the process-manager lock; a shared UID/process can host multiple packages. */
+    final Set<String> hostedPackages = new HashSet<>();
     public IBActivityThread bActivityThread;
     public IInterface appThread;
     public int uid;
@@ -38,6 +42,7 @@ public class ProcessRecord extends Binder {
         this.info = info;
         this.processName = processName;
         this.userGeneration = userGeneration;
+        this.hostedPackages.add(info.packageName);
     }
 
     public int getCallingBUid() {

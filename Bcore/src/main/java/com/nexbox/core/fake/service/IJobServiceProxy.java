@@ -22,6 +22,12 @@ public class IJobServiceProxy extends BinderInvocationStub {
             }
         }
         if ("asBinder".equals(method.getName())) return this;
+        // The server also installs this hook. Its own scheduler must retain the OS
+        // binder rather than re-entering the guest service after clearCallingIdentity.
+        if (!com.nexbox.core.NexBoxCore.get().isGuestProcess()) {
+            try { return method.invoke(getBase(), args); }
+            catch (java.lang.reflect.InvocationTargetException failure) { throw failure.getCause(); }
+        }
         return GoogleJobCompat.invoke(method, args);
     }
     @Override public boolean isBadEnv() { return false; }

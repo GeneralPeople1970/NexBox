@@ -2,6 +2,7 @@ package com.nexbox.core.app.dispatcher;
 
 import com.nexbox.core.utils.Slog;
 
+import android.accounts.AccountManager;
 import android.app.Service;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -15,6 +16,7 @@ import java.util.Map;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.core.system.accounts.AccountAuthenticatorTransport;
 import com.nexbox.core.entity.ServiceRecord;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.entity.UnbindRecord;
@@ -65,6 +67,9 @@ public class AppServiceDispatcher {
 
         try {
             IBinder iBinder = service.onBind(intent);
+            if (AccountManager.ACTION_AUTHENTICATOR_INTENT.equals(intent.getAction())) {
+                iBinder = AccountAuthenticatorTransport.export(iBinder);
+            }
             record.addBinder(intent, iBinder);
             return iBinder;
         } catch (Throwable e) {

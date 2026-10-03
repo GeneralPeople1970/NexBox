@@ -30,6 +30,7 @@ import com.nexbox.app.data.ScopeApp
 import com.nexbox.app.data.ScopeAppRepository
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.CircularProgressIndicator
+import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
 import com.nexbox.app.ui.components.LinearProgressIndicator
 import com.nexbox.app.ui.components.NexBoxCompactBadge
 import com.nexbox.app.ui.components.NexBoxTopAppBar
@@ -51,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.core.utils.ConfigurationStopException
 
 private data class DeviceScopeSnapshot(
     val target: CloneTarget,
@@ -73,6 +75,7 @@ internal fun DeviceScopeScreen(userId: Int, expectedGeneration: Long?, onBack: (
     var target by remember(userId) { mutableStateOf<CloneTarget?>(null) }
     var loading by remember(userId) { mutableStateOf(false) }
     var saving by remember(userId) { mutableStateOf(false) }
+    var stopFailure by remember(userId) { mutableStateOf<ConfigurationStopException?>(null) }
     val busy = loading || saving
     var error by remember(userId) { mutableStateOf<Int?>(null) }
     var reload by remember(userId) { mutableStateOf(0) }
@@ -136,16 +139,23 @@ internal fun DeviceScopeScreen(userId: Int, expectedGeneration: Long?, onBack: (
         error = null
         coroutineScope.launch {
             try {
+                var stoppingFailure: ConfigurationStopException? = null
                 val accepted = withContext(Dispatchers.IO) {
                     synchronized(UsersRepository.mutationLock) {
                         CloneInstallCoordinator.validateTarget(captured)
                         val available = repository.packageNames(userId)
                         check(packageName in available) { "Scope app is no longer available" }
-                        DeviceSpoofManager.saveScopePackages(userId, captured.createTime, requested.intersect(available))
-                        checkNotNull(DeviceSpoofManager.getScopePackages(userId, captured.createTime))
+                        val accepted = requested.intersect(available)
+                        try {
+                            DeviceSpoofManager.saveScopePackages(userId, captured.createTime, accepted)
+                        } catch (failure: ConfigurationStopException) {
+                            stoppingFailure = failure
+                        }
+                        accepted
                     }
                 }
                 targets = accepted
+                stopFailure = stoppingFailure
                 reload++
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -228,4 +238,6 @@ internal fun DeviceScopeScreen(userId: Int, expectedGeneration: Long?, onBack: (
             }
         }
     }
+
+    ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
 }

@@ -40,6 +40,7 @@ import com.nexbox.app.ui.components.Button
 import com.nexbox.app.ui.components.Card
 import androidx.compose.material3.CardDefaults
 import com.nexbox.app.ui.components.CircularProgressIndicator
+import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
@@ -89,6 +90,7 @@ import kotlinx.coroutines.withContext
 import com.nexbox.core.NexBoxCore
 import com.nexbox.core.core.system.user.BUserInfo
 import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.R
 import com.nexbox.app.bean.AppInfo
 import com.nexbox.app.data.UsersRepository
@@ -126,6 +128,7 @@ fun AppsScreen(
     val scope = rememberCoroutineScope()
     val currentSelectedUserId by rememberUpdatedState(selectedUserId)
     var userActionRunning by remember { mutableStateOf(false) }
+    var stopFailure by remember { mutableStateOf<ConfigurationStopException?>(null) }
     var userToManage by remember { mutableStateOf<BUserInfo?>(null) }
 
     var users by remember { mutableStateOf<List<BUserInfo>>(emptyList()) }
@@ -178,6 +181,9 @@ fun AppsScreen(
                 // A delayed read must not reopen an old user's dialog after a switch.
                 if (canActOn(target)) onSuccess(result)
             } catch (e: CancellationException) { throw e }
+            catch (failure: ConfigurationStopException) {
+                stopFailure = failure
+            }
             catch (error: Exception) {
                 NexLog.e(TAG, "action=appAction userId=${target.userId} generation=${target.createTime} failed", error)
                 Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show()
@@ -185,6 +191,8 @@ fun AppsScreen(
             finally { userActionRunning = false }
         }
     }
+
+    ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
 
     LaunchedEffect(selectedUserId, ownedApps?.owner) {
         closeAppOverlays()
@@ -314,7 +322,7 @@ fun AppsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)
                     ) {
-                        Text(stringResource(R.string.load_failed, errorMessage.orEmpty()),
+                        Text(stringResource(R.string.load_failed),
                             color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
                         TextButton(onClick = { reloadToken++ }, enabled = !isLoading) {
                             Text(stringResource(R.string.xp_refresh))
@@ -349,7 +357,7 @@ fun AppsScreen(
                 errorMessage != null && ownedApps == null -> {
                     NexBoxEmptyState(
                         modifier = Modifier.padding(innerPadding),
-                        message = stringResource(id = R.string.load_failed, errorMessage.orEmpty()),
+                        message = stringResource(id = R.string.load_failed),
                         action = {
                             Button(onClick = { reloadToken++ }) {
                                 Text(text = stringResource(id = R.string.xp_refresh))

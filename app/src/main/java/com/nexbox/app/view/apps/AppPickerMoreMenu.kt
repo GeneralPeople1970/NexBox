@@ -4,10 +4,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +63,7 @@ internal fun AppPickerMoreMenu(
                 modifier = Modifier.testTag("app-picker-refresh"), icon = Icons.Default.Refresh,
                 enabled = refreshEnabled, onClick = { closeThen(onRefresh) })
             NexBoxMenuEntry(stringResource(R.string.app_picker_sort), 2, 6,
-                modifier = Modifier.testTag("app-picker-sort"), icon = Icons.Default.Sort, forward = true,
+                modifier = Modifier.testTag("app-picker-sort"), icon = Icons.AutoMirrored.Filled.Sort, forward = true,
                 onClick = { if (expanded.value) sorting = true })
             NexBoxMenuEntry(stringResource(R.string.app_picker_reverse), 3, 6,
                 modifier = Modifier.testTag("app-picker-reverse"), checked = options.reverse, toggle = true,

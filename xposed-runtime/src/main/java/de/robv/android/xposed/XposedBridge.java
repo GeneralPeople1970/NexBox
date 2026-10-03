@@ -27,6 +27,7 @@ public final class XposedBridge {
     public static final ClassLoader BOOTCLASSLOADER = ClassLoader.getSystemClassLoader();
     public static final String TAG = "NexBox-Xposed";
     @Deprecated public static int XPOSED_BRIDGE_VERSION = 93;
+    private static final Object[] EMPTY_CALLBACKS = new Object[0];
     private static final ConcurrentHashMap<Member, HookRecord> HOOKS = new ConcurrentHashMap<>();
     private static final ThreadLocal<java.util.ArrayDeque<List<XC_MethodHook.Unhook>>> LOAD_TRANSACTIONS =
             ThreadLocal.withInitial(java.util.ArrayDeque::new);
@@ -169,9 +170,12 @@ public final class XposedBridge {
     public static Object invokeChain(Member target, Object receiver, Object[] args, int maxPriority, boolean special)
             throws Throwable {
         HookRecord record = HOOKS.get(target);
-        Object[] snapshot = record == null ? new Object[0] : Arrays.stream(record.callbacks.getSnapshot())
-                .filter(it -> ((XC_MethodHook) it).priority <= maxPriority).toArray();
-        return dispatch(target, receiver, args, snapshot, (self, actual) -> {
+        Object[] snapshot = record == null ? EMPTY_CALLBACKS : record.callbacks.getSnapshot();
+        int first = 0;
+        // The published snapshot is sorted by descending priority. Keep it intact so a
+        // replacement/unhook cannot alter this invocation or any of its continuations.
+        while (first < snapshot.length && ((XC_MethodHook) snapshot[first]).priority > maxPriority) first++;
+        return dispatch(target, receiver, args, snapshot, first, (self, actual) -> {
             try { return invokeOriginalSpecial(target, self, actual, special); }
             catch (InvocationTargetException error) { throw error.getCause(); }
         });
@@ -186,19 +190,24 @@ public final class XposedBridge {
     /** One fresh param and immutable callback snapshot per invocation, including recursive calls. */
     static Object dispatch(Member target, Object receiver, Object[] args,
                            Object[] snapshot, OriginalCall original) throws Throwable {
-        if (snapshot.length == 0) return original.invoke(receiver, args);
+        return dispatch(target, receiver, args, snapshot, 0, original);
+    }
+
+    private static Object dispatch(Member target, Object receiver, Object[] args,
+                                   Object[] snapshot, int first, OriginalCall original) throws Throwable {
+        if (first == snapshot.length) return original.invoke(receiver, args);
         XC_MethodHook.MethodHookParam param = new XC_MethodHook.MethodHookParam();
         param.method = target;
         param.thisObject = receiver;
         param.args = args;
-        int entered = 0;
-        for (Object object : snapshot) {
-            XC_MethodHook callback = (XC_MethodHook) object;
+        int entered = first;
+        for (int index = first; index < snapshot.length; index++) {
+            XC_MethodHook callback = (XC_MethodHook) snapshot[index];
             if (callback instanceof Interceptor interceptor) {
-                Object[] remaining = Arrays.copyOfRange(snapshot, entered + 1, snapshot.length);
+                int nextIndex = index + 1;
                 try {
                     param.result = interceptor.intercept(target, param.thisObject, param.args,
-                            (self, actual) -> dispatch(target, self, actual, remaining, original));
+                            (self, actual) -> dispatch(target, self, actual, snapshot, nextIndex, original));
                 } catch (Throwable failure) { param.throwable = failure; }
                 param.returnEarly = true;
                 break;
@@ -217,7 +226,7 @@ public final class XposedBridge {
             try { param.result = original.invoke(param.thisObject, param.args); }
             catch (Throwable failure) { param.throwable = failure; }
         }
-        for (int i = entered - 1; i >= 0; i--) {
+        for (int i = entered - 1; i >= first; i--) {
             Object result = param.result;
             Throwable throwable = param.throwable;
             boolean early = param.returnEarly;
@@ -266,7 +275,7 @@ public final class XposedBridge {
     }
 
     public static final class CopyOnWriteSortedSet<E> {
-        private volatile Object[] elements = new Object[0];
+        private volatile Object[] elements = EMPTY_CALLBACKS;
         public synchronized boolean add(E value) {
             Objects.requireNonNull(value);
             for (Object existing : elements) if (existing == value) return false;

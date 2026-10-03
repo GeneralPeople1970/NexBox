@@ -10,9 +10,11 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <mutex>
+#include <limits.h>
 #include <new>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 thread_local bool inFileHook = false;
@@ -26,23 +28,69 @@ private:
     bool previous;
 };
 
-// Relative *at paths retain their dirfd semantics. A directory opened through a
-// redirected absolute path already addresses the private backing directory.
+// Recover the logical parent before applying the longest mapping: a shared
+// Download subtree can differ from the backing directory of an opened /sdcard.
+const char *mappedPath(int dirfd, const char *path, std::string &storage) {
+    if (path == nullptr) return path;
+    if (path[0] == '/') return IO::redirectPath(path, storage);
+    if (path[0] == '\0') return path; // Preserve AT_EMPTY_PATH semantics.
+    char parent[PATH_MAX + 1];
+    if (dirfd == AT_FDCWD) {
+        if (getcwd(parent, sizeof(parent)) == nullptr) return path;
+    } else {
+        char descriptor[64];
+        snprintf(descriptor, sizeof(descriptor), "/proc/self/fd/%d", dirfd);
+        ssize_t size = readlink(descriptor, parent, PATH_MAX);
+        if (size < 0 || size == PATH_MAX) return path;
+        parent[size] = '\0';
+    }
+    std::string logical;
+    const char *logicalParent = IO::logicalPath(parent, logical);
+    if (logicalParent == parent || logical == parent) return path;
+    logical.append("/").append(path);
+    const char *mapped = IO::redirectPath(logical.c_str(), storage);
+    if (mapped == logical.c_str()) storage = std::move(logical);
+    return storage.c_str();
+}
+
 template<typename Result, typename Call>
-Result route(const char *path, Result failure, Call call) {
-    if (inFileHook || path == nullptr || path[0] != '/') return call(path);
+Result routeAt(int dirfd, const char *path, Result failure, Call call) {
+    if (inFileHook || path == nullptr) return call(path);
     FileCall scope;
     const int savedErrno = errno;
     try {
-        std::string redirected = IO::redirectPath(path);
+        std::string storage;
+        const char *redirected = mappedPath(dirfd, path, storage);
         errno = savedErrno;
-        return call(redirected.c_str());
+        return call(redirected);
     } catch (const std::bad_alloc &) {
         errno = ENOMEM;
     } catch (...) {
         errno = EIO;
     }
     return failure;
+}
+
+template<typename Result, typename Call>
+Result route(const char *path, Result failure, Call call) {
+    return routeAt(AT_FDCWD, path, failure, call);
+}
+
+template<typename Call>
+int routePair(int oldfd, const char *oldpath, int newfd, const char *newpath, Call call) {
+    if (inFileHook || oldpath == nullptr || newpath == nullptr) return call(oldpath, newpath);
+    FileCall scope;
+    const int savedErrno = errno;
+    try {
+        std::string fromStorage;
+        std::string toStorage;
+        const char *from = mappedPath(oldfd, oldpath, fromStorage);
+        const char *to = mappedPath(newfd, newpath, toStorage);
+        errno = savedErrno;
+        return call(from, to);
+    } catch (const std::bad_alloc &) { errno = ENOMEM; }
+    catch (...) { errno = EIO; }
+    return -1;
 }
 
 bool needsMode(int flags) {
@@ -82,7 +130,7 @@ int mapped_openat(int dirfd, const char *path, int flags, ...) {
         mode = va_arg(args, mode_t);
         va_end(args);
     }
-    return route(path, -1, [&](const char *mapped) { return original_openat(dirfd, mapped, flags, mode); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_openat(dirfd, mapped, flags, mode); });
 }
 
 int (*original_openat64)(int, const char *, int, ...) = nullptr;
@@ -94,7 +142,7 @@ int mapped_openat64(int dirfd, const char *path, int flags, ...) {
         mode = va_arg(args, mode_t);
         va_end(args);
     }
-    return route(path, -1, [&](const char *mapped) { return original_openat64(dirfd, mapped, flags, mode); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_openat64(dirfd, mapped, flags, mode); });
 }
 
 int (*original___open_2)(const char *, int) = nullptr;
@@ -104,7 +152,7 @@ int mapped___open_2(const char *path, int flags) {
 
 int (*original___openat_2)(int, const char *, int) = nullptr;
 int mapped___openat_2(int dirfd, const char *path, int flags) {
-    return route(path, -1, [&](const char *mapped) { return original___openat_2(dirfd, mapped, flags); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original___openat_2(dirfd, mapped, flags); });
 }
 
 int (*original_stat)(const char *, struct stat *) = nullptr;
@@ -119,7 +167,7 @@ int mapped_lstat(const char *path, struct stat *status) {
 
 int (*original_fstatat)(int, const char *, struct stat *, int) = nullptr;
 int mapped_fstatat(int dirfd, const char *path, struct stat *status, int flags) {
-    return route(path, -1, [&](const char *mapped) { return original_fstatat(dirfd, mapped, status, flags); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_fstatat(dirfd, mapped, status, flags); });
 }
 
 int (*original_stat64)(const char *, struct stat64 *) = nullptr;
@@ -134,7 +182,7 @@ int mapped_lstat64(const char *path, struct stat64 *status) {
 
 int (*original_fstatat64)(int, const char *, struct stat64 *, int) = nullptr;
 int mapped_fstatat64(int dirfd, const char *path, struct stat64 *status, int flags) {
-    return route(path, -1, [&](const char *mapped) { return original_fstatat64(dirfd, mapped, status, flags); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_fstatat64(dirfd, mapped, status, flags); });
 }
 
 int (*original_access)(const char *, int) = nullptr;
@@ -144,7 +192,7 @@ int mapped_access(const char *path, int mode) {
 
 int (*original_faccessat)(int, const char *, int, int) = nullptr;
 int mapped_faccessat(int dirfd, const char *path, int mode, int flags) {
-    return route(path, -1, [&](const char *mapped) { return original_faccessat(dirfd, mapped, mode, flags); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_faccessat(dirfd, mapped, mode, flags); });
 }
 
 DIR * (*original_opendir)(const char *) = nullptr;
@@ -159,7 +207,7 @@ ssize_t mapped_readlink(const char *path, char *buffer, size_t size) {
 
 ssize_t (*original_readlinkat)(int, const char *, char *, size_t) = nullptr;
 ssize_t mapped_readlinkat(int dirfd, const char *path, char *buffer, size_t size) {
-    return route(path, static_cast<ssize_t>(-1), [&](const char *mapped) { return original_readlinkat(dirfd, mapped, buffer, size); });
+    return routeAt(dirfd, path, static_cast<ssize_t>(-1), [&](const char *mapped) { return original_readlinkat(dirfd, mapped, buffer, size); });
 }
 
 FILE * (*original_fopen)(const char *, const char *) = nullptr;
@@ -173,7 +221,23 @@ FILE * mapped_fopen64(const char *path, const char *mode) {
 }
 
 struct InstalledHook { void *address; void *trampoline; int signature; };
-std::array<InstalledHook, 20> hooks{};
+int (*original_unlink)(const char *) = nullptr;
+int mapped_unlink(const char *path) { return route(path, -1, [&](const char *p) { return original_unlink(p); }); }
+int (*original_unlinkat)(int, const char *, int) = nullptr;
+int mapped_unlinkat(int fd, const char *path, int flags) { return routeAt(fd, path, -1, [&](const char *p) { return original_unlinkat(fd, p, flags); }); }
+int (*original_rename)(const char *, const char *) = nullptr;
+int mapped_rename(const char *from, const char *to) { return routePair(AT_FDCWD, from, AT_FDCWD, to, [&](const char *a, const char *b) { return original_rename(a, b); }); }
+int (*original_renameat)(int, const char *, int, const char *) = nullptr;
+int mapped_renameat(int a, const char *from, int b, const char *to) { return routePair(a, from, b, to, [&](const char *x, const char *y) { return original_renameat(a, x, b, y); }); }
+int (*original_renameat2)(int, const char *, int, const char *, unsigned int) = nullptr;
+int mapped_renameat2(int a, const char *from, int b, const char *to, unsigned int flags) { return routePair(a, from, b, to, [&](const char *x, const char *y) { return original_renameat2(a, x, b, y, flags); }); }
+int (*original_mkdir)(const char *, mode_t) = nullptr;
+int mapped_mkdir(const char *path, mode_t mode) { return route(path, -1, [&](const char *p) { return original_mkdir(p, mode); }); }
+int (*original_mkdirat)(int, const char *, mode_t) = nullptr;
+int mapped_mkdirat(int fd, const char *path, mode_t mode) { return routeAt(fd, path, -1, [&](const char *p) { return original_mkdirat(fd, p, mode); }); }
+int (*original_rmdir)(const char *) = nullptr;
+int mapped_rmdir(const char *path) { return route(path, -1, [&](const char *p) { return original_rmdir(p); }); }
+std::array<InstalledHook, 32> hooks{};
 size_t hookCount = 0;
 int missingCount = 0, failedCount = 0;
 
@@ -240,6 +304,14 @@ void FileSystemHook::init() {
                 reinterpret_cast<void **>(&original_fopen), 12);
         install(library, "fopen64", reinterpret_cast<void *>(mapped_fopen64),
                 reinterpret_cast<void **>(&original_fopen64), 12);
+        install(library, "unlink", reinterpret_cast<void *>(mapped_unlink), reinterpret_cast<void **>(&original_unlink), 15);
+        install(library, "unlinkat", reinterpret_cast<void *>(mapped_unlinkat), reinterpret_cast<void **>(&original_unlinkat), 16);
+        install(library, "rename", reinterpret_cast<void *>(mapped_rename), reinterpret_cast<void **>(&original_rename), 17);
+        install(library, "renameat", reinterpret_cast<void *>(mapped_renameat), reinterpret_cast<void **>(&original_renameat), 18);
+        install(library, "renameat2", reinterpret_cast<void *>(mapped_renameat2), reinterpret_cast<void **>(&original_renameat2), 19);
+        install(library, "mkdir", reinterpret_cast<void *>(mapped_mkdir), reinterpret_cast<void **>(&original_mkdir), 20);
+        install(library, "mkdirat", reinterpret_cast<void *>(mapped_mkdirat), reinterpret_cast<void **>(&original_mkdirat), 21);
+        install(library, "rmdir", reinterpret_cast<void *>(mapped_rmdir), reinterpret_cast<void **>(&original_rmdir), 15);
         xdl_close(library);
         ALOGD("FileSystemHook: installed=%zu missing=%d failed=%d", hookCount, missingCount, failedCount);
     });

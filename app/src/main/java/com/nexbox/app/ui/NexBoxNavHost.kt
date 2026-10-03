@@ -55,7 +55,7 @@ import kotlinx.coroutines.launch
  * NavBackStackEntry.LocalOwnersProvider. Lifecycle ordering follows AndroidX NavHost 2.8.2
  * (Apache-2.0), but destination content is registered locally rather than accessing internals.
  *
- * Owning the back driver lets an editor veto the commit AFTER preview, and lets Material's
+ * Owning the back driver lets editors block previews before a gesture starts, and lets Material's
  * cross-activity animation distinguish live touch, cancellation and release. MIUIX keeps the
  * existing full-width/quarter-width transforms and 450 ms curve.
  */
@@ -106,6 +106,7 @@ internal fun NexBoxNavHost(
     val latestStack by rememberUpdatedState(backStack)
     val latestAnimation by rememberUpdatedState(animation)
     val latestPolicy by rememberUpdatedState(policy(current))
+    val previewBlocked = policy(current).guard?.allowPreview == false
     val saveableState = rememberSaveableStateHolder()
     val zIndices = remember(navController) { mutableMapOf<String, Float>() }
 
@@ -118,10 +119,10 @@ internal fun NexBoxNavHost(
 
     // Registered before content so an active search, selection or dialog still wins. Nested
     // hosts only register with >1 entries; their root delegates back/guards to its parent host.
-    BackHandler(enabled = hostActive && previous != null && !appearance.predictiveBackEnabled) {
+    BackHandler(enabled = hostActive && previous != null && (!appearance.predictiveBackEnabled || previewBlocked)) {
         commitWithoutPreview(latestCurrent)
     }
-    PredictiveBackHandler(enabled = hostActive && previous != null && appearance.predictiveBackEnabled) { events ->
+    PredictiveBackHandler(enabled = hostActive && previous != null && appearance.predictiveBackEnabled && !previewBlocked) { events ->
         val source = latestCurrent
         val destination = latestStack.getOrNull(latestStack.lastIndex - 1)
         val primarySwitch = primaryNavigationVisible(source.destination.route) &&
@@ -246,7 +247,8 @@ internal fun NexBoxNavHost(
                     CompositionLocalProvider(LocalNexBoxBackPolicy provides policy(entry)) {
                         Box(Modifier.fillMaxSize().aospPredictivePage(entry, gesture, animation, aospEasing)) {
                             NexBoxNavEntry(this@AnimatedContent, entry,
-                                retainForPredictive = gesture != null && animation == NavigationAnimation.AOSP) {
+                                retainForPredictive = gesture != null && animation == NavigationAnimation.AOSP,
+                                gestureActive = gesture != null) {
                                 destinations.content(entry.destination.route).invoke(this, entry)
                             }
                         }

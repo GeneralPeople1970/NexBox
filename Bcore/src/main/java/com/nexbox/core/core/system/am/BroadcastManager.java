@@ -148,6 +148,11 @@ public final class BroadcastManager implements PackageMonitor {
         }
     }
 
+    void dispatchPending(Intent intent, int userId, long generation, String creator) {
+        if (!valid(userId, generation) || isProtected(intent.getAction())) throw new SecurityException("Invalid pending broadcast");
+        enqueue(new Request(intent, intent.getType(), null, userId, generation, creator), new PendingResultData(), null);
+    }
+
     private static boolean sameFilter(IntentFilter first, IntentFilter second) {
         Parcel a = Parcel.obtain();
         Parcel b = Parcel.obtain();
@@ -171,7 +176,7 @@ public final class BroadcastManager implements PackageMonitor {
         }
     }
 
-    private boolean hasPermission(String packageName, String permission, int userId) {
+    boolean hasPermission(String packageName, String permission, int userId) {
         if (permission == null) return true;
         PackageInfo info = packages.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
         if (info == null || info.requestedPermissions == null || !Arrays.asList(info.requestedPermissions).contains(permission)) return false;
@@ -300,53 +305,62 @@ public final class BroadcastManager implements PackageMonitor {
         Request request = delivery.batch.request;
         try {
             synchronized (this) {
-                if (delivery.batch.finished || !deliveries.containsKey(delivery.token)) return;
+                if (delivery.batch.finished || deliveries.get(delivery.token) != delivery) return;
                 if (delivery.target.dynamic != null && dynamic.get(delivery.target.dynamic.binder) != delivery.target.dynamic) {
                     complete(delivery, null);
                     return;
                 }
             }
-            ProcessRecord process;
             ActivityInfo receiverInfo = delivery.target.info;
             synchronized (packages.getLifecycleLock()) {
-                if (delivery.batch.finished) return;
                 if (!valid(request.userId, request.generation)) { complete(delivery, null); return; }
                 if (receiverInfo != null) {
-                    ComponentName component = new ComponentName(receiverInfo.packageName, receiverInfo.name);
-                    ActivityInfo current = null;
-                    for (ResolveInfo candidate : packages.queryBroadcastReceivers(request.intent,
-                            PackageManager.GET_META_DATA, request.type, request.userId)) {
-                        ActivityInfo info = candidate == null ? null : candidate.activityInfo;
-                        if (info != null && component.equals(new ComponentName(info.packageName, info.name))) {
-                            current = info;
-                            break;
-                        }
-                    }
-                    if (current == null || !permitted(request, current.packageName, current.exported, current.permission)) {
+                    receiverInfo = resolveDeliveryReceiver(request, receiverInfo);
+                    if (receiverInfo == null) { complete(delivery, null); return; }
+                }
+            }
+
+            ProcessRecord process = delivery.target.dynamic == null
+                    ? BProcessManagerService.get().startProcessLocked(receiverInfo.packageName,
+                    receiverInfo.processName, request.userId, -1, android.os.Process.myPid(), request.generation)
+                    : delivery.target.dynamic.owner;
+
+            ReceiverData data = new ReceiverData();
+            synchronized (packages.getLifecycleLock()) {
+                if (!valid(request.userId, request.generation)) { complete(delivery, null); return; }
+                // Manifest permissions and receiver definitions may change while the
+                // process connects. The queue token alone does not authorize a stale target.
+                if (receiverInfo != null) {
+                    receiverInfo = resolveDeliveryReceiver(request, receiverInfo);
+                    if (receiverInfo == null || process == null
+                            || !Objects.equals(receiverInfo.processName, process.processName)) {
                         complete(delivery, null);
                         return;
                     }
-                    receiverInfo = current;
                 }
-                process = delivery.target.dynamic == null
-                        ? BProcessManagerService.get().startProcessLocked(receiverInfo.packageName,
-                            receiverInfo.processName, request.userId, -1, android.os.Process.myPid())
-                        : delivery.target.dynamic.owner;
-            }
-            ReceiverData data = new ReceiverData();
-            synchronized (this) {
-                if (delivery.batch.finished || !deliveries.containsKey(delivery.token)) return;
-                if (process == null || process.bActivityThread == null || process.userGeneration != request.generation
-                        || !valid(request.userId, request.generation)) { complete(delivery, null); return; }
-                delivery.owner = process;
-                delivery.processBinder = process.bActivityThread.asBinder();
-                delivery.death = () -> complete(delivery, null);
-                delivery.processBinder.linkToDeath(delivery.death, 0);
-                data.intent = new Intent(request.intent);
-                data.activityInfo = receiverInfo;
-                data.data = delivery.batch.pending.copyForReceiver(delivery.token);
-                data.data.mSendingUser = request.userId;
-                delivery.resultId = data.data.mBToken;
+                synchronized (this) {
+                    if (delivery.batch.finished || deliveries.get(delivery.token) != delivery) return;
+                    if (delivery.target.dynamic != null
+                            && (dynamic.get(delivery.target.dynamic.binder) != delivery.target.dynamic
+                            || !dynamicDeliveryPermitted(request, delivery.target.dynamic))) {
+                        complete(delivery, null);
+                        return;
+                    }
+                    if (process == null || process.userId != request.userId
+                            || process.userGeneration != request.generation || !live(process)) {
+                        complete(delivery, null);
+                        return;
+                    }
+                    delivery.owner = process;
+                    delivery.processBinder = process.bActivityThread.asBinder();
+                    delivery.death = () -> complete(delivery, null);
+                    delivery.processBinder.linkToDeath(delivery.death, 0);
+                    data.intent = new Intent(request.intent);
+                    data.activityInfo = receiverInfo;
+                    data.data = delivery.batch.pending.copyForReceiver(delivery.token);
+                    data.data.mSendingUser = request.userId;
+                    delivery.resultId = data.data.mBToken;
+                }
             }
             if (delivery.target.dynamic == null) process.bActivityThread.scheduleReceiver(data);
             else IBroadcastDelivery.Stub.asInterface(delivery.target.dynamic.binder).receive(data);
@@ -354,6 +368,28 @@ public final class BroadcastManager implements PackageMonitor {
             Slog.e("BroadcastManager", "Virtual receiver delivery failed", failure);
             complete(delivery, null);
         }
+    }
+
+    private ActivityInfo resolveDeliveryReceiver(Request request, ActivityInfo expected) throws RemoteException {
+        ComponentName component = new ComponentName(expected.packageName, expected.name);
+        for (ResolveInfo candidate : packages.queryBroadcastReceivers(request.intent,
+                PackageManager.GET_META_DATA, request.type, request.userId)) {
+            ActivityInfo info = candidate == null ? null : candidate.activityInfo;
+            if (info != null && component.equals(new ComponentName(info.packageName, info.name))) {
+                return permitted(request, info.packageName, info.exported, info.permission) ? info : null;
+            }
+        }
+        return null;
+    }
+
+    private boolean dynamicDeliveryPermitted(Request request, Dynamic receiver) {
+        for (Filter filter : receiver.filters) {
+            if (filter.intent.match(request.intent.getAction(), request.type, request.intent.getScheme(),
+                    request.intent.getData(), request.intent.getCategories(), "NexBox") >= 0
+                    && permitted(request, receiver.owner.getPackageName(),
+                    (filter.flags & Context.RECEIVER_EXPORTED) != 0, filter.permission)) return true;
+        }
+        return false;
     }
 
     public void finish(PendingResultData result) {

@@ -1,0 +1,12 @@
+[
+  {
+    "id": "2026-10-02-miui-clone-permission",
+    "zh": "修复 MIUI 首次打开克隆页面时，短暂出现无权限提示的问题。",
+    "en": "Fixed a brief permission warning when first opening the clone page on MIUI."
+  },
+  {
+    "id": "2026-10-02-cloned-app-shared-data",
+    "zh": "修复 Google 翻译等克隆应用读取共享数据时，因权限检查而闪退的问题。",
+    "en": "Fixed a permission-related crash when cloned apps such as Google Translate read shared data."
+  }
+]

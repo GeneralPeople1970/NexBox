@@ -7,6 +7,10 @@ import java.util.Objects;
 
 public class TokenCache {
     public int userId;
+    public long userGeneration;
+    public long resetEpoch;
+    public String callerSigner;
+    public String authenticatorSigner;
     public Account account;
     public long expiryEpochMillis;
     public String authToken;
@@ -29,7 +33,6 @@ public class TokenCache {
     public TokenCache(int userId, Account account, String authTokenType, String packageName) {
         this.userId = userId;
         this.account = account;
-        this.authToken = authToken;
         this.authTokenType = authTokenType;
         this.packageName = packageName;
     }
@@ -39,7 +42,10 @@ public class TokenCache {
         if (this == o) return true;
         if (!(o instanceof TokenCache)) return false;
         TokenCache that = (TokenCache) o;
-        return userId == that.userId &&
+        return userId == that.userId && userGeneration == that.userGeneration
+                && resetEpoch == that.resetEpoch
+                && Objects.equals(callerSigner, that.callerSigner)
+                && Objects.equals(authenticatorSigner, that.authenticatorSigner) &&
                 expiryEpochMillis == that.expiryEpochMillis &&
                 Objects.equals(account, that.account) &&
                 Objects.equals(authToken, that.authToken) &&
@@ -49,6 +55,7 @@ public class TokenCache {
 
     @Override
     public int hashCode() {
-        return Objects.hash(userId, account, expiryEpochMillis, authToken, authTokenType, packageName);
+        return Objects.hash(userId, userGeneration, resetEpoch, callerSigner, authenticatorSigner,
+                account, expiryEpochMillis, authToken, authTokenType, packageName);
     }
 }

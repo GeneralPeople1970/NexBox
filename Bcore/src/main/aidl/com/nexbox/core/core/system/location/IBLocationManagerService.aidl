@@ -3,6 +3,7 @@ package com.nexbox.core.core.system.location;
 
 import com.nexbox.core.entity.location.BLocation;
 import com.nexbox.core.entity.location.BCell;
+import com.nexbox.core.entity.location.BLocationState;
 
 import java.util.List;
 
@@ -48,4 +49,10 @@ interface IBLocationManagerService {
     void requestLocationUpdates(in IBinder listener, String packageName, int userId);
 
     void removeUpdates(in IBinder listener);
+
+    // Host-management only. Null packages requests the current installed target snapshot.
+    List<BLocationState> getLocationStates(int userId, long userCreateTime, in List<String> packages);
+
+    // The returned states are confirmed only after the entire batch is persisted once.
+    List<BLocationState> setLocationStates(int userId, long userCreateTime, in List<BLocationState> states);
 }

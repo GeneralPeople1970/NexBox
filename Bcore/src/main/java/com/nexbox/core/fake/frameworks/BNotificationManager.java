@@ -22,6 +22,16 @@ public class BNotificationManager extends CoreServiceManager<IBNotificationManag
         return sNotificationManager;
     }
 
+    public List<android.service.notification.StatusBarNotification> getActiveNotifications() {
+        try { return getService().getActiveNotifications(BActivityThread.getUserId()); }
+        catch (RemoteException failure) { throw new IllegalStateException("Notification service unavailable", failure); }
+    }
+
+    public void cancelAllNotifications() {
+        try { getService().cancelAllNotifications(BActivityThread.getUserId()); }
+        catch (RemoteException failure) { throw new IllegalStateException("Notification service unavailable", failure); }
+    }
+
     @Override
     protected String getServiceName() {
         return ServiceManager.NOTIFICATION_MANAGER;

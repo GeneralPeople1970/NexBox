@@ -89,7 +89,7 @@ class App : Application() {
 
     override fun onLowMemory() {
         super.onLowMemory()
-        InjectionUtil.trimAppIcons(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        InjectionUtil.trimAppIcons(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

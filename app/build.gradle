@@ -30,7 +30,7 @@ if (providers.gradleProperty('nexboxRequireReleaseSigning').orElse('false').get(
 
 android {
 
-    namespace 'com.nexbox.app'
+    namespace = 'com.nexbox.app'
     compileSdk rootProject.ext.compileSdkVersion
 
     defaultConfig {
@@ -45,10 +45,10 @@ android {
 
         splits {
             abi {
-                enable true
+                enable = true
                 reset()
                 include(*rootProject.ext.nexboxAbis)
-                universalApk rootProject.ext.nexboxAbis.size() > 1
+                universalApk = rootProject.ext.nexboxAbis.size() > 1
             }
         }
     }
@@ -74,8 +74,9 @@ android {
             }
         }
         release {
-            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            signingConfig = hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled true
+            shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -90,9 +91,9 @@ android {
         targetCompatibility JavaVersion.VERSION_21
     }
     buildFeatures {
-        buildConfig true
-        viewBinding true
-        compose true
+        buildConfig = true
+        viewBinding = true
+        compose = true
     }
     sourceSets {
         main {
@@ -132,7 +133,6 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
 }
 
 dependencies {
-    implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])
     implementation project(':Bcore')
     // Host module discovery directly reads ModuleMetadata; Bcore's implementation
     // dependency supplies it at runtime, but does not expose it on this compile classpath.

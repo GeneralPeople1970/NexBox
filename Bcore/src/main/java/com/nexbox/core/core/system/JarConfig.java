@@ -66,7 +66,7 @@ public class JarConfig {
     
     
     public static JarDefinition[] getRequiredJars() {
-        return new JarDefinition[]{EMPTY_JAR, JUNIT_JAR};
+        return new JarDefinition[]{EMPTY_JAR};
     }
     
     

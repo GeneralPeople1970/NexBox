@@ -18,6 +18,7 @@ import com.nexbox.core.fake.service.IAppOpsManagerProxy;
 import com.nexbox.core.fake.service.IAppWidgetManagerProxy;
 import com.nexbox.core.fake.service.IAttributionSourceProxy;
 import com.nexbox.core.fake.service.IAutofillManagerProxy;
+import com.nexbox.core.fake.service.IBlobStoreManagerProxy;
 import com.nexbox.core.fake.service.IInputMethodManagerProxy;
 import com.nexbox.core.fake.service.IClipboardStub;
 import com.nexbox.core.fake.service.ICredentialManagerProxy;
@@ -59,8 +60,6 @@ import com.nexbox.core.fake.service.ClassLoaderProxy;
 import com.nexbox.core.fake.service.FileSystemProxy;
 import com.nexbox.core.fake.service.LevelDbProxy;
 import com.nexbox.core.fake.service.DeviceIdProxy;
-import com.nexbox.core.fake.service.GoogleAccountManagerProxy;
-import com.nexbox.core.fake.service.AuthenticationProxy;
 import com.nexbox.core.fake.service.AndroidIdProxy;
 import com.nexbox.core.fake.service.AudioPermissionProxy;
 
@@ -115,6 +114,9 @@ public class HookManager {
         if (NexBoxCore.get().isGuestProcess() || NexBoxCore.get().isServerProcess()) {
             if (NexBoxCore.get().isGuestProcess()) {
                 addInjector(new StatsManagerAvailabilityHook());
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    addInjector(new IBlobStoreManagerProxy());
+                }
                 if (android.os.Build.VERSION.SDK_INT >= 33) {
                     addInjector(new ISafetyCenterManagerProxy());
                 }
@@ -128,6 +130,8 @@ public class HookManager {
             addInjector(new IAppOpsManagerProxy());
             addInjector(new INotificationManagerProxy());
             addInjector(new IAlarmManagerProxy());
+            if (NexBoxCore.get().isGuestProcess() && android.os.Build.VERSION.SDK_INT >= 29)
+                addInjector(new com.nexbox.core.fake.service.IUriGrantsManagerProxy());
             addInjector(new IAppWidgetManagerProxy());
             addInjector(new IInputMethodManagerProxy());
             addInjector(new IClipboardStub());
@@ -157,8 +161,6 @@ public class HookManager {
             // ServiceManager entry named "gms". Preserve their actual Binder protocol.
             addInjector(new LevelDbProxy());
             addInjector(new DeviceIdProxy());
-            addInjector(new GoogleAccountManagerProxy());
-            addInjector(new AuthenticationProxy());
             addInjector(new AndroidIdProxy());
             addInjector(new AudioPermissionProxy());
             addInjector(new ILocationManagerProxy());
@@ -257,7 +259,13 @@ public class HookManager {
             try {
                 Slog.d(TAG, "hook: " + value);
                 value.injectHook();
+                if (value instanceof IAccountManagerProxy && value.isBadEnv()) {
+                    throw new IllegalStateException("Account service isolation is not active");
+                }
             } catch (Exception e) {
+                if (value instanceof IAccountManagerProxy) {
+                    throw new IllegalStateException("Cannot install the virtual account service", e);
+                }
                 Slog.d(TAG, "hook error: " + value);
                 
                 handleHookError(value, e);
@@ -297,6 +305,7 @@ public class HookManager {
     public boolean areCriticalHooksInstalled() {
         String[] criticalHooks = {
             "IActivityManagerProxy",
+            "IAccountManagerProxy",
             "IPackageManagerProxy", 
             "IClipboardStub",
             "WebViewProxy",
@@ -307,6 +316,7 @@ public class HookManager {
             boolean found = false;
             for (Class<?> hookClass : mInjectors.keySet()) {
                 if (hookClass.getSimpleName().equals(hookName)) {
+                    if (hookClass == IAccountManagerProxy.class && mInjectors.get(hookClass).isBadEnv()) return false;
                     found = true;
                     break;
                 }

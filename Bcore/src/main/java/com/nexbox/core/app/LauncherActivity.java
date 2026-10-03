@@ -187,11 +187,9 @@ public class LauncherActivity extends Activity {
         new Thread(() -> {
             try {
                 Slog.d(TAG, "Starting app launch in background thread");
-                
-                
-                Thread.sleep(100);
-                
-                
+                if (!NexBoxCore.get().waitForServicesAvailable(10_000L)) {
+                    throw new IllegalStateException("Container services are not ready");
+                }
                 NexBoxCore.getBActivityManager().startActivity(launchIntent, userId);
                 
                 Slog.d(TAG, "App launch initiated successfully");

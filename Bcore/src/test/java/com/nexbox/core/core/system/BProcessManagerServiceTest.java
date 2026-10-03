@@ -6,6 +6,26 @@ import java.util.Map;
 import static org.junit.Assert.*;
 
 public class BProcessManagerServiceTest {
+    @Test public void capturedGenerationIsCheckedBeforeReservingAProcess() {
+        assertTrue(BProcessManagerService.matchesStartGeneration(100L, 100L));
+        assertFalse(BProcessManagerService.matchesStartGeneration(101L, 100L));
+        assertFalse(BProcessManagerService.matchesStartGeneration(0L, 100L));
+        assertTrue(BProcessManagerService.matchesStartGeneration(100L, 0L));
+    }
+
+    @Test public void aConnectingOrStillOccupiedSlotCannotBeReused() {
+        assertFalse(BProcessManagerService.canReleaseSlot(true, true, 10, 20, false));
+        assertFalse(BProcessManagerService.canReleaseSlot(false, false, 10, 20, false));
+        assertFalse(BProcessManagerService.canReleaseSlot(false, true, 10, 20, true));
+        assertTrue(BProcessManagerService.canReleaseSlot(false, true, 10, 20, false));
+    }
+
+    @Test public void aSnapshotFromBeforeConnectionCompletionCannotReleaseItsSlot() {
+        assertFalse(BProcessManagerService.canReleaseSlot(false, true, 20, 10, false));
+        assertFalse(BProcessManagerService.canReleaseSlot(false, true, 0, 10, false));
+        assertTrue(BProcessManagerService.canReleaseSlot(false, true, 20, 20, false));
+    }
+
     @Test public void recoveryOnlyMatchesExactManifestGuestSlots() {
         assertEquals(0, BProcessManagerService.parseGuestSlot("com.nexbox.app", "com.nexbox.app:p0"));
         assertEquals(49, BProcessManagerService.parseGuestSlot("com.nexbox.app", "com.nexbox.app:p49"));

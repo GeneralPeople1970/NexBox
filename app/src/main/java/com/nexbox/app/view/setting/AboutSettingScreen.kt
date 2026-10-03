@@ -1,8 +1,5 @@
 package com.nexbox.app.view.setting
 
-import com.nexbox.app.util.NexLog
-
-import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.core.graphics.drawable.toBitmap
 import com.nexbox.app.R
@@ -37,13 +34,13 @@ import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.theme.NexBoxSpacing
 
-private const val SOURCE_URL = "https://github.com/GeneralPeople1970/NexBox"
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutSettingScreen(onBack: () -> Unit = {}, onNavigateToLogs: () -> Unit = {}) {
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
+    val showUnavailable = {
+        Toast.makeText(context, R.string.feature_not_implemented, Toast.LENGTH_SHORT).show()
+    }
     val version = remember(context) {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }
@@ -72,26 +69,26 @@ fun AboutSettingScreen(onBack: () -> Unit = {}, onNavigateToLogs: () -> Unit = {
                 NexBoxNavRow(
                     icon = Icons.Default.SystemUpdate,
                     title = stringResource(R.string.about_check_updates),
-                    subtitle = stringResource(R.string.about_updates_unavailable),
-                    trailing = {}
+                    subtitle = stringResource(R.string.about_updates_summary),
+                    onClick = showUnavailable
                 )
                 NexBoxNavRow(
                     icon = Icons.Default.Code,
                     title = stringResource(R.string.about_source_code),
-                    onClick = {
-                        try {
-                            NexLog.i("About", "action=openSourceLink stage=dispatch")
-                            uriHandler.openUri(SOURCE_URL)
-                        } catch (error: ActivityNotFoundException) {
-                            NexLog.w("About", "action=openSourceLink reason=no_handler", error)
-                            Toast.makeText(context, R.string.license_link_failed, Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    subtitle = stringResource(R.string.about_source_summary),
+                    onClick = showUnavailable
+                )
+                NexBoxNavRow(
+                    icon = Icons.Default.Groups,
+                    title = stringResource(R.string.about_telegram_group),
+                    subtitle = stringResource(R.string.about_telegram_summary),
+                    onClick = showUnavailable
                 )
                 NexBoxNavRow(
                     icon = Icons.Default.Description,
                     title = stringResource(R.string.appearance_open_source_licenses),
-                    trailing = {}
+                    subtitle = stringResource(R.string.about_licenses_summary),
+                    onClick = showUnavailable
                 )
                 NexBoxNavRow(
                     icon = Icons.Default.BugReport,

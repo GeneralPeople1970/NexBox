@@ -8,12 +8,15 @@ import android.os.Looper
 import java.util.concurrent.ConcurrentHashMap
 import com.nexbox.core.NexBoxCore
 import com.nexbox.core.core.env.ExternalActivityGuard
+import com.nexbox.app.data.CloneInstallCoordinator
+import com.nexbox.app.data.RuntimeSettingsChanges
+import com.nexbox.app.data.RuntimeSettingsRepository
 
 object AppFreezeManager {
     private const val TAG = "AppFreezeManager"
     private const val PREFS_NAME = "AppFreezeRules"
-    private const val KEY_GLOBAL_AUTO_FREEZE = "global_auto_freeze_enabled"
-    private const val KEY_INSTANT_FREEZE_BUTTON = "instant_freeze_button_enabled"
+    internal const val KEY_GLOBAL_AUTO_FREEZE = "global_auto_freeze_enabled"
+    internal const val KEY_INSTANT_FREEZE_BUTTON = "instant_freeze_button_enabled"
     private const val AUTO_FREEZE_DELAY_MS = 1200L
     private const val EXTERNAL_FLOW_RECHECK_MS = 1000L
 
@@ -21,7 +24,7 @@ object AppFreezeManager {
     private val startedActivityCounts = ConcurrentHashMap<String, Int>()
     private val pendingStops = ConcurrentHashMap<String, Runnable>()
 
-    private fun prefs() =
+    internal fun preferences() =
             App.getContext()
                     .getSharedPreferences(
                             PREFS_NAME,
@@ -29,24 +32,19 @@ object AppFreezeManager {
                     )
 
     fun isGlobalAutoFreezeEnabled(): Boolean {
-        return prefs().getBoolean(KEY_GLOBAL_AUTO_FREEZE, false)
+        return preferences().getBoolean(KEY_GLOBAL_AUTO_FREEZE, false)
     }
 
     fun setGlobalAutoFreezeEnabled(enabled: Boolean) {
-        val saved = prefs().edit().putBoolean(KEY_GLOBAL_AUTO_FREEZE, enabled).commit()
-        logPreference("globalAutoFreeze", enabled, saved)
-        if (!enabled) {
-            cancelAllPendingFreezes()
-        }
+        RuntimeSettingsRepository.apply(RuntimeSettingsChanges(autoFreeze = enabled))
     }
 
     fun isInstantFreezeButtonEnabled(): Boolean {
-        return prefs().getBoolean(KEY_INSTANT_FREEZE_BUTTON, false)
+        return preferences().getBoolean(KEY_INSTANT_FREEZE_BUTTON, false)
     }
 
     fun setInstantFreezeButtonEnabled(enabled: Boolean) {
-        val saved = prefs().edit().putBoolean(KEY_INSTANT_FREEZE_BUTTON, enabled).commit()
-        logPreference("instantFreezeButton", enabled, saved)
+        RuntimeSettingsRepository.apply(RuntimeSettingsChanges(instantFreezeButton = enabled))
     }
 
     fun shouldShowInstantFreezeButton(): Boolean {
@@ -54,12 +52,12 @@ object AppFreezeManager {
     }
 
     fun isExcludedFromAutoFreeze(packageName: String, userId: Int): Boolean {
-        return prefs().getBoolean(exclusionKey(packageName, userId), false)
+        return preferences().getBoolean(exclusionKey(packageName, userId), false)
     }
 
     fun setExcludedFromAutoFreeze(packageName: String, userId: Int, excluded: Boolean) {
-        val saved = prefs().edit().putBoolean(exclusionKey(packageName, userId), excluded).commit()
-        logPreference("exclude package=$packageName userId=$userId", excluded, saved)
+        RuntimeSettingsRepository.apply(RuntimeSettingsChanges(freezeExcluded = excluded,
+            excludePackage = packageName, excludeUser = CloneInstallCoordinator.captureTarget(userId)))
     }
 
     fun shouldAutoFreeze(packageName: String, userId: Int): Boolean {
@@ -154,7 +152,7 @@ object AppFreezeManager {
 
     fun clearUser(userId: Int) {
         NexLog.i(TAG, "action=clearFreezeRules userId=$userId stage=start")
-        val preferences = prefs()
+        val preferences = preferences()
         val edit = preferences.edit()
         preferences.all.keys.filter { it.startsWith("exclude_auto_freeze_${userId}_") }
             .forEach(edit::remove)
@@ -166,12 +164,12 @@ object AppFreezeManager {
         NexLog.i(TAG, "action=clearFreezeRules userId=$userId stage=finish")
     }
 
-    private fun logPreference(key: String, value: Boolean, saved: Boolean) {
-        val message = "action=saveRule key=$key value=$value success=$saved"
-        if (saved) NexLog.i(TAG, message) else NexLog.e(TAG, message)
+    internal fun onSettingsSaved() {
+        NexLog.i(TAG, "action=saveRule success=true")
+        if (!isGlobalAutoFreezeEnabled()) cancelAllPendingFreezes()
     }
 
-    private fun exclusionKey(packageName: String, userId: Int): String {
+    internal fun exclusionKey(packageName: String, userId: Int): String {
         return "exclude_auto_freeze_${userId}_$packageName"
     }
 

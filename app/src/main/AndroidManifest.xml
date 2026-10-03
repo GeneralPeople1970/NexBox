@@ -24,6 +24,11 @@
         tools:targetApi="tiramisu">
 
         <provider
+            android:name=".app.rocker.RockerProvider"
+            android:authorities="${applicationId}.rocker"
+            android:exported="false" />
+
+        <provider
             android:name=".util.DiagnosticLogProvider"
             android:authorities="${applicationId}.diagnostics"
             android:exported="false" />
@@ -66,6 +71,13 @@
         <activity
             android:name=".view.gallery.NexBoxMediaPickerActivity"
             android:exported="false" />
+        <activity
+            android:name=".view.gallery.PrivateDocumentPickerActivity"
+            android:exported="false" />
+        <activity
+            android:name=".view.accounts.AccountChoiceActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
 
         <activity
             android:name=".view.gallery.NexBoxGalleryImportActivity"

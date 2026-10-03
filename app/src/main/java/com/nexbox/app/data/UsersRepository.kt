@@ -44,16 +44,19 @@ object UsersRepository {
      * identity/allocation source so first installs and protected empty users stay safe.
      */
     fun cloneGroups(): List<BUserInfo> = synchronized(mutationLock) {
-        val original = users()
-        val applications = ScopeAppRepository()
-        val groups = original.filter { user ->
+        val groups = readUserServiceWithSingleReconnect(
+            read = { checkNotNull(service().cloneGroups) { "Clone group summary unavailable" } },
+            invalidate = {
+                NexLog.w("Users") { "action=cloneGroups stage=binderReconnect retry=1" }
+                BUserManager.get().clearServiceCache()
+            }
+        ).map { value ->
+            val user = checkNotNull(value) { "Incomplete clone group summary" }
             check(user.id >= 0 && user.createTime > 0L) { "Invalid clone user identity" }
-            applications.hasClonedApps(user.id)
+            user
         }
-        check(original.associate { it.id to it.createTime } == users().associate { it.id to it.createTime }) {
-            "Clone user groups changed while loading"
-        }
-        groups
+        check(groups.map { it.id }.distinct().size == groups.size) { "Duplicate clone user identity" }
+        groups.sortedBy { it.id }
     }
 
     fun nextId(): Int = readUserServiceWithSingleReconnect(

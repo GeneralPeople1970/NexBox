@@ -12,7 +12,7 @@
     <string name="nav_settings">設定</string>
     <!-- 應用程式清單 -->
     <string name="search_apps_hint">搜尋名稱</string>
-    <string name="user_prefix">使用者群組 %d</string>
+    <string name="user_prefix">使用者 %d</string>
     <!-- 虛擬定位 -->
     <string name="fake_location">虛擬定位</string>
     <string name="fake_location_pick">選擇虛擬定位地點</string>
@@ -35,7 +35,6 @@
     <string name="nexbox_gallery_import_failed">匯入失敗</string>
     <string name="nexbox_gallery_item_missing">該媒體檔案已不存在</string>
     <string name="nexbox_gallery_delete_failed">刪除失敗</string>
-    <string name="nexbox_gallery_share_failed">分享失敗</string>
     <string name="nexbox_gallery_share_label">傳送至 NexBox 相簿</string>
     <string name="nexbox_gallery_video_badge">影片</string>
     <!-- Google 服務 (GMS) 管理 -->
@@ -47,7 +46,7 @@
     <string name="enable_gms_warning">開啟後可能影響原本正常的應用程式，現有資料不會被清除。</string>
     <string name="disable_gms">關閉服務</string>
     <string name="disable_gms_hint">清除目前的 Google 服務環境？相關資料將被清空。</string>
-    <string name="wipe_gms">重置環境</string>
+    <string name="wipe_gms">重置</string>
     <string name="wipe_gms_hint">停止此群組內的 Google 服務，清除此群組的 Google 帳戶、登入權杖及相關元件資料。\n\n保留群組、已安裝的應用程式及其他應用程式資料，不影響真機帳戶。重置後須在容器內重新登入。</string>
     <string name="gms_reset_success">Google 服務環境已重置</string>
     <string name="gms_reset_failed">Google 服務環境重置未完成，部分資料可能已清除。</string>
@@ -90,7 +89,7 @@
     <string name="installed_badge">已克隆</string>
     <!-- 应用克隆 -->
     <string name="empty_no_profile">尚無克隆應用程式</string>
-    <string name="load_failed">載入失敗：%s</string>
+    <string name="load_failed">載入失敗，請重試</string>
     <!-- 虛擬定位 -->
     <string name="fake_location_coords">經度：%1$s，緯度：%2$s</string>
     <!-- Xposed 模組管理 -->

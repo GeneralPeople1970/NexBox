@@ -23,7 +23,7 @@ import org.junit.runner.RunWith
 class XpModuleUiTest {
     val compose = createComposeRule()
     @get:Rule val rules: RuleChain = RuleChain.outerRule(XpForegroundHostRule()).around(compose)
-    private val module = XpModuleBean("com.test.module", "API 102 module", null, "1.2", "Unwanted description",
+    private val module = XpModuleBean("com.test.module", "API 102 module", "1.2", "Unwanted description",
         102, 0, false, userId = 3, modern = true)
     private val personal = XpModuleRepository.TargetApp("com.test.personal", "Personal app", versionName = "2.0")
     private val work = XpModuleRepository.TargetApp("com.test.work", "Work app", versionName = "3.0")
