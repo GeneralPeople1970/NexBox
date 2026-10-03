@@ -699,9 +699,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             request.putParcelableArray("intents", copies);
             request.putStringArray("types", (String[]) args[index + 1]);
             request.putInt("flags", (Integer) args[index + 2]);
-            android.os.Bundle response = NexBoxCore.getBActivityManager().getService().pendingIntentOperation("create", request);
+            IBActivityManagerService activities = NexBoxCore.getBActivityManager().getService();
+            if (activities == null) throw new IllegalStateException("Virtual activity service unavailable");
+            android.os.Bundle response = activities.pendingIntentOperation("create", request);
+            if (response == null) throw new IllegalStateException("Virtual PendingIntent service returned no result");
             android.app.PendingIntent pending = response.getParcelable("pending");
-            if (pending == null) return null;
+            if (pending == null) {
+                if (((Integer) args[index + 2] & android.app.PendingIntent.FLAG_NO_CREATE) != 0) return null;
+                throw new IllegalStateException("Virtual PendingIntent creation returned no token");
+            }
             IInterface sender = Reflector.with(pending).method("getTarget").call();
             NexBoxCore.getBActivityManager().getIntentSender(sender.asBinder(), BActivityThread.getAppPackageName(), BActivityThread.getBUid());
             return sender;

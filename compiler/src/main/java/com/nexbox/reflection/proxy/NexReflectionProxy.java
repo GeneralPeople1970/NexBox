@@ -3,8 +3,11 @@ package com.nexbox.reflection.proxy;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.JavaFile;
 import com.squareup.javapoet.MethodSpec;
+import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeSpec;
+import com.squareup.javapoet.WildcardTypeName;
 
+import javax.lang.model.element.Element;
 import javax.lang.model.element.Modifier;
 
 import com.nexbox.reflection.NexReflectionInfo;
@@ -19,16 +22,22 @@ public class NexReflectionProxy {
     private final ClassName mContextInterface;
     private final ClassName mStaticInterface;
     private final String mPackageName;
+    private final Element mOriginatingElement;
 
-    public NexReflectionProxy(String packageName, NexReflectionInfo reflection) {
+    public NexReflectionProxy(String packageName, NexReflectionInfo reflection, Element originatingElement) {
         mReflection = reflection;
         mPackageName = packageName;
+        mOriginatingElement = originatingElement;
         String finalClass = mReflection.getClassName()
                 .replace(packageName + ".", "")
                 .replace(".", "");
 
         mContextInterface = ClassName.get(ClassUtils.getPackage(finalClass), ClassUtils.getName(finalClass + "Context"));
         mStaticInterface = ClassName.get(ClassUtils.getPackage(finalClass), ClassUtils.getName(finalClass + "Static"));
+    }
+
+    public Element getOriginatingElement() {
+        return mOriginatingElement;
     }
 
     public JavaFile generateJavaCode() {
@@ -38,6 +47,7 @@ public class NexReflectionProxy {
 
         
         TypeSpec reflection = TypeSpec.classBuilder(finalClass)
+                .addOriginatingElement(mOriginatingElement)
                 .addModifiers(Modifier.PUBLIC)
                 .addMethod(generaNotCallerMethod(true))
                 .addMethod(generaNotCallerMethod(false))
@@ -79,7 +89,8 @@ public class NexReflectionProxy {
     private MethodSpec generaIsLoadMethod() {
         MethodSpec.Builder builder = MethodSpec.methodBuilder("getRealClass")
                 .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
-                .returns(ClassName.get(Class.class));
+                .returns(ParameterizedTypeName.get(ClassName.get(Class.class),
+                        WildcardTypeName.subtypeOf(Object.class)));
 
         String statement = "return com.nexbox.reflection.utils.ClassUtil.classReady($T.class)";
         builder.addStatement(statement,

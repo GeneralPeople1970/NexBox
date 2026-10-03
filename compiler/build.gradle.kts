@@ -7,6 +7,7 @@ java {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar"))))
     annotationProcessor("com.google.auto.service:auto-service:1.1.1")
     compileOnly("com.google.auto.service:auto-service:1.1.1")

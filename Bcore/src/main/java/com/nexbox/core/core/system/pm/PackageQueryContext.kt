@@ -53,7 +53,7 @@ internal class PackageQueryContext @JvmOverloads constructor(
                     checkNotNull(code.installOption) { "Package install options are unavailable" }
                         .isFlag(InstallOption.FLAG_SYSTEM),
                     applyVisibilityPolicy && AppSystemEnv.isBlackPackage(code.packageName),
-                    if (flags and PackageManager.GET_SIGNATURES != 0) code.mSignatures?.clone() else null,
+                    if (flags and LEGACY_SIGNATURES_FLAG != 0) code.mSignatures?.clone() else null,
                     if (flags and PackageManager.GET_SIGNING_CERTIFICATES != 0) code.mSigningDetails?.signatures?.clone() else null,
                     flags and PackageManager.GET_SIGNING_CERTIFICATES != 0 && code.mSigningDetails != null)
             }
@@ -106,6 +106,10 @@ internal class PackageQueryContext @JvmOverloads constructor(
     }
 
     companion object {
+        // Guest queries still use this flag to request PackageInfo.signatures.
+        @Suppress("DEPRECATION")
+        private const val LEGACY_SIGNATURES_FLAG = PackageManager.GET_SIGNATURES
+
         @JvmStatic
         fun raw(flags: Int, userId: Int, createTime: Long): PackageQueryContext =
             PackageQueryContext(flags, userId, createTime, AndroidHostQueries, false)
@@ -116,7 +120,7 @@ internal class PackageQueryContext @JvmOverloads constructor(
 
         @JvmStatic
         fun signatureFlags(flags: Int): Int =
-            flags and (PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES)
+            flags and (LEGACY_SIGNATURES_FLAG or PackageManager.GET_SIGNING_CERTIFICATES)
 
         @JvmStatic
         fun copyApplication(source: ApplicationInfo): ApplicationInfo = ApplicationInfo(source).apply {

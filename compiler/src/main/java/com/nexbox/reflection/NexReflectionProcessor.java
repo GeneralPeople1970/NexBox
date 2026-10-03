@@ -23,6 +23,7 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.MirroredTypeException;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Elements;
+import javax.tools.Diagnostic;
 
 import com.nexbox.reflection.annotation.BClass;
 import com.nexbox.reflection.annotation.BConstructor;
@@ -117,14 +118,16 @@ public class NexReflectionProcessor extends AbstractProcessor {
                 value.setRealMap(mRealMaps);
                 value.generateInterfaceCode().writeTo(mFiler);
             } catch (IOException e) {
-                e.printStackTrace();
+                mMessager.printMessage(Diagnostic.Kind.ERROR,
+                        "Unable to generate reflection interface: " + e.getMessage(), value.getOriginatingElement());
             }
         }
         for (NexReflectionProxy value : mNexReflectionProxies.values()) {
             try {
                 value.generateJavaCode().writeTo(mFiler);
             } catch (IOException e) {
-                e.printStackTrace();
+                mMessager.printMessage(Diagnostic.Kind.ERROR,
+                        "Unable to generate reflection accessor: " + e.getMessage(), value.getOriginatingElement());
             }
         }
         return true;
@@ -141,7 +144,7 @@ public class NexReflectionProcessor extends AbstractProcessor {
 
         NexReflectionInterfaceProxy reflectionInterfaceProxy = getReflectionInterfaceProxy(packageName,
                 className + (isStatic ? "Static" : "Context"),
-                className);
+                className, element.getEnclosingElement());
         reflectionInterfaceProxy.add(interfaceInfo);
     }
 
@@ -152,13 +155,13 @@ public class NexReflectionProcessor extends AbstractProcessor {
         info.setRealClass(realClassName);
         info.setClassName(className);
 
-        getReflectionProxy(packageName, className, info);
+        getReflectionProxy(packageName, className, info, element);
 
         
         getReflectionInterfaceProxy(packageName, className + "Context",
-                className);
+                className, element);
         getReflectionInterfaceProxy(packageName, className + "Static",
-                className);
+                className, element);
         mRealMaps.put(className, realClassName);
     }
 
@@ -171,19 +174,22 @@ public class NexReflectionProcessor extends AbstractProcessor {
         return null; 
     }
 
-    public NexReflectionProxy getReflectionProxy(String packageName, String className, NexReflectionInfo info) {
+    public NexReflectionProxy getReflectionProxy(String packageName, String className,
+                                                NexReflectionInfo info, Element originatingElement) {
         NexReflectionProxy nexReflectionProxy = mNexReflectionProxies.get(className);
         if (nexReflectionProxy == null) {
-            nexReflectionProxy = new NexReflectionProxy(packageName, info);
+            nexReflectionProxy = new NexReflectionProxy(packageName, info, originatingElement);
             mNexReflectionProxies.put(className, nexReflectionProxy);
         }
         return nexReflectionProxy;
     }
 
-    public NexReflectionInterfaceProxy getReflectionInterfaceProxy(String packageName, String className, String origClassName) {
+    public NexReflectionInterfaceProxy getReflectionInterfaceProxy(String packageName, String className,
+                                                                  String origClassName, Element originatingElement) {
         NexReflectionInterfaceProxy nexReflectionProxy = mNexReflectionInterfaceProxies.get(className);
         if (nexReflectionProxy == null) {
-            nexReflectionProxy = new NexReflectionInterfaceProxy(packageName, className, origClassName);
+            nexReflectionProxy = new NexReflectionInterfaceProxy(packageName, className,
+                    origClassName, originatingElement);
             mNexReflectionInterfaceProxies.put(className, nexReflectionProxy);
         }
         return nexReflectionProxy;

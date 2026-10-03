@@ -30,7 +30,7 @@ class ScopeAppRepository(private val context: Context = App.getContext()) {
             val application = checkNotNull(info.applicationInfo)
             ScopeApp(
                 packageName = info.packageName,
-                label = runCatching { application.loadLabel(context.packageManager)?.toString() }
+                label = runCatching { application.loadLabel(context.packageManager).toString() }
                     .getOrNull()?.takeIf { it.isNotBlank() } ?: info.packageName,
                 versionName = info.versionName,
                 iconKey = AppIconLoader.key(application, owner, PackageInfoCompat.getLongVersionCode(info),

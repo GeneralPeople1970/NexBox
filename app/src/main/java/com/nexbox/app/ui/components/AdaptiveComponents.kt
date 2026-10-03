@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -232,8 +233,14 @@ private fun MiuixButtonLabel(color: Color, content: @Composable () -> Unit) {
 
 @Composable
 fun Checkbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    if (usesMiuix()) MiuixCheckbox(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled)
-    else androidx.compose.material3.Checkbox(checked, onCheckedChange, modifier, enabled)
+    if (usesMiuix()) {
+        MiuixCheckbox(
+            state = ToggleableState(checked),
+            onClick = if (onCheckedChange != null) { { onCheckedChange(!checked) } } else null,
+            modifier = modifier,
+            enabled = enabled
+        )
+    } else androidx.compose.material3.Checkbox(checked, onCheckedChange, modifier, enabled)
 }
 
 @Composable

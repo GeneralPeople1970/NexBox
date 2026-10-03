@@ -5,10 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.AtomicFile;
-import android.util.Base64;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.env.BEnvironment;
 import com.nexbox.core.core.system.ProcessRecord;
@@ -23,24 +21,55 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** Core-process registry. Persistent OS tokens carry no unvalidated guest routing extras. */
 public final class VirtualPendingIntents {
+    private static final int MAX_RUNTIME_PAYLOADS = 512;
+    private static final int MAX_RUNTIME_BYTES = 8 * 1024 * 1024;
     private static JSONObject records;
+    private static final Map<String, PendingIntentPayload> runtimePayloads = new HashMap<>();
     private static final AtomicFile file = new AtomicFile(new File(BEnvironment.getSystemDir(), "pending-intents.json"));
     private VirtualPendingIntents() { }
     private static Object lock() { return BPackageManagerService.get().getLifecycleLock(); }
     private static JSONObject records() throws Exception {
-        if (records == null) records = file.getBaseFile().exists()
-                ? new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8)) : new JSONObject();
+        if (records == null) {
+            JSONObject loaded = file.getBaseFile().exists()
+                    ? new JSONObject(new String(file.readFully(), StandardCharsets.UTF_8)) : new JSONObject();
+            JSONObject next = new JSONObject(loaded.toString());
+            boolean changed = false;
+            for (String id : keys(loaded)) {
+                JSONObject entry = loaded.getJSONObject(id);
+                String runtimeId = entry.optString("runtimePayload", "");
+                if (!runtimeId.isEmpty() && !runtimePayloads.containsKey(runtimeId)) {
+                    // A core restart also ends its account sessions. Never restore a token
+                    // whose original callback objects no longer exist in this process.
+                    PendingIntent pending = token(id, entry, PendingIntent.FLAG_NO_CREATE);
+                    if (pending != null) pending.cancel();
+                    next.remove(id);
+                    changed = true;
+                }
+            }
+            if (changed) save(next);
+            else records = loaded;
+        }
         return records;
     }
     private static void save(JSONObject next) throws Exception {
+        Set<String> retained = new HashSet<>();
+        for (String id : keys(next)) {
+            String runtimeId = next.getJSONObject(id).optString("runtimePayload", "");
+            if (!runtimeId.isEmpty()) retained.add(runtimeId);
+        }
         FileOutputStream output = null;
         try {
             output = file.startWrite(); output.write(next.toString().getBytes(StandardCharsets.UTF_8));
             file.finishWrite(output); records = next;
+            runtimePayloads.keySet().retainAll(retained);
         } catch (Exception failure) { if (output != null) file.failWrite(output); records = null; throw failure; }
     }
     private static boolean current(JSONObject e) throws Exception {
@@ -110,6 +139,11 @@ public final class VirtualPendingIntents {
                     if (entry != null) result.putParcelable("pending", token(id, entry, PendingIntent.FLAG_NO_CREATE));
                     return result;
                 }
+                PendingIntentPayload payload = null;
+                if (entry == null || (flags & (PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_UPDATE_CURRENT)) != 0) {
+                    payload = PendingIntentPayload.capture(request);
+                    checkRuntimeCapacity(payload, entry);
+                }
                 JSONObject next = new JSONObject(records().toString());
                 if (entry != null && (flags & PendingIntent.FLAG_CANCEL_CURRENT) != 0) {
                     PendingIntent old = token(id, entry, PendingIntent.FLAG_NO_CREATE);
@@ -120,12 +154,16 @@ public final class VirtualPendingIntents {
                     if (entry == null) { id = UUID.randomUUID().toString(); entry = new JSONObject(); }
                     else entry = new JSONObject(entry.toString());
                     entry.put("user", caller.userId).put("generation", caller.userGeneration).put("package", caller.getPackageName())
-                            .put("type", type).put("flags", flags).put("key", key).put("payload", encode(request));
+                            .put("type", type).put("flags", flags).put("key", key)
+                            .put("payload", payload.encoded).put("runtimePayload", payload.runtimeId);
                     next.put(id, entry); save(next);
+                    if (payload.runtimeId != null) runtimePayloads.put(payload.runtimeId, payload);
                 }
-                result.putParcelable("pending", token(id, entry, flags & ~PendingIntent.FLAG_CANCEL_CURRENT));
+                PendingIntent pending = token(id, entry, flags & ~PendingIntent.FLAG_CANCEL_CURRENT);
+                if (pending == null) throw new IllegalStateException("Could not create the virtual PendingIntent");
+                result.putParcelable("pending", pending);
                 return result;
-            } catch (RuntimeException failure) { throw failure; }
+            } catch (SecurityException | IllegalArgumentException | IllegalStateException | UnsupportedOperationException failure) { throw failure; }
             catch (Exception failure) { throw new IllegalStateException("PendingIntent registry failed", failure); }
         }
     }
@@ -158,7 +196,10 @@ public final class VirtualPendingIntents {
                 if (id == null) return;
                 JSONObject e = records().optJSONObject(id);
                 if (e == null || !current(e)) return;
-                Bundle payload = decode(e.getString("payload"));
+                String runtimeId = e.optString("runtimePayload", "");
+                PendingIntentPayload runtime = runtimeId.isEmpty() ? null : runtimePayloads.get(runtimeId);
+                if (!runtimeId.isEmpty() && runtime == null) throw new IllegalStateException("PendingIntent callback lifetime expired");
+                Bundle payload = runtime == null ? PendingIntentPayload.decode(e.getString("payload")) : runtime.copy();
                 Parcelable[] raw = payload.getParcelableArray("intents");
                 intents = new Intent[raw.length];
                 for (int i = 0; i < raw.length; i++) intents[i] = new Intent((Intent) raw[i]);
@@ -220,17 +261,18 @@ public final class VirtualPendingIntents {
     private static ArrayList<String> keys(JSONObject object) {
         ArrayList<String> result = new ArrayList<>(); object.keys().forEachRemaining(result::add); return result;
     }
-    private static String encode(Bundle request) {
-        Parcel parcel = Parcel.obtain();
-        try {
-            parcel.writeBundle(request);
-            if (parcel.hasFileDescriptors() || parcel.dataSize() > 512 * 1024) throw new IllegalArgumentException("PendingIntent payload cannot be persisted");
-            return Base64.encodeToString(parcel.marshall(), Base64.NO_WRAP);
-        } finally { parcel.recycle(); }
-    }
-    private static Bundle decode(String text) {
-        byte[] bytes = Base64.decode(text, Base64.NO_WRAP); Parcel parcel = Parcel.obtain();
-        try { parcel.unmarshall(bytes, 0, bytes.length); parcel.setDataPosition(0); return parcel.readBundle(Intent.class.getClassLoader()); }
-        finally { parcel.recycle(); }
+    private static void checkRuntimeCapacity(PendingIntentPayload payload, JSONObject previous) {
+        if (payload.runtimeId == null) return;
+        String replaced = previous == null ? "" : previous.optString("runtimePayload", "");
+        int count = 1;
+        long bytes = payload.byteCount;
+        for (Map.Entry<String, PendingIntentPayload> entry : runtimePayloads.entrySet()) {
+            if (entry.getKey().equals(replaced)) continue;
+            count++;
+            bytes += entry.getValue().byteCount;
+        }
+        if (count > MAX_RUNTIME_PAYLOADS || bytes > MAX_RUNTIME_BYTES) {
+            throw new IllegalStateException("Too many live PendingIntent callbacks");
+        }
     }
 }

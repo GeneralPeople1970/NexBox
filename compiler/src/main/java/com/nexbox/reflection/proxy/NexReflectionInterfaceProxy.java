@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import javax.lang.model.element.Element;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.MirroredTypeException;
@@ -40,12 +41,19 @@ public class NexReflectionInterfaceProxy {
     private final String mPackageName;
     
     private final String mOrigClassName;
+    private final Element mOriginatingElement;
     private Map<String, String> realMaps;
 
-    public NexReflectionInterfaceProxy(String packageName, String className, String origClassName) {
+    public NexReflectionInterfaceProxy(String packageName, String className, String origClassName,
+                                       Element originatingElement) {
         mPackageName = packageName;
         mClassName = className;
         mOrigClassName = origClassName;
+        mOriginatingElement = originatingElement;
+    }
+
+    public Element getOriginatingElement() {
+        return mOriginatingElement;
     }
 
     public JavaFile generateInterfaceCode() {
@@ -58,6 +66,7 @@ public class NexReflectionInterfaceProxy {
 
         
         TypeSpec.Builder interfaceBuilder = TypeSpec.interfaceBuilder(finalClass)
+                .addOriginatingElement(mOriginatingElement)
                 .addAnnotation(annotationSpec)
                 .addModifiers(Modifier.PUBLIC);
 
@@ -67,7 +76,10 @@ public class NexReflectionInterfaceProxy {
 
             List<ParameterSpec> parameterSpecs = new ArrayList<>();
             for (VariableElement typeParameter : reflection.getExecutableElement().getParameters()) {
-                ParameterSpec.Builder builder = ParameterSpec.builder(ClassName.get(typeParameter.asType()), typeParameter.getSimpleName().toString());
+                // Parameter names are not part of the input ABI without -parameters.
+                // Stable generated names keep incremental output independent of them.
+                ParameterSpec.Builder builder = ParameterSpec.builder(ClassName.get(typeParameter.asType()),
+                        "arg" + parameterSpecs.size());
                 if (typeParameter.getAnnotation(BParamClassName.class) != null) {
                     BParamClassName annotation = typeParameter.getAnnotation(BParamClassName.class);
                     builder.addAnnotation(AnnotationSpec.get(annotation));

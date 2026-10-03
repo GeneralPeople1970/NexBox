@@ -152,7 +152,6 @@ private class GalleryVideoFetcher(private val source: GalleryThumbnailSource, pr
                     source.version.requireUnchanged()
                     val frame = ThumbnailUtils.createVideoThumbnail(source.version.file,
                         Size(source.size.width, source.size.height), cancellation)
-                        ?: throw IOException("Video thumbnail is unavailable")
                     bitmap = frame
                     cancellation.throwIfCanceled()
                     // Store the final crop size so Coil can reuse it for this exact request size.
