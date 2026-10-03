@@ -55,7 +55,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.semantics
@@ -148,7 +147,7 @@ internal fun MiuixDialog(
             val density = LocalDensity.current
             val safeInsets = WindowInsets.safeDrawing.union(WindowInsets.ime)
             val bottomTravel = safeInsets.getBottom(density) + with(density) { 12.dp.toPx() }
-            Box(Modifier.fillMaxSize().testTag("miuix-dialog-window")
+            Box(Modifier.fillMaxSize()
                 .semantics { dismiss { dismissRequest(); true } }) {
                 Box(Modifier.fillMaxSize()
                     .graphicsLayer { alpha = dimProgress.value * if (dark) 0.6f else 0.3f }
@@ -273,7 +272,7 @@ private fun MiuixDialogPanel(
     val bodyScroll = rememberScrollState()
     val shape = remember { RoundedRectangle(32.dp) }
     Layout(
-        modifier = modifier.testTag("miuix-dialog-panel").clip(shape)
+        modifier = modifier.clip(shape)
             .background(if (dark) Color(0xFF242424) else Color.White)
             // Make blank panel space an opaque hit target without stealing child gestures.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }

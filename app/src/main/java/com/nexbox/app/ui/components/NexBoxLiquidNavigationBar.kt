@@ -39,7 +39,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -149,7 +148,7 @@ internal fun NexBoxLiquidNavigationBar(
     }
 
     BoxWithConstraints(
-        modifier.width(preferredWidth).height(NexBoxSpacing.navBarHeightGlass).testTag("nexbox-liquid-navigation")
+        modifier.width(preferredWidth).height(NexBoxSpacing.navBarHeightGlass)
     ) {
         val widthPx = constraints.maxWidth.toFloat()
         val tabWidth = (maxWidth - inset * 2) / destinations.size
@@ -242,7 +241,6 @@ internal fun NexBoxLiquidNavigationBar(
                     }
                     .width(tabWidth)
                     .height(NexBoxSpacing.navBarHeightGlass - inset * 2)
-                    .testTag("nexbox-liquid-indicator")
                     .drawBackdrop(
                         backdrop = lensBackdrop,
                         shape = { NexBoxShapes.navCapsule },
@@ -306,8 +304,7 @@ private fun LiquidNavigationItems(
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         NavDestination.entries.forEachIndexed { index, destination ->
             val target = if (onSelect != null) {
-                Modifier.testTag("nexbox-nav-${destination.route}")
-                    .clip(NexBoxShapes.navCapsule)
+                Modifier.clip(NexBoxShapes.navCapsule)
                     .selectable(
                         selected = selectedIndex == index,
                         interactionSource = interactionSource,

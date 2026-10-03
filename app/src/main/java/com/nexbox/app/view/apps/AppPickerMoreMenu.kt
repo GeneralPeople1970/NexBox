@@ -14,7 +14,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import com.nexbox.app.R
 import com.nexbox.app.data.AppPickerOptions
@@ -52,33 +51,33 @@ internal fun AppPickerMoreMenu(
                 icon = Icons.AutoMirrored.Filled.ArrowBack, onClick = { if (expanded.value) sorting = false })
             AppPickerSort.entries.forEachIndexed { index, sort ->
                 NexBoxMenuEntry(stringResource(sort.label()), index + 1, count,
-                    modifier = Modifier.testTag("app-picker-sort-${sort.name}"), checked = options.sort == sort,
+                    checked = options.sort == sort,
                     onClick = { closeThen { update { it.copy(sort = sort) } } })
             }
         } else {
             NexBoxMenuEntry(stringResource(R.string.install_from_file), 0, 6,
-                modifier = Modifier.testTag("app-picker-import"), icon = Icons.Default.FolderOpen,
+                icon = Icons.Default.FolderOpen,
                 enabled = importEnabled, onClick = { closeThen(onImport) })
             NexBoxMenuEntry(stringResource(R.string.xp_refresh), 1, 6,
-                modifier = Modifier.testTag("app-picker-refresh"), icon = Icons.Default.Refresh,
+                icon = Icons.Default.Refresh,
                 enabled = refreshEnabled, onClick = { closeThen(onRefresh) })
             NexBoxMenuEntry(stringResource(R.string.app_picker_sort), 2, 6,
-                modifier = Modifier.testTag("app-picker-sort"), icon = Icons.AutoMirrored.Filled.Sort, forward = true,
+                icon = Icons.AutoMirrored.Filled.Sort, forward = true,
                 onClick = { if (expanded.value) sorting = true })
             NexBoxMenuEntry(stringResource(R.string.app_picker_reverse), 3, 6,
-                modifier = Modifier.testTag("app-picker-reverse"), checked = options.reverse, toggle = true,
+                checked = options.reverse, toggle = true,
                 onClick = { if (expanded.value) update { it.copy(reverse = !it.reverse) } })
             NexBoxMenuEntry(stringResource(R.string.app_picker_show_package), 4, 6,
-                modifier = Modifier.testTag("app-picker-show-package"), checked = options.showPackageName, toggle = true,
+                checked = options.showPackageName, toggle = true,
                 onClick = { if (expanded.value) update { it.copy(showPackageName = !it.showPackageName) } })
             NexBoxMenuEntry(stringResource(R.string.app_picker_show_system), 5, 6,
-                modifier = Modifier.testTag("app-picker-show-system"), checked = options.showSystemApps, toggle = true,
+                checked = options.showSystemApps, toggle = true,
                 onClick = { if (expanded.value) update { it.copy(showSystemApps = !it.showSystemApps) } })
         }
     }
     Box {
         IconButton(onClick = { onOpen(); sorting = false; expanded.value = !expanded.value },
-            modifier = Modifier.size(NexBoxSpacing.touchTarget).testTag("app-picker-more")) {
+            modifier = Modifier.size(NexBoxSpacing.touchTarget)) {
             Icon(Icons.Default.MoreVert, stringResource(R.string.app_picker_more))
         }
         NexBoxMenuPopup(show = expanded, selectable = true, content = menu)

@@ -10,11 +10,3 @@ data class GmsBean(
     val isInstalledGms: Boolean get() = isInstalled
     val hasGmsTraces: Boolean get() = hasTraces
 }
-
-data class GmsInstallBean(
-    val userId: Int,
-    val success: Boolean,
-    val msg: String,
-    val installedGms: Boolean,
-    val hasGmsTraces: Boolean
-)

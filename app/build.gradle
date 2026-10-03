@@ -92,7 +92,6 @@ android {
     }
     buildFeatures {
         buildConfig = true
-        viewBinding = true
         compose = true
     }
     sourceSets {
@@ -145,7 +144,6 @@ dependencies {
     implementation libs.core.ktx
     testImplementation libs.junit
     androidTestImplementation libs.ext.junit
-    androidTestImplementation libs.espresso.core
     androidTestImplementation "androidx.test:core:1.6.1"
 
     implementation platform(libs.compose.bom)
@@ -162,9 +160,6 @@ dependencies {
     implementation libs.shapes
     implementation libs.backdrop
     debugImplementation libs.compose.ui.tooling
-    debugImplementation libs.compose.ui.test.manifest
-    androidTestImplementation platform(libs.compose.bom)
-    androidTestImplementation libs.compose.ui.test.junit4
 
     implementation libs.navigation.compose
 

@@ -24,7 +24,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.navigation.compose.rememberNavController
 import com.nexbox.app.R
-import com.nexbox.app.data.CloneInstallCoordinator
 import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.ScopeApp
 import com.nexbox.app.data.ScopeAppRepository
@@ -51,15 +50,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.app.data.DeviceRepository
 import com.nexbox.core.utils.ConfigurationStopException
-
-private data class DeviceScopeSnapshot(
-    val target: CloneTarget,
-    val apps: List<ScopeApp>,
-    val selected: Set<String>,
-    val independent: Set<String>
-)
 
 /** Immediate, generation-checked saves, matching the module scope's switch interaction. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -97,24 +89,7 @@ internal fun DeviceScopeScreen(userId: Int, expectedGeneration: Long?, onBack: (
         loading = true
         try {
             val loaded = withContext(Dispatchers.IO) {
-                synchronized(UsersRepository.mutationLock) {
-                    val captured = CloneInstallCoordinator.captureTarget(userId)
-                    check(expectedGeneration == null || expectedGeneration == captured.createTime) {
-                        "User changed while editing device scope"
-                    }
-                    val populated = UsersRepository.cloneGroups().any {
-                        it.id == userId && it.createTime == captured.createTime
-                    }
-                    val available = if (populated) repository.load(userId) else emptyList()
-                    val packages = available.mapTo(linkedSetOf()) { it.packageName }
-                    val selected = if (packages.isEmpty()) emptySet() else
-                        DeviceSpoofManager.getScopePackages(userId, captured.createTime)?.intersect(packages) ?: packages
-                    val overrides = packages.filterTo(linkedSetOf()) {
-                        DeviceSpoofManager.hasAppProfile(it, userId, captured.createTime)
-                    }
-                    CloneInstallCoordinator.validateTarget(captured)
-                    DeviceScopeSnapshot(captured, available, selected, overrides)
-                }
+                DeviceRepository.loadScope(userId, expectedGeneration, repository)
             }
             target = loaded.target
             apps = loaded.apps
@@ -139,23 +114,11 @@ internal fun DeviceScopeScreen(userId: Int, expectedGeneration: Long?, onBack: (
         error = null
         coroutineScope.launch {
             try {
-                var stoppingFailure: ConfigurationStopException? = null
-                val accepted = withContext(Dispatchers.IO) {
-                    synchronized(UsersRepository.mutationLock) {
-                        CloneInstallCoordinator.validateTarget(captured)
-                        val available = repository.packageNames(userId)
-                        check(packageName in available) { "Scope app is no longer available" }
-                        val accepted = requested.intersect(available)
-                        try {
-                            DeviceSpoofManager.saveScopePackages(userId, captured.createTime, accepted)
-                        } catch (failure: ConfigurationStopException) {
-                            stoppingFailure = failure
-                        }
-                        accepted
-                    }
+                val result = withContext(Dispatchers.IO) {
+                    DeviceRepository.saveScopeSelection(captured, packageName, requested, repository)
                 }
-                targets = accepted
-                stopFailure = stoppingFailure
+                targets = result.saved
+                stopFailure = result.stopFailure
                 reload++
             } catch (cancelled: CancellationException) {
                 throw cancelled

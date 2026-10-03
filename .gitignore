@@ -66,3 +66,20 @@ CLAUDE.md
 /ui-verification/
 /xposed-verification/
 /release-verification/
+
+# 本机维护与已停用的第三方开发工具；保留本地文件。
+/scripts/
+/branding/export-icons.cjs
+/branding/package.json
+/branding/package-lock.json
+/.github/RELEASE_NOTES.md
+/xposed-runtime/src/main/cpp/third_party/lsplant/.clang-format
+/xposed-runtime/src/main/cpp/third_party/lsplant/.clang-tidy
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/.gitmodules
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/phmap.natvis
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/phmap_gdb.py
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/phmap_lldb.py
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/cmake/CMakeLists.txt.in
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/cmake/DownloadGTest.cmake
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/cmake/helpers.cmake
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/cmake/phmap.cmake

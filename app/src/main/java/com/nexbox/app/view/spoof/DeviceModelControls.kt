@@ -13,7 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nexbox.app.R
@@ -23,7 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.nexbox.core.fake.device.DeviceCatalog
-import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.app.data.DeviceRepository
 import com.nexbox.core.fake.device.DeviceSpoofProfile
 
 @Composable
@@ -43,7 +42,7 @@ fun DeviceModelControls(profile: DeviceSpoofProfile, onChange: (DeviceSpoofProfi
     if (showCatalog) DeviceCatalogDialog(
         onDismiss = { showCatalog = false },
         onSelected = { entry ->
-            onChange(DeviceSpoofManager.selectCatalogEntry(profile, entry))
+            onChange(DeviceRepository.selectCatalogEntry(profile, entry))
             showCatalog = false
         }
     )
@@ -81,8 +80,7 @@ internal fun DeviceCatalogDialog(onDismiss: () -> Unit, onSelected: (DeviceCatal
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.device_catalog_compatible_only), modifier = Modifier.weight(1f))
-                    Switch(checked = compatibleOnly, onCheckedChange = { compatibleOnly = it },
-                        modifier = Modifier.testTag("device-catalog-compatible"))
+                    Switch(checked = compatibleOnly, onCheckedChange = { compatibleOnly = it })
                 }
                 when {
                     failed -> Text(stringResource(R.string.device_catalog_failed))

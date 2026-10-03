@@ -1,5 +1,6 @@
 package com.nexbox.app.view.fake
 
+import com.nexbox.app.data.UserIdentityResolver
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,7 +19,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -90,7 +90,7 @@ fun FakeLocationScopeScreen(
                 check(snapshot.createTime == user.createTime) { "Location user changed" }
                 LocationScopeGroup(user.id, UsersRepository.displayName(user), snapshot)
             }.filter { it.snapshot.apps.isNotEmpty() }
-            users.forEach { CloneInstallCoordinator.validateTarget(CloneTarget(it.id, it.createTime)) }
+            users.forEach { UserIdentityResolver.validateTarget(CloneTarget(it.id, it.createTime)) }
             loaded
         }
     }
@@ -158,7 +158,7 @@ fun FakeLocationScopeScreen(
         }) { padding ->
             NexBoxPullToRefresh(refreshing = loading, onRefresh = { if (!busy) refreshVersion++ },
                 enabled = !busy, modifier = Modifier.fillMaxSize().padding(padding)) {
-                LazyColumn(Modifier.fillMaxSize().testTag("location-scope-list"),
+                LazyColumn(Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         horizontal = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding,
                         vertical = NexBoxSpacing.lg),

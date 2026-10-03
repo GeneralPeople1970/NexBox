@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -149,7 +148,7 @@ internal fun LogScreenContent(
     val actionsEnabled = entries.isNotEmpty() && !exporting
     val clearEnabled = !exporting && (entries.isNotEmpty() || onExportDiagnostics != null)
 
-    Scaffold(modifier = Modifier.testTag("logs-screen").dismissSearchFocusOnBlankTap(search), topBar = {
+    Scaffold(modifier = Modifier.dismissSearchFocusOnBlankTap(search), topBar = {
         Column {
             NexBoxTopAppBar(
                 title = stringResource(R.string.logs_title),
@@ -158,13 +157,13 @@ internal fun LogScreenContent(
             )
             NexBoxSearchField(search, stringResource(R.string.logs_search),
                 Modifier.padding(horizontal = NexBoxSpacing.screenPadding, vertical = NexBoxSpacing.sm),
-                maxQueryLength = 160, testTag = "logs-search")
+                maxQueryLength = 160)
         }
     }) { innerPadding ->
         // A single scrolling surface stays usable in landscape and at large font scales.
         // Stable entry IDs retain the reading position when new logs arrive.
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(innerPadding).testTag("logs-list"),
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
             contentPadding = PaddingValues(NexBoxSpacing.screenPadding),
             verticalArrangement = if (visible.isEmpty()) NexBoxEmptyStateArrangement(setOf(2)) else Arrangement.Top
         ) {
@@ -174,14 +173,12 @@ internal fun LogScreenContent(
                         LogSwitchRow(
                             title = stringResource(R.string.logs_recording_title),
                             checked = settings.recordingEnabled,
-                            tag = "logs-recording-switch",
                             onCheckedChange = onRecordingChange
                         )
                         HorizontalDivider(Modifier.padding(horizontal = NexBoxSpacing.cardPadding))
                         LogSwitchRow(
                             title = stringResource(R.string.logs_adb_title),
                             checked = settings.adbEnabled,
-                            tag = "logs-adb-switch",
                             onCheckedChange = onAdbChange
                         )
                     }
@@ -189,11 +186,11 @@ internal fun LogScreenContent(
                 storageError?.let { detail ->
                     Text(stringResource(R.string.logs_storage_error, detail),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = NexBoxSpacing.sm).testTag("logs-storage-error"))
+                        modifier = Modifier.padding(top = NexBoxSpacing.sm))
                 }
                 onExportDiagnostics?.let { exportDiagnostics ->
                     NexBoxCompactActionButton(onClick = exportDiagnostics, enabled = !exporting,
-                        modifier = Modifier.padding(top = NexBoxSpacing.sm).testTag("logs-export-diagnostics")) {
+                        modifier = Modifier.padding(top = NexBoxSpacing.sm)) {
                         Text(stringResource(R.string.logs_export_diagnostics))
                     }
                 }
@@ -205,12 +202,11 @@ internal fun LogScreenContent(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
-                    NexBoxCompactActionButton(onClick = onExport, enabled = actionsEnabled,
-                        modifier = Modifier.testTag("logs-export")) {
+                    NexBoxCompactActionButton(onClick = onExport, enabled = actionsEnabled) {
                         Text(stringResource(if (exporting) R.string.logs_exporting else R.string.logs_export))
                     }
                     IconButton(onClick = { confirmClear = true }, enabled = clearEnabled,
-                        modifier = Modifier.testTag("logs-clear").semantics {
+                        modifier = Modifier.semantics {
                             // Miuix IconButton removes its click action when disabled, but does
                             // not expose Disabled. Retain an explicit accessible state here.
                             if (!clearEnabled) disabled()
@@ -226,8 +222,7 @@ internal fun LogScreenContent(
                         visible.size, entries.size
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("logs-status")
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = if (selectedLevel == null) logLevelLabel(null)
@@ -270,17 +265,17 @@ internal fun LogScreenContent(
             onDismissRequest = { confirmClear = false },
             title = { Text(stringResource(R.string.logs_clear_title)) },
             text = { Text(stringResource(R.string.logs_clear_message)) },
-            confirmButton = { TextButton(onClick = { confirmClear = false; onClear() },
-                modifier = Modifier.testTag("logs-confirm-clear")) { Text(stringResource(R.string.logs_clear)) } },
+            confirmButton = { TextButton(onClick = { confirmClear = false; onClear() }) {
+                Text(stringResource(R.string.logs_clear)) } },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.cancel)) } }
         )
     }
 }
 
 @Composable
-private fun LogSwitchRow(title: String, checked: Boolean, tag: String, onCheckedChange: (Boolean) -> Unit) {
+private fun LogSwitchRow(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().testTag(tag)
+        modifier = Modifier.fillMaxWidth()
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(NexBoxSpacing.cardPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -295,7 +290,7 @@ private fun LogSwitchRow(title: String, checked: Boolean, tag: String, onChecked
 private fun LogEntryRow(entry: NexLog.Entry, time: String) {
     Surface(color = if (usesMiuix()) MaterialTheme.colorScheme.surfaceContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().testTag("log-entry-${entry.id}").padding(NexBoxSpacing.md),
+        Column(Modifier.fillMaxWidth().padding(NexBoxSpacing.md),
             verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.xs)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
                 Text(logLevelLabel(entry.level), color = logLevelColor(entry.level),

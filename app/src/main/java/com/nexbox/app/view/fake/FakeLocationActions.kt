@@ -12,7 +12,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -51,13 +50,13 @@ internal fun FakeLocationActions(
     val minimumButtonWidth = with(density) { widestLabel.toDp() } + horizontalPadding * 2
     val apply: @Composable (Modifier) -> Unit = { buttonModifier ->
         Button(onClick = onApply, enabled = enabled,
-            modifier = buttonModifier.testTag("location-apply")) {
+            modifier = buttonModifier) {
             Text(applyLabel, style = labelStyle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
     val disable: @Composable (Modifier) -> Unit = { buttonModifier ->
         OutlinedButton(onClick = onDisable, enabled = enabled,
-            modifier = buttonModifier.testTag("location-disable")) {
+            modifier = buttonModifier) {
             Text(disableLabel, style = labelStyle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }

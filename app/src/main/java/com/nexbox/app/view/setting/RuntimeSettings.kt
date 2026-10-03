@@ -28,7 +28,7 @@ import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
 import com.nexbox.app.ui.components.NexBoxNavRow
 import com.nexbox.app.ui.components.Switch
 import com.nexbox.core.NexBoxCore
-import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.app.data.DeviceRepository
 import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
@@ -75,7 +75,7 @@ fun RuntimeSettings(onBusyChanged: (Boolean) -> Unit = {}) {
     LaunchedEffect(esimLoadAttempt) {
         esimBusy = true
         try {
-            isEsimEnabled = withContext(Dispatchers.IO) { DeviceSpoofManager.initializeGlobalEsimSpoofSetting() }
+            isEsimEnabled = withContext(Dispatchers.IO) { DeviceRepository.initializeGlobalEsimSpoofSetting() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -129,7 +129,7 @@ fun RuntimeSettings(onBusyChanged: (Boolean) -> Unit = {}) {
                                 esimBusy = true
                                 scope.launch {
                                     try {
-                                        withContext(Dispatchers.IO) { DeviceSpoofManager.setGlobalEsimSpoofEnabled(checked) }
+                                        withContext(Dispatchers.IO) { DeviceRepository.setGlobalEsimSpoofEnabled(checked) }
                                         isEsimEnabled = checked
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled

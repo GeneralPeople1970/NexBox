@@ -1,9 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  XML 侧调色板 —— 必须与 ui/theme/Color.kt 保持同步修改。
-  供 themes.xml（窗口背景、状态栏、导航栏）与仍使用 ViewBinding 的相册界面使用。
-  资源名保持不变以兼容现有引用，仅色值跟随 Compose 侧。
--->
+<!-- XML 窗口配色与 ui/theme/Color.kt 保持同步。 -->
 <resources>
     <color name="primary">#0061A4</color>
     <color name="primary_dark">#00497D</color>

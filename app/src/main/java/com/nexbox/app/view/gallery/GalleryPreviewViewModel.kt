@@ -5,10 +5,9 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nexbox.app.R
+import com.nexbox.app.data.SharedMediaRepository
 import com.nexbox.app.util.NexLog
-import com.nexbox.core.media.NexBoxMediaContract
 import com.nexbox.core.media.NexBoxMediaEntry
-import com.nexbox.core.media.NexBoxMediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,7 +37,7 @@ internal class GalleryPreviewViewModel(application: Application) : AndroidViewMo
             val operation = NexLog.operation("Gallery", "loadEntry", "library=shared mediaId=$mediaId")
             try {
                 val entry = withContext(Dispatchers.IO) {
-                    NexBoxMediaStore.getEntry(NexBoxMediaContract.SHARED_USER_ID, mediaId)
+                    SharedMediaRepository.getEntry(mediaId)
                 }
                 operation.finish(entry != null)
                 mutableState.update { it.copy(entry = entry, close = entry == null,
@@ -62,7 +61,7 @@ internal class GalleryPreviewViewModel(application: Application) : AndroidViewMo
             val operation = NexLog.operation("Gallery", "deleteEntry", "library=shared mediaId=${entry.id}")
             try {
                 val deleted = withContext(Dispatchers.IO) {
-                    NexBoxMediaStore.delete(NexBoxMediaContract.SHARED_USER_ID, entry.privateUri, null, null) > 0
+                    SharedMediaRepository.deleteMedia(entry)
                 }
                 operation.finish(deleted)
                 mutableState.update { it.copy(close = deleted, deleted = deleted,
@@ -84,7 +83,7 @@ internal class GalleryPreviewViewModel(application: Application) : AndroidViewMo
         mutableState.update { it.copy(busy = true) }
         viewModelScope.launch {
             try {
-                GalleryMediaExporter.export(getApplication(), entry.id)
+                SharedMediaRepository.export(getApplication(), entry.id)
                 mutableState.update { it.copy(message = R.string.gallery_export_success) }
             } catch (cancelled: CancellationException) {
                 throw cancelled

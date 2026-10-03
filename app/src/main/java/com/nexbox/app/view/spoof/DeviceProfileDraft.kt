@@ -3,7 +3,7 @@ package com.nexbox.app.view.spoof
 import androidx.compose.runtime.saveable.listSaver
 import com.nexbox.app.R
 import com.nexbox.core.fake.device.DeviceIdentifierGenerator
-import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.app.data.DeviceRepository
 import com.nexbox.core.fake.device.DeviceSpoofProfile
 import com.nexbox.core.fake.device.SimProfile
 
@@ -31,7 +31,7 @@ internal data class DeviceProfileDraft(
     }
 
     fun toProfile(userId: Int): DeviceSpoofProfile {
-        val build = DeviceSpoofManager.editProfile(userId, base, manufacturer, model, androidId.trim())
+        val build = DeviceRepository.editProfile(userId, base, manufacturer, model, androidId.trim())
         return DeviceSpoofProfile(build.manufacturer, build.brand, build.model, build.device,
             build.product, build.fingerprint, serial.trim(), androidId.trim(), imei.trim(),
             macAddress.trim(), oaid.trim(), build.catalogId, build.buildMode, base.simProfile.withFormattedPhoneNumbers())

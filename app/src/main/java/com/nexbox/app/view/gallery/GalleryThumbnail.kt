@@ -32,6 +32,7 @@ import coil.request.ImageRequest
 import coil.request.Options
 import coil.size.Scale
 import com.nexbox.app.util.NexLog
+import com.nexbox.app.data.withMediaCancellationSignal
 import com.nexbox.core.media.NexBoxMediaEntry
 import java.io.File
 import java.io.IOException

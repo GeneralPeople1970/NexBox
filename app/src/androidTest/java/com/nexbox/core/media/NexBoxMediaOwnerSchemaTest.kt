@@ -14,6 +14,9 @@ import org.junit.runner.RunWith
 /** In-memory index fixtures only; never reads, migrates or deletes the real shared gallery. */
 @RunWith(AndroidJUnit4::class)
 class NexBoxMediaOwnerSchemaTest {
+    private val indexClass = Class.forName("com.nexbox.core.media.SharedMediaIndex")
+    private val databaseClass = Class.forName("com.nexbox.core.media.SharedMediaDatabase")
+
     @Test fun ownerlessVersionTwoRowKeepsItsIdSharedScopeAndUnknownOwner() {
         SQLiteDatabase.create(null).use { database ->
             // The owner migration only depends on these pre-existing indexed columns.
@@ -40,7 +43,7 @@ class NexBoxMediaOwnerSchemaTest {
 
     @Test fun requestedOwnerProjectionIsStoredAndDoesNotFallBackToAllColumns() {
         val projection = arrayOf("_display_name", "relative_path", "owner_package_name")
-        val normalize = NexBoxMediaStore::class.java.getDeclaredMethod("normalizeProjection", Array<String>::class.java)
+        val normalize = indexClass.getDeclaredMethod("normalizeProjection", Array<String>::class.java)
         normalize.isAccessible = true
         assertSame(projection, normalize.invoke(null, projection as Any))
     }
@@ -63,14 +66,14 @@ class NexBoxMediaOwnerSchemaTest {
             database.update("media_entries", ContentValues().apply { put("is_pending", 0) }, "_id=?", arrayOf(id.toString()))
             database.rawQuery("SELECT * FROM media_entries WHERE _id=?", arrayOf(id.toString())).use { cursor ->
                 assertTrue(cursor.moveToFirst())
-                val readEntry = NexBoxMediaStore::class.java.getDeclaredMethod("readEntry", android.database.Cursor::class.java)
+                val readEntry = indexClass.getDeclaredMethod("readEntry", android.database.Cursor::class.java)
                     .apply { isAccessible = true }
                 val entry = readEntry.invoke(null, cursor) as NexBoxMediaEntry
                 assertEquals(-1, entry.userId)
                 assertEquals("com.nexbox.probe", entry.ownerPackageName)
                 assertNotNull(entry.owner)
                 assertEquals(17L, entry.owner.userGeneration)
-                val compatValue = NexBoxMediaStore::class.java.getDeclaredMethod("valueForColumn",
+                val compatValue = indexClass.getDeclaredMethod("valueForColumn",
                     NexBoxMediaEntry::class.java, String::class.java).apply { isAccessible = true }
                 assertEquals("com.nexbox.probe", compatValue.invoke(null, entry, "owner_package_name"))
             }
@@ -109,13 +112,13 @@ class NexBoxMediaOwnerSchemaTest {
     }
 
     private fun putOwner(values: ContentValues, owner: NexBoxMediaOwner?) {
-        NexBoxMediaStore::class.java.getDeclaredMethod("putCreationOwner",
+        indexClass.getDeclaredMethod("putCreationOwner",
             ContentValues::class.java, NexBoxMediaOwner::class.java)
             .apply { isAccessible = true }.invoke(null, values, owner)
     }
 
     private fun ensureSchema(database: SQLiteDatabase) {
-        NexBoxMediaStore::class.java.getDeclaredMethod("ensureSchemaLocked", SQLiteDatabase::class.java)
+        databaseClass.getDeclaredMethod("ensureSchemaLocked", SQLiteDatabase::class.java)
             .apply { isAccessible = true }.invoke(null, database)
     }
 }

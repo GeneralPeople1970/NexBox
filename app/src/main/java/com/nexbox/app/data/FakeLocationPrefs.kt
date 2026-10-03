@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import com.nexbox.app.app.App
 import com.nexbox.app.util.NexLog
 import java.util.concurrent.CancellationException
-import com.nexbox.core.fake.frameworks.BUserManager
 import org.json.JSONObject
 
 /** Host preferences belong to a profile generation, never to a recyclable numeric id alone. */
@@ -13,13 +12,6 @@ object FakeLocationPrefs {
     private const val PREFS_NAME = "fake_location"
     internal val stateStore: FakeLocationPreferenceStore by lazy {
         FakeLocationPreferenceStore(App.getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
-    }
-
-    /** IO-only strict lookup: null means no valid profile; service failures are thrown, not hidden. */
-    fun userIdentity(userId: Int): Long? {
-        if (userId < 0) return null
-        val service = checkNotNull(BUserManager.get().service) { "User service unavailable" }
-        return service.getUserInfo(userId)?.createTime?.takeIf { it > 0 }
     }
 
     fun isEnabled(userId: Int): Boolean = withCurrentUser(userId, false) { created ->
@@ -49,7 +41,7 @@ object FakeLocationPrefs {
     }
 
     private fun <T> withCurrentUser(userId: Int, fallback: T, action: (Long) -> T): T = try {
-        val created = userIdentity(userId)
+        val created = UserIdentityResolver.userIdentity(userId)
         if (userId < 0 || created == null || created <= 0) fallback else action(created)
     } catch (cancelled: CancellationException) {
         throw cancelled

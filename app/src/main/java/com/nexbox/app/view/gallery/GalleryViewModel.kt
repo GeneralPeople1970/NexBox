@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nexbox.app.R
+import com.nexbox.app.data.SharedMediaRepository
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -17,9 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
-import com.nexbox.core.media.NexBoxMediaContract
 import com.nexbox.core.media.NexBoxMediaEntry
-import com.nexbox.core.media.NexBoxMediaStore
 
 data class GalleryState(
     val entries: List<NexBoxMediaEntry> = emptyList(),
@@ -55,7 +54,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val operation = NexLog.operation("Gallery", "load", "library=shared")
             try {
                 val entries = runInterruptible(Dispatchers.IO) {
-                    NexBoxMediaStore.refreshMediaEntries(NexBoxMediaContract.SHARED_USER_ID)
+                    SharedMediaRepository.refreshMediaEntries()
                         .filter { it.isPending == 0 }
                         .sortedWith(compareByDescending<NexBoxMediaEntry> { it.displayTimeMillis }.thenByDescending { it.id })
                 }
@@ -105,7 +104,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             var successful = 0
             try {
-                successful = GalleryMediaImporter.importBatch(getApplication(), sources) { processed ->
+                successful = SharedMediaRepository.importBatch(getApplication(), sources) { processed ->
                     mutableState.update { it.copy(processed = processed) }
                 }
             } finally {
@@ -134,7 +133,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     entries.forEachIndexed { index, entry ->
                         ensureActive()
                         try {
-                            if (NexBoxMediaStore.delete(NexBoxMediaContract.SHARED_USER_ID, entry.privateUri, null, null) > 0) deleted += entry.id
+                            if (SharedMediaRepository.deleteMedia(entry)) deleted += entry.id
                         } catch (failure: Exception) {
                             NexLog.w("Gallery", "op=${operation.id} action=deleteEntry mediaId=${entry.id}", failure)
                         }
@@ -169,7 +168,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             try {
                 entries.forEachIndexed { index, entry ->
                     try {
-                        GalleryMediaExporter.export(getApplication(), entry.id)
+                        SharedMediaRepository.export(getApplication(), entry.id)
                         exported += entry.id
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -197,42 +196,5 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         loadGeneration++
         loadJob?.cancel()
         loadJob = null
-    }
-}
-
-internal object GalleryMediaImporter {
-    suspend fun importBatch(application: Application, uris: List<Uri>, onProgress: (Int) -> Unit): Int = withContext(Dispatchers.IO) {
-        val operation = NexLog.operation("MediaImport", "importBatch", "library=shared count=${uris.size}")
-        var successful = 0
-        try {
-            uris.forEachIndexed { index, uri ->
-                ensureActive()
-                try {
-                    require(uri.scheme == "content") { "A readable content URI is required" }
-                    // Copy the picker/share grant immediately; do not retain gallery-wide
-                    // or persistable permissions after importing into NexBox's own storage.
-                    withMediaCancellationSignal { cancellation ->
-                        runInterruptible {
-                            NexBoxMediaStore.importMedia(application, NexBoxMediaContract.SHARED_USER_ID, uri,
-                                null, cancellation)
-                        }
-                    }
-                    ensureActive()
-                    successful++
-                    operation.step("item", "index=${index + 1} success=true")
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    ensureActive()
-                    NexLog.w("MediaImport", "op=${operation.id} index=${index + 1} failed", failure)
-                }
-                onProgress(index + 1)
-            }
-            operation.finish(successful == uris.size, "successful=$successful total=${uris.size}")
-            successful
-        } catch (cancelled: CancellationException) {
-            operation.fail(cancelled)
-            throw cancelled
-        }
     }
 }

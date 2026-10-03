@@ -31,7 +31,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -117,7 +116,7 @@ private fun MaterialPickerRow(
         headlineContent = { Text(text = title) },
         leadingContent = { Icon(imageVector = icon, contentDescription = null) },
         trailingContent = {
-            Box(Modifier.testTag(PICKER_ANCHOR).onSizeChanged { anchorWidth = it.width }) {
+            Box(Modifier.onSizeChanged { anchorWidth = it.width }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = value,
@@ -144,8 +143,7 @@ private fun MaterialPickerRow(
                     offset = with(density) {
                         DpOffset(if (positionedMenuWidth == 0) 0.dp else (anchorWidth - positionedMenuWidth).toDp(), 0.dp)
                     },
-                    modifier = Modifier.testTag(PICKER_MENU)
-                        .onSizeChanged { menuWidth = it.width }
+                    modifier = Modifier.onSizeChanged { menuWidth = it.width }
                         .graphicsLayer {
                             // Layout can report a size before this composition's position updates.
                             alpha = if (positionedMenuWidth > 0 && positionedMenuWidth == menuWidth) 1f else 0f
@@ -163,7 +161,7 @@ private fun MaterialPickerRow(
                                     else MaterialTheme.colorScheme.onSurface)
                             },
                             onClick = { onSelect(index) },
-                            modifier = Modifier.testTag("$PICKER_OPTION_PREFIX$index").semantics {
+                            modifier = Modifier.semantics {
                                 role = Role.RadioButton
                                 selected = isSelected
                                 contentDescription = label
@@ -203,7 +201,7 @@ private fun MiuixPickerRow(
         startAction = if (LocalSettingsLayout.current) null else { { Icon(icon, contentDescription = null) } },
         endActions = {
             // WindowListPopup measures its parent, matching WindowDropdown's endActions anchor.
-            Row(Modifier.testTag(PICKER_ANCHOR), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 MiuixText(
                     text = value,
                     modifier = Modifier.padding(end = NexBoxSpacing.sm).weight(1f, fill = false),
@@ -220,7 +218,7 @@ private fun MiuixPickerRow(
                     onDismissRequest = { expanded.value = false }
                 ) {
                     val dismiss = LocalWindowListPopupState.current
-                    Box(Modifier.testTag(PICKER_MENU).selectableGroup(), propagateMinConstraints = true) {
+                    Box(Modifier.selectableGroup(), propagateMinConstraints = true) {
                         ListPopupColumn {
                             options.forEachIndexed { index, label ->
                                 val isSelected = index == selectedIndex
@@ -235,8 +233,7 @@ private fun MiuixPickerRow(
                                 // Keep its native visuals and pointer feedback; expose exactly one
                                 // selectable, keyboard-focusable target to accessibility services.
                                 Box(
-                                    Modifier.testTag("$PICKER_OPTION_PREFIX$index")
-                                        .selectable(selected = isSelected, role = Role.RadioButton, onClick = select)
+                                    Modifier.selectable(selected = isSelected, role = Role.RadioButton, onClick = select)
                                         .semantics { contentDescription = label },
                                     propagateMinConstraints = true
                                 ) {
@@ -265,7 +262,3 @@ private fun MiuixPickerRow(
         enabled = options.isNotEmpty()
     )
 }
-
-private const val PICKER_ANCHOR = "nexbox-picker-anchor"
-private const val PICKER_MENU = "nexbox-picker-menu"
-private const val PICKER_OPTION_PREFIX = "nexbox-picker-option-"

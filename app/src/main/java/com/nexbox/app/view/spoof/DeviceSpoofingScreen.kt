@@ -38,9 +38,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.NavBackStackEntry
 import androidx.lifecycle.Lifecycle
 import com.nexbox.app.R
-import com.nexbox.app.data.CloneInstallCoordinator
 import com.nexbox.app.data.CloneTarget
-import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.Button
 import com.nexbox.app.ui.components.CircularProgressIndicator
@@ -63,7 +61,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.app.data.DeviceRepository
 import com.nexbox.core.utils.ConfigurationStopException
 
 private enum class DeviceEditorPage { MAIN, PARAMETERS, SIM, SCOPE }
@@ -112,30 +110,17 @@ fun DeviceSpoofingScreen(
         busy = true
         try {
             val loaded = withContext(Dispatchers.IO) {
-                synchronized(UsersRepository.mutationLock) {
-                    val target = CloneInstallCoordinator.captureTarget(userId)
-                    check(expectedGeneration == null || expectedGeneration == target.createTime) {
-                        "User changed while opening device editor"
-                    }
-                    val profile = if (packageName == null) {
-                        DeviceSpoofManager.getProfile(userId, target.createTime)
-                    } else {
-                        DeviceSpoofManager.getAppProfile(packageName, userId, target.createTime)
-                    }
-                    val fallback = DeviceSpoofManager.getDefaultProfile(userId)
-                    CloneInstallCoordinator.validateTarget(target)
-                    Triple(DeviceProfileDraft(profile), DeviceProfileDraft(fallback), target.createTime)
-                }
+                DeviceRepository.loadEditor(userId, packageName, expectedGeneration)
             }
-            if (generation != null && generation != loaded.third) {
+            if (generation != null && generation != loaded.target.createTime) {
                 error = R.string.clone_user_changed
                 NexLog.w("DeviceProfile", "action=loadEditor rejected=stale_generation userId=$userId")
                 return@LaunchedEffect
             }
-            generation = loaded.third
-            saved = loaded.first
-            defaults = loaded.second
-            if (draft == null) draft = loaded.first
+            generation = loaded.target.createTime
+            saved = DeviceProfileDraft(loaded.profile)
+            defaults = DeviceProfileDraft(loaded.defaults)
+            if (draft == null) draft = DeviceProfileDraft(loaded.profile)
             if (page != DeviceEditorPage.MAIN && detailCheckpoint == null) detailCheckpoint = draft
             error = null
         } catch (cancelled: CancellationException) {
@@ -186,25 +171,12 @@ fun DeviceSpoofingScreen(
         error = null
         scope.launch {
             try {
-                var stoppingFailure: ConfigurationStopException? = null
-                val profile = withContext(Dispatchers.IO) {
-                    synchronized(UsersRepository.mutationLock) {
-                        val created = checkNotNull(generation)
-                        CloneInstallCoordinator.validateTarget(CloneTarget(userId, created))
-                        val accepted = if (packageName != null && current.inheritGlobal)
-                            DeviceSpoofManager.getProfile(userId, created) else current.toProfile(userId)
-                        try {
-                            if (packageName != null && current.inheritGlobal) {
-                                DeviceSpoofManager.resetAppProfile(packageName, userId, created)
-                            } else if (packageName == null) DeviceSpoofManager.saveUserProfile(userId, created, accepted)
-                            else DeviceSpoofManager.saveAppProfile(packageName, userId, created, accepted)
-                        } catch (failure: ConfigurationStopException) {
-                            stoppingFailure = failure
-                        }
-                        accepted
-                    }
+                val result = withContext(Dispatchers.IO) {
+                    DeviceRepository.saveEditor(CloneTarget(userId, checkNotNull(generation)), packageName,
+                        current.inheritGlobal) { current.toProfile(userId) }
                 }
-                val accepted = DeviceProfileDraft(profile)
+                val stoppingFailure = result.stopFailure
+                val accepted = DeviceProfileDraft(result.saved)
                 draft = accepted
                 saved = accepted
                 detailCheckpoint = accepted
@@ -237,18 +209,10 @@ fun DeviceSpoofingScreen(
         scope.launch {
             try {
                 val randomized = withContext(Dispatchers.IO) {
-                    synchronized(UsersRepository.mutationLock) {
-                        val created = checkNotNull(generation)
-                        CloneInstallCoordinator.validateTarget(CloneTarget(userId, created))
-                        if (packageName != null) {
-                            check(DeviceSpoofManager.isEligibleScopeTarget(packageName, userId)) {
-                                "Device profile app is no longer available"
-                            }
-                        }
-                    }
+                    DeviceRepository.requireEditableTarget(CloneTarget(userId, checkNotNull(generation)), packageName)
                     when (page) {
                         DeviceEditorPage.SIM -> current.withSim(current.base.simProfile.randomizedCards())
-                        else -> DeviceProfileDraft(DeviceSpoofManager.randomizeAll(current.toProfile(userId))
+                        else -> DeviceProfileDraft(DeviceRepository.randomizeAll(current.toProfile(userId))
                             .withSimProfile(current.base.simProfile))
                     }
                 }
@@ -273,14 +237,8 @@ fun DeviceSpoofingScreen(
         scope.launch {
             try {
                 draft = withContext(Dispatchers.IO) {
-                    synchronized(UsersRepository.mutationLock) {
-                        val created = checkNotNull(generation)
-                        CloneInstallCoordinator.validateTarget(CloneTarget(userId, created))
-                        check(DeviceSpoofManager.isEligibleScopeTarget(packageName, userId)) {
-                            "Device profile app is no longer available"
-                        }
-                        DeviceProfileDraft(DeviceSpoofManager.getProfile(userId, created), inheritGlobal = true)
-                    }
+                    DeviceProfileDraft(DeviceRepository.inheritedProfile(
+                        CloneTarget(userId, checkNotNull(generation)), packageName), inheritGlobal = true)
                 }
                 validationAttempted = false
                 NexLog.i("DeviceProfile", "action=resetEditor userId=$userId inheritGlobal=true draftOnly=true")

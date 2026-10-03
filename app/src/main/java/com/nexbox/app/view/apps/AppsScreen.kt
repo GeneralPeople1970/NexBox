@@ -1,5 +1,7 @@
 package com.nexbox.app.view.apps
 
+import com.nexbox.app.data.CloneAppActions
+import com.nexbox.app.data.UserIdentityResolver
 import com.nexbox.app.util.NexLog
 
 import android.graphics.Bitmap
@@ -87,9 +89,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import com.nexbox.core.NexBoxCore
 import com.nexbox.core.core.system.user.BUserInfo
-import com.nexbox.core.fake.device.DeviceSpoofManager
+import com.nexbox.app.data.DeviceRepository
 import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.R
 import com.nexbox.app.bean.AppInfo
@@ -108,13 +109,7 @@ import com.nexbox.app.ui.theme.NexBoxSpacing
 
 private const val TAG = "AppsScreen"
 
-/**
- * 主界面：按分身列出已克隆的应用。
- *
- * 分身列表始终取自 [NexBoxCore.get].users 这一真实来源——此前用一个自增计数
- * 假装有分身，并假设「Tab 下标 == userId」，在分身被回收后会出现标签与实际
- * 目标错位的问题。
- */
+/** Rows and actions retain the captured user identity across asynchronous refreshes. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AppsScreen(
@@ -174,7 +169,7 @@ fun AppsScreen(
             try {
                 val result = withContext(Dispatchers.IO) {
                     synchronized(UsersRepository.mutationLock) {
-                        CloneInstallCoordinator.validateTarget(target)
+                        UserIdentityResolver.validateTarget(target)
                         action()
                     }
                 }
@@ -239,7 +234,7 @@ fun AppsScreen(
                     userList.firstOrNull { it.id == effectiveUserId }?.createTime ?: 0L)
                 observedOwner = owner
                 val installedApps = repo.getVmInstallList(owner)
-                val confirmedOwner = CloneInstallCoordinator.captureTarget(effectiveUserId)
+                val confirmedOwner = UserIdentityResolver.captureTarget(effectiveUserId)
                 observedOwner = confirmedOwner
                 check(confirmedOwner == owner) { context.getString(R.string.clone_user_changed) }
                 userList to OwnedAppList(owner, installedApps)
@@ -406,7 +401,7 @@ fun AppsScreen(
                                 onClick = {
                                     listOwner?.let { target ->
                                         runAppAction(target, {
-                                            NexBoxCore.get().launchApk(appInfo.packageName, target.userId)
+                                            CloneAppActions.start(appInfo.packageName, target)
                                         }) { launched ->
                                             if (!launched) Toast.makeText(context, R.string.start_fail, Toast.LENGTH_SHORT).show()
                                         }
@@ -488,7 +483,7 @@ fun AppsScreen(
                     modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
                         runAppAction(target, {
-                            NexBoxCore.get().launchApk(app.packageName, target.userId)
+                            CloneAppActions.start(app.packageName, target)
                         }) { launched ->
                             if (!launched) Toast.makeText(context, R.string.start_fail, Toast.LENGTH_SHORT).show()
                         }
@@ -501,7 +496,7 @@ fun AppsScreen(
                     modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
                         runAppAction(target, {
-                            CloneInstallCoordinator.stop(app.packageName, target)
+                            CloneAppActions.stop(app.packageName, target)
                         }) {
                             Toast.makeText(context, context.getString(R.string.is_stop, app.name), Toast.LENGTH_SHORT).show()
                         }
@@ -514,7 +509,7 @@ fun AppsScreen(
                     modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
                         runAppAction(target, {
-                            DeviceSpoofManager.randomizeAppProfile(app.packageName, target.userId, target.createTime)
+                            DeviceRepository.randomizeAppProfile(app.packageName, target.userId, target.createTime)
                         }) {
                             Toast.makeText(context, R.string.device_spoofing_app_random_success, Toast.LENGTH_SHORT).show()
                         }
@@ -557,7 +552,7 @@ fun AppsScreen(
                         userActionRunning = true
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) { CloneInstallCoordinator.clearData(app.packageName, target) }
+                                withContext(Dispatchers.IO) { CloneAppActions.clearData(app.packageName, target) }
                                 appToClearData = null
                                 Toast.makeText(context, R.string.clear_success, Toast.LENGTH_SHORT).show()
                                 reloadToken++
@@ -592,7 +587,7 @@ fun AppsScreen(
                         userActionRunning = true
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) { CloneInstallCoordinator.uninstall(app.packageName, target) }
+                                withContext(Dispatchers.IO) { CloneAppActions.uninstall(app.packageName, target) }
                                 appToDelete = null
                                 reloadToken++
                             } catch (e: CancellationException) { throw e }

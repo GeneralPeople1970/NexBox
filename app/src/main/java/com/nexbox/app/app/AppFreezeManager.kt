@@ -1,5 +1,6 @@
 package com.nexbox.app.app
 
+import com.nexbox.app.data.UserIdentityResolver
 import com.nexbox.app.util.NexLog
 
 import android.content.Context
@@ -57,7 +58,7 @@ object AppFreezeManager {
 
     fun setExcludedFromAutoFreeze(packageName: String, userId: Int, excluded: Boolean) {
         RuntimeSettingsRepository.apply(RuntimeSettingsChanges(freezeExcluded = excluded,
-            excludePackage = packageName, excludeUser = CloneInstallCoordinator.captureTarget(userId)))
+            excludePackage = packageName, excludeUser = UserIdentityResolver.captureTarget(userId)))
     }
 
     fun shouldAutoFreeze(packageName: String, userId: Int): Boolean {

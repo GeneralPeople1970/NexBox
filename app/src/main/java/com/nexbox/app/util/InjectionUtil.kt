@@ -1,14 +1,11 @@
 package com.nexbox.app.util
 
 import com.nexbox.app.data.AppsRepository
-import com.nexbox.app.data.GmsRepository
-import com.nexbox.app.view.gms.GmsFactory
 import com.nexbox.app.view.list.ListFactory
 
 object InjectionUtil {
 
     private val appsRepositoryDelegate = lazy { AppsRepository() }
-    private val gmsRepository by lazy { GmsRepository() }
 
     fun getAppsRepository(): AppsRepository = appsRepositoryDelegate.value
 
@@ -28,7 +25,4 @@ object InjectionUtil {
         return ListFactory(getAppsRepository())
     }
 
-    fun getGmsFactory(): GmsFactory {
-        return GmsFactory(gmsRepository)
-    }
 }

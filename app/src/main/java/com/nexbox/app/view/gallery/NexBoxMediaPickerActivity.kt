@@ -61,7 +61,7 @@ import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import com.nexbox.app.util.NexLog
 import com.nexbox.core.media.NexBoxMediaEntry
 import com.nexbox.core.media.NexBoxMediaContract
-import com.nexbox.core.media.NexBoxMediaStore
+import com.nexbox.app.data.SharedMediaRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -164,10 +164,10 @@ private fun MediaPicker(
             try {
                 val current = withContext(Dispatchers.IO) {
                     snapshot.map { item ->
-                        val entry = requireNotNull(NexBoxMediaStore.getEntry(NexBoxMediaContract.SHARED_USER_ID, item.id))
+                        val entry = requireNotNull(SharedMediaRepository.getEntry(item.id))
                         require(acceptsMedia(entry, mimeTypes))
                         // Validate readability now; the shared item may still be deleted after return.
-                        NexBoxMediaStore.openFile(NexBoxMediaContract.SHARED_USER_ID, entry.privateUri, "r").use { }
+                        SharedMediaRepository.requireReadable(entry)
                         entry
                     }
                 }

@@ -14,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
@@ -218,7 +217,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                     }, floatingActionButton = {
                         if (selected != null && configurationUser != null) {
                             FloatingActionButton(onClick = ::openConfiguration,
-                                modifier = Modifier.padding(bottom = launchButtonInset).testTag("xp-open-module-settings")
+                                modifier = Modifier.padding(bottom = launchButtonInset)
                                     .alpha(if (ready) 1f else 0.38f).semantics { if (!ready) disabled() }) {
                                 Icon(Icons.Default.PlayArrow, stringResource(R.string.xp_open_module_settings))
                             }
@@ -255,7 +254,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                             if (!busy && canHandleInput()) { loading = true; refreshVersion++ }
                         },
                             enabled = !busy, modifier = Modifier.fillMaxSize().padding(padding)) {
-                            LazyColumn(Modifier.fillMaxSize().testTag(if (selected == null) "xp-module-list" else "xp-scope-list"),
+                            LazyColumn(Modifier.fillMaxSize(),
                                 state = if (selected == null) moduleListState else scopeListState,
                                 contentPadding = PaddingValues(
                                     start = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding,

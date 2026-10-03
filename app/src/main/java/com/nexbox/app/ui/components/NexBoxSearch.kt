@@ -29,7 +29,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -110,8 +109,7 @@ fun NexBoxSearchField(
     state: NexBoxSearchState,
     hint: String,
     modifier: Modifier = Modifier,
-    maxQueryLength: Int = Int.MAX_VALUE,
-    testTag: String = "nexbox-search"
+    maxQueryLength: Int = Int.MAX_VALUE
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -169,7 +167,7 @@ fun NexBoxSearchField(
         cursorBrush = SolidColor(colors.primary),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { state.clearFocus() }),
-        modifier = modifier.fillMaxWidth().testTag(testTag)
+        modifier = modifier.fillMaxWidth()
             .clip(NexBoxShapes.pill).background(container)
             .onFocusChanged { state.focused = it.isFocused; if (it.isFocused) state.active = true }
             .semantics { contentDescription = hint; onClick(label = openLabel, action = null) },

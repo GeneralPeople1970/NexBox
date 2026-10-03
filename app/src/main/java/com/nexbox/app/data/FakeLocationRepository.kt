@@ -432,7 +432,7 @@ private class BinderFakeLocationBackend : FakeLocationBackend {
     private fun locationService() = checkNotNull(BLocationManager.get().service) { "Location service unavailable" }
 
     override fun userIdentity(userId: Int): Long =
-        checkNotNull(FakeLocationPrefs.userIdentity(userId)) { "Location user unavailable" }
+        checkNotNull(UserIdentityResolver.userIdentity(userId)) { "Location user unavailable" }
 
     override fun checkAvailable() {
         check(locationService().asBinder().isBinderAlive) { "Location service unavailable" }

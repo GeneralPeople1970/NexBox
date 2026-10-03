@@ -2,7 +2,6 @@
 agp = "8.13.2"
 junit = "4.13.2"
 junitVersion = "1.2.1"
-espressoCore = "3.6.1"
 appcompat = "1.7.0"
 activity = "1.12.4"
 material = "1.12.0"
@@ -17,7 +16,6 @@ coroutines = "1.9.0"
 [libraries]
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
 appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activity" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
@@ -33,8 +31,6 @@ compose-animation = { group = "androidx.compose.animation", name = "animation" }
 compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
 compose-runtime-livedata = { group = "androidx.compose.runtime", name = "runtime-livedata" }
 compose-material3 = { group = "androidx.compose.material3", name = "material3" }
-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 miuix = { module = "top.yukonga.miuix.kmp:miuix", version = "0.8.6" }
 shapes = { module = "io.github.kyant0:shapes", version = "1.2.0" }
 backdrop = { module = "io.github.kyant0:backdrop", version = "1.0.6" }

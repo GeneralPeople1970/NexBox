@@ -46,7 +46,7 @@ object RuntimeSettingsRepository {
             val user = requireNotNull(changes.excludeUser) { "An exact user identity is required" }
             val packageName = requireNotNull(changes.excludePackage?.takeIf { it.isNotBlank() }) { "A package is required" }
             require(user.createTime > 0L)
-            CloneInstallCoordinator.validateTarget(user)
+            UserIdentityResolver.validateTarget(user)
             val key = AppFreezeManager.exclusionKey(packageName, user.userId)
             if (freeze.getBoolean(key, false) != changes.freezeExcluded) freezeUpdates[key] = changes.freezeExcluded
         }

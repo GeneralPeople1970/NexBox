@@ -28,7 +28,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -75,7 +74,7 @@ fun NexBoxNavigationScaffold(
         if (showRail && drawNavigation) {
             // 侧边栏不是「底栏」，不参与液态玻璃——玻璃只作用于底部导航。
             val chromeModifier = Modifier.align(Alignment.CenterStart).fillMaxHeight()
-                .width(NexBoxSpacing.navRailWidth).testTag("nexbox-navigation-rail")
+                .width(NexBoxSpacing.navRailWidth)
             if (miuix) {
                 MiuixNavigationRail(modifier = chromeModifier, color = navigationColor,
                     showDivider = true) {
@@ -108,7 +107,7 @@ fun NexBoxNavigationScaffold(
         } else if (showBottomNavigation && drawNavigation) {
             // 液态玻璃只作用于底栏。玻璃开启时底栏浮起为胶囊、半透明并采样身后的内容；
             // 关闭时贴边满宽、不透明。两种形态都落在 navBarExtent 之内，内容不会因此移动。
-            Box(Modifier.testTag("nexbox-navigation-bar").align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
                 .padding(
                     horizontal = if (glass) NexBoxSpacing.navGlassHorizontalGap else 0.dp,
                     vertical = if (glass) NexBoxSpacing.navGlassVerticalGap else 0.dp

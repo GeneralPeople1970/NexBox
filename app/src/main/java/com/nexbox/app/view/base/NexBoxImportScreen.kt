@@ -23,7 +23,7 @@ import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.theme.NexBoxSpacing
-import com.nexbox.app.view.gallery.GalleryMediaImporter
+import com.nexbox.app.data.SharedMediaRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,7 +67,7 @@ class NexBoxImportViewModel(application: Application) : AndroidViewModel(applica
             val operation = NexLog.operation("MediaImport", "importBatch", "userId=$userId count=${request.uris.size} kind=${request.kind}")
             var successful = 0
             try {
-                successful = GalleryMediaImporter.importBatch(getApplication(), request.uris) { processed ->
+                successful = SharedMediaRepository.importBatch(getApplication(), request.uris) { processed ->
                     mutableState.value = mutableState.value.copy(processed = processed)
                 }
             } catch (e: CancellationException) {

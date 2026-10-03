@@ -9,7 +9,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -32,7 +31,7 @@ internal fun LogLevelMenu(selected: NexLog.Level?, onSelect: (NexLog.Level?) -> 
     val description = stringResource(R.string.logs_filter_action)
     Box {
         IconButton(onClick = { expanded.value = !expanded.value },
-            modifier = Modifier.testTag("logs-filter").semantics {
+            modifier = Modifier.semantics {
                 contentDescription = description
                 stateDescription = labels[selection]
             }) {
@@ -43,7 +42,7 @@ internal fun LogLevelMenu(selected: NexLog.Level?, onSelect: (NexLog.Level?) -> 
         NexBoxMenuPopup(show = expanded, selectable = true) { dismiss ->
             labels.forEachIndexed { index, label ->
                 NexBoxMenuEntry(label, index, labels.size,
-                    modifier = Modifier.testTag("logs-level-$index"), checked = selection == index,
+                    checked = selection == index,
                     onClick = {
                         // The native exit animation may retain rows; commit the choice once.
                         if (expanded.value) { dismiss(); onSelect(levels[index]) }

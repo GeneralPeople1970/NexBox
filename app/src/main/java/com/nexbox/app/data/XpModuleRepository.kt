@@ -73,10 +73,10 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
     }
 
     override fun load(userId: Int): Snapshot {
-        val owner = CloneTarget(userId, checkNotNull(FakeLocationPrefs.userIdentity(userId)) { "Module user unavailable" })
+        val owner = CloneTarget(userId, checkNotNull(UserIdentityResolver.userIdentity(userId)) { "Module user unavailable" })
         val snapshot = loadSnapshot(owner, true, manager.runtimeStatus,
             manager.pendingLegacySelections.toSet(), UsersRepository.changes.value)
-        check(FakeLocationPrefs.userIdentity(userId) == owner.createTime) { "Module user changed while loading" }
+        check(UserIdentityResolver.userIdentity(userId) == owner.createTime) { "Module user changed while loading" }
         return snapshot
     }
 

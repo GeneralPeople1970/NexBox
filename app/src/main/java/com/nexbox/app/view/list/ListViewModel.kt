@@ -1,5 +1,7 @@
 package com.nexbox.app.view.list
 
+import com.nexbox.app.data.CloneAppActions
+import com.nexbox.app.data.UserIdentityResolver
 import com.nexbox.app.util.NexLog
 
 import android.graphics.Bitmap
@@ -34,17 +36,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * 应用选择器的状态持有者。
- *
- * 数据来源复用 [AppsRepository] 既有的 `previewInstallList` → `getInstalledAppList`
- * → `installApk` 链路，这条链路在 Compose 重构中被删掉了调用方，但本身是完整的。
- */
+/** Owns picker state and routes host/document sources through the checked clone coordinator. */
 class ListViewModel(
     private val repo: AppsRepository,
     private val captureDocumentTarget: (Int) -> CloneTarget = {
         requireNexBoxServices()
-        CloneInstallCoordinator.captureTarget(it)
+        UserIdentityResolver.captureTarget(it)
     }
 ) : BaseViewModel() {
 
@@ -98,11 +95,11 @@ class ListViewModel(
             try {
                 val (target, apps) = withContext(Dispatchers.IO) {
                     awaitNexBoxServices()
-                    val target = CloneInstallCoordinator.captureTarget(userId)
+                    val target = UserIdentityResolver.captureTarget(userId)
                     ensureHostPreviewLoaded(request.forceHostRefresh)
                     currentCoroutineContext().ensureActive()
                     val apps = repo.getInstalledAppList(userId)
-                    CloneInstallCoordinator.validateTarget(target)
+                    UserIdentityResolver.validateTarget(target)
                     target to apps
                 }
                 if (loadRequests.isCurrent(request)) {
@@ -207,7 +204,7 @@ class ListViewModel(
                 val choices = withContext(Dispatchers.IO) {
                     val request = prepareCloneSourceCancellable(source).also { prepared = it }
                     synchronized(UsersRepository.mutationLock) {
-                        CloneInstallCoordinator.validateTarget(target)
+                        UserIdentityResolver.validateTarget(target)
                         val groups = CloneInstallCoordinator.availableGroups(request)
                         when {
                             // No group can accept this package: create exactly one new group.
@@ -284,7 +281,7 @@ class ListViewModel(
         installing.value = true
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { CloneInstallCoordinator.uninstall(packageName, target) }
+                withContext(Dispatchers.IO) { CloneAppActions.uninstall(packageName, target) }
                 if (loadedTarget == target) reloadForUser(target.userId)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {

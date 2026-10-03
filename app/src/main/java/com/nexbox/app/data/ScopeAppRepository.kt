@@ -24,7 +24,7 @@ class ScopeAppRepository(private val context: Context = App.getContext()) {
         allowedPackages: Set<String>? = null,
         excludedPackages: Set<String> = emptySet()
     ): List<ScopeApp> {
-        val owner = CloneTarget(userId, checkNotNull(FakeLocationPrefs.userIdentity(userId)) { "Scope user unavailable" })
+        val owner = CloneTarget(userId, checkNotNull(UserIdentityResolver.userIdentity(userId)) { "Scope user unavailable" })
         val revision = UsersRepository.changes.value
         val apps = packages(userId, allowedPackages, excludedPackages).map { info ->
             val application = checkNotNull(info.applicationInfo)
@@ -37,7 +37,7 @@ class ScopeAppRepository(private val context: Context = App.getContext()) {
                     info.lastUpdateTime)
             )
         }.sortedWith(compareBy<ScopeApp> { it.label.lowercase() }.thenBy { it.packageName })
-        check(FakeLocationPrefs.userIdentity(userId) == owner.createTime && UsersRepository.changes.value == revision) {
+        check(UserIdentityResolver.userIdentity(userId) == owner.createTime && UsersRepository.changes.value == revision) {
             "Scope user changed while loading"
         }
         return apps

@@ -9,21 +9,17 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 4
 
-# ---------- 代码 ----------
 [*.{kt,kts,java,gradle,c,cpp,h,hpp}]
 indent_size = 4
 
-# ---------- 配置 / 数据文件 ----------
 [*.{xml,json,yml,yaml,toml,properties}]
 indent_size = 4
 
 [*.{json,yml,yaml,toml}]
 indent_size = 2
 
-# ---------- Markdown：保留行尾空格（用于换行） ----------
 [*.{md,markdown}]
 trim_trailing_whitespace = false
 
-# ---------- Windows 脚本 ----------
 [*.{bat,cmd}]
 end_of_line = crlf

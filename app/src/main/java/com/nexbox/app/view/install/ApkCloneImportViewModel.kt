@@ -1,5 +1,6 @@
 package com.nexbox.app.view.install
 
+import com.nexbox.app.data.UserIdentityResolver
 import com.nexbox.app.util.NexLog
 
 import androidx.annotation.StringRes
@@ -53,9 +54,9 @@ internal interface ApkCloneImportOperations {
 }
 
 private object DefaultApkCloneImportOperations : ApkCloneImportOperations {
-    override fun captureTarget(userId: Int) = CloneInstallCoordinator.captureTarget(userId)
-    override fun captureDefaultTarget() = CloneInstallCoordinator.captureDefaultTarget()
-    override fun validateTarget(target: CloneTarget) = CloneInstallCoordinator.validateTarget(target)
+    override fun captureTarget(userId: Int) = UserIdentityResolver.captureTarget(userId)
+    override fun captureDefaultTarget() = UserIdentityResolver.captureDefaultTarget()
+    override fun validateTarget(target: CloneTarget) = UserIdentityResolver.validateTarget(target)
     override fun prepare(source: String) = prepareCloneSource(source)
     override suspend fun prepareCancellable(source: String) = prepareCloneSourceCancellable(source)
     override fun requiresNewUser(source: CloneInstallSource, target: CloneTarget) =
