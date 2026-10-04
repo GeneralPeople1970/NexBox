@@ -27,7 +27,7 @@ import com.nexbox.app.ui.components.Button
 import com.nexbox.app.ui.components.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.nexbox.app.ui.components.Icon
-import com.nexbox.app.ui.components.LinearProgressIndicator
+import com.nexbox.app.ui.components.NexBoxLoadingOverlay
 import com.nexbox.app.ui.components.ListItem
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
@@ -110,6 +110,7 @@ fun AppPickerScreen(
     var activeUserId by rememberSaveable(userId) { mutableStateOf(userId) }
     val pendingClone by viewModel.pendingClone.observeAsState()
     val installing by viewModel.installing.observeAsState(false)
+    val updatingPackage by viewModel.updatingPackage.collectAsStateWithLifecycle()
 
     val installed by viewModel.installedLiveData.observeAsState(emptyList())
     val loading by viewModel.loadingLiveData.observeAsState(true)
@@ -191,7 +192,8 @@ fun AppPickerScreen(
             enabled = !permission.requesting && !installing,
             modifier = Modifier.fillMaxSize().padding(innerPadding)
         ) {
-            Box(Modifier.fillMaxSize()) {
+            NexBoxLoadingOverlay(loading = installing && visible.none { it.packageName == updatingPackage },
+                modifier = Modifier.fillMaxSize()) {
                 when {
                     permission.requesting -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -223,24 +225,24 @@ fun AppPickerScreen(
                     else -> {
                         LazyColumn(modifier = Modifier.fillMaxSize(), state = listState) {
                             items(visible, key = { it.packageName }) { bean ->
-                                AppPickerRow(
-                                    bean = bean,
-                                    showPackageName = options.showPackageName,
-                                    onClick = { viewModel.install(bean.packageName, activeUserId) },
-                                    onLongClick = {
-                                        if (bean.isInstalled) {
-                                            viewModel.targetForAction(activeUserId)?.let { appToUninstall = bean to it }
-                                        }
-                                    },
-                                    enabled = !loading && !installing && pendingClone == null,
-                                    loadIcon = { viewModel.loadHostIcon(bean) }
-                                )
+                                NexBoxLoadingOverlay(loading = installing && bean.packageName == updatingPackage,
+                                    status = stringResource(R.string.updating_named, bean.name)) {
+                                    AppPickerRow(
+                                        bean = bean,
+                                        showPackageName = options.showPackageName,
+                                        onClick = { viewModel.install(bean.packageName, activeUserId) },
+                                        onLongClick = {
+                                            if (bean.isInstalled) {
+                                                viewModel.targetForAction(activeUserId)?.let { appToUninstall = bean to it }
+                                            }
+                                        },
+                                        enabled = !loading && !installing && pendingClone == null,
+                                        loadIcon = { viewModel.loadHostIcon(bean) }
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                if (installing && visible.isNotEmpty()) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = NexBoxSpacing.xs))
                 }
             }
         }

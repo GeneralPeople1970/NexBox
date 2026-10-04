@@ -14,7 +14,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,10 +28,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,10 +40,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -57,7 +57,8 @@ import com.nexbox.app.R
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.FloatingActionButton
 import com.nexbox.app.ui.components.Icon
-import com.nexbox.app.ui.components.LinearProgressIndicator
+import com.nexbox.app.ui.components.NexBoxLoadingOverlay
+import com.nexbox.app.ui.components.homeActionBottomInset
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.NexBoxEmptyStateArrangement
@@ -81,6 +82,7 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
     val model: GalleryViewModel = viewModel()
     val state by model.state.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
+    val actionBottomInset = homeActionBottomInset()
     var confirmDelete by remember { mutableStateOf(false) }
     val locale = LocalConfiguration.current.locales[0]
     val zone = ZoneId.systemDefault()
@@ -132,8 +134,9 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
             )
         },
         floatingActionButton = {
-            if (!state.selecting && !state.busy) {
+            if (!state.selecting) {
                 FloatingActionButton(onClick = {
+                    if (state.busy) return@FloatingActionButton
                     val operation = NexLog.operation("Gallery", "openSystemPicker")
                     try {
                         picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -143,22 +146,18 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
                         operation.fail(failure)
                         Toast.makeText(context, R.string.nexbox_gallery_import_failed, Toast.LENGTH_SHORT).show()
                     }
-                }) { Icon(Icons.Default.Add, stringResource(R.string.gallery_add_media)) }
+                }, modifier = Modifier.padding(bottom = actionBottomInset)
+                    .alpha(if (state.busy) 0.38f else 1f).semantics { if (state.busy) disabled() }) {
+                    Icon(Icons.Default.Add, stringResource(R.string.gallery_add_media))
+                }
             }
         },
         bottomBar = {
             if (state.selecting) {
                 Surface {
-                    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(NexBoxSpacing.md), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(onClick = model::exportSelected, enabled = !state.busy && state.selected.isNotEmpty()) {
-                            Icon(Icons.Default.Download, null, Modifier.padding(end = NexBoxSpacing.sm))
-                            Text(stringResource(R.string.gallery_export))
-                        }
-                        TextButton(onClick = { confirmDelete = true }, enabled = !state.busy && state.selected.isNotEmpty()) {
-                            Icon(Icons.Default.Delete, null, Modifier.padding(end = NexBoxSpacing.sm), tint = MaterialTheme.colorScheme.error)
-                            Text(stringResource(R.string.nexbox_gallery_delete), color = MaterialTheme.colorScheme.error)
-                        }
-                    }
+                    GalleryMediaActions(enabled = !state.busy && state.selected.isNotEmpty(),
+                        onExport = model::exportSelected, onDelete = { confirmDelete = true },
+                        modifier = Modifier.navigationBarsPadding().padding(NexBoxSpacing.screenPadding))
                 }
             }
         }
@@ -167,11 +166,13 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
         val emptyArrangement = emptyContent && (state.loadFailed || !state.loading)
         NexBoxPullToRefresh(refreshing = state.loading, onRefresh = model::refresh,
             enabled = !state.busy, modifier = Modifier.fillMaxSize().padding(padding)) {
-            Box(Modifier.fillMaxSize()) {
+            NexBoxLoadingOverlay(loading = state.busy, modifier = Modifier.fillMaxSize(),
+                progress = { state.processed.toFloat() / state.total.coerceAtLeast(1) }) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(128.dp), state = gridState, modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = NexBoxSpacing.screenPadding, top = NexBoxSpacing.screenPadding,
-                        end = NexBoxSpacing.screenPadding, bottom = if (state.selecting || emptyContent) NexBoxSpacing.screenPadding else 96.dp),
+                        end = NexBoxSpacing.screenPadding, bottom = if (state.selecting || emptyContent)
+                            NexBoxSpacing.screenPadding else 96.dp + actionBottomInset),
                     horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm),
                     verticalArrangement = if (emptyArrangement) {
                         NexBoxEmptyStateArrangement(setOf(0), NexBoxSpacing.sm)
@@ -226,8 +227,6 @@ fun GalleryScreen(onBack: () -> Unit = {}) {
                         }
                     }
                 }
-                if (state.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
-                    progress = { state.processed.toFloat() / state.total.coerceAtLeast(1) })
             }
         }
     }

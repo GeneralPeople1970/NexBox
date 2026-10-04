@@ -144,5 +144,9 @@ internal class DebugCommandRouter(context: Context) {
         "modules.import-apk", "gallery.list", "gallery.rescan", "gallery.get", "gallery.preview", "gallery.import", "gallery.delete", "gallery.export",
         "runtime.get", "runtime.set", "logs.get", "logs.set", "logs.enable",
         "logs.disable", "logs.clear", "logs.list", "logs.history", "logs.export"
-    )))
+    ))).put("location", JSONObject()
+        .put("current", "Refreshes the device fix; source=device, cache or default. available only confirms a fresh fix.")
+        .put("disable", "With packageName: deselects the app from scope and preserves its saved point and override.")
+        .put("reset-app", "Clears only the app override; restores group inheritance without changing scope.")
+        .put("get-app", "enabled is the saved configuration; effectiveEnabled also accounts for scope."))
 }

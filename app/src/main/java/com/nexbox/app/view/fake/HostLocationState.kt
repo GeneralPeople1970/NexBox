@@ -13,7 +13,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -31,11 +30,11 @@ internal data class HostLocationUi(val locating: Boolean, val request: () -> Uni
 internal fun rememberHostLocation(
     lifecycle: Lifecycle,
     selectionVersion: State<Int>,
+    repository: HostLocationRepository,
     onLocation: (HostLocationFix?, Boolean) -> Unit
 ): HostLocationUi {
     val context = LocalContext.current
     val activity = LocalActivity.current
-    val repository = remember(context.applicationContext) { HostLocationRepository(context) }
     val currentSelectionVersion by selectionVersion
     val deliver by rememberUpdatedState(onLocation)
     var started by rememberSaveable { mutableStateOf(false) }

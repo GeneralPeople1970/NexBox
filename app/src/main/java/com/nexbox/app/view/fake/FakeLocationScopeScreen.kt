@@ -75,6 +75,7 @@ fun FakeLocationScopeScreen(
     var groups by remember(userId) { mutableStateOf<List<LocationScopeGroup>>(emptyList()) }
     var loading by remember(userId) { mutableStateOf(true) }
     var busy by remember(userId) { mutableStateOf(false) }
+    var updatingApp by remember(userId) { mutableStateOf<Triple<Int, Long, String>?>(null) }
     var failed by remember(userId) { mutableStateOf(false) }
     var saveFailed by remember(userId) { mutableStateOf(false) }
     var stopFailure by remember(userId) { mutableStateOf<ConfigurationStopException?>(null) }
@@ -120,6 +121,7 @@ fun FakeLocationScopeScreen(
         if (busy || loading || failed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val selected = if (checked) current.selectedPackages + packageName else current.selectedPackages - packageName
         busy = true
+        updatingApp = Triple(group.userId, current.createTime, packageName)
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -147,7 +149,7 @@ fun FakeLocationScopeScreen(
                     failed = true
                     NexLog.w("Location", "action=reloadScope userId=$userId", reloadError)
                 }
-            } finally { busy = false }
+            } finally { busy = false; updatingApp = null }
         }
     }
 
@@ -179,6 +181,7 @@ fun FakeLocationScopeScreen(
                             items(current.apps, key = { "${group.userId}-${current.createTime}-${it.packageName}" }) { app ->
                                 ScopeAppRow(app, checked = app.packageName in current.selectedPackages,
                                     enabled = !busy && !loading,
+                                    updating = updatingApp == Triple(group.userId, current.createTime, app.packageName),
                                     onOpen = {
                                         if (!busy && !loading && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                             onOpenApp(group.userId, app.packageName, app.label, current.createTime)

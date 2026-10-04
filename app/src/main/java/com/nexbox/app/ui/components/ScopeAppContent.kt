@@ -43,47 +43,50 @@ fun ScopeAppRow(
     app: ScopeApp,
     checked: Boolean,
     enabled: Boolean = true,
+    updating: Boolean = false,
     onOpen: (() -> Unit)? = null,
     badge: (@Composable () -> Unit)? = null,
     onToggle: (Boolean) -> Unit
 ) {
     val actionModifier = if (onOpen != null) {
-        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onOpen)
+        Modifier.clickable(enabled = enabled && !updating, role = Role.Button, onClick = onOpen)
     } else {
-        Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onToggle)
+        Modifier.toggleable(checked, enabled = enabled && !updating, role = Role.Switch, onValueChange = onToggle)
     }
     NexBoxCard {
-        Row(
-            Modifier.fillMaxWidth().then(actionModifier).padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            val bitmap = rememberAppBitmap(app.iconKey, null, true) { AppIconLoader.load(app.iconKey) }
-            if (bitmap != null) {
-                Image(bitmap.asImageBitmap(), contentDescription = null, modifier = Modifier.size(44.dp))
-            } else {
-                Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(44.dp),
-                    tint = MaterialTheme.colorScheme.primary)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(app.label, style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                app.versionName?.takeIf { it.isNotBlank() }?.let { version ->
-                    Text(version, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+        NexBoxLoadingOverlay(updating, status = stringResource(R.string.updating_named, app.label)) {
+            Row(
+                Modifier.fillMaxWidth().then(actionModifier).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val bitmap = rememberAppBitmap(app.iconKey, null, true) { AppIconLoader.load(app.iconKey) }
+                if (bitmap != null) {
+                    Image(bitmap.asImageBitmap(), contentDescription = null, modifier = Modifier.size(44.dp))
+                } else {
+                    Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(44.dp),
+                        tint = MaterialTheme.colorScheme.primary)
                 }
-            }
-            badge?.invoke()
-            Switch(
-                checked = checked,
-                onCheckedChange = if (onOpen != null) onToggle else null,
-                enabled = enabled,
-                modifier = if (onOpen != null) Modifier.semantics { contentDescription = app.label } else Modifier
-            )
-            if (onOpen != null) {
-                Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(app.label, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    app.versionName?.takeIf { it.isNotBlank() }?.let { version ->
+                        Text(version, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                badge?.invoke()
+                Switch(
+                    checked = checked,
+                    onCheckedChange = if (onOpen != null) onToggle else null,
+                    enabled = enabled && !updating,
+                    modifier = if (onOpen != null) Modifier.semantics { contentDescription = app.label } else Modifier
+                )
+                if (onOpen != null) {
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

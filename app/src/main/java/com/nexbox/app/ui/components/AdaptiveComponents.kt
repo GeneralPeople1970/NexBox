@@ -83,7 +83,6 @@ import top.yukonga.miuix.kmp.basic.FloatingActionButton as MiuixFloatingActionBu
 import top.yukonga.miuix.kmp.basic.HorizontalDivider as MiuixHorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
 import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
-import top.yukonga.miuix.kmp.basic.LinearProgressIndicator as MiuixLinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults as MiuixProgressDefaults
 import top.yukonga.miuix.kmp.basic.Surface as MiuixSurface
 import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
@@ -460,18 +459,15 @@ fun OutlinedTextField(
 fun CircularProgressIndicator(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
-    strokeWidth: Dp = 4.dp
+    strokeWidth: Dp = 4.dp,
+    progress: (() -> Float)? = null
 ) {
     if (usesMiuix()) MiuixCircularProgressIndicator(modifier = modifier, strokeWidth = strokeWidth,
+        progress = progress?.invoke(),
         colors = MiuixProgressDefaults.progressIndicatorColors(foregroundColor = color))
-    else androidx.compose.material3.CircularProgressIndicator(modifier, color, strokeWidth)
-}
-
-@Composable
-fun LinearProgressIndicator(modifier: Modifier = Modifier, progress: (() -> Float)? = null) {
-    if (usesMiuix()) MiuixLinearProgressIndicator(modifier, progress?.invoke())
-    else if (progress == null) androidx.compose.material3.LinearProgressIndicator(modifier)
-    else androidx.compose.material3.LinearProgressIndicator(progress = progress, modifier = modifier)
+    else if (progress == null) androidx.compose.material3.CircularProgressIndicator(modifier, color, strokeWidth)
+    else androidx.compose.material3.CircularProgressIndicator(progress = progress, modifier = modifier,
+        color = color, strokeWidth = strokeWidth)
 }
 
 @Composable

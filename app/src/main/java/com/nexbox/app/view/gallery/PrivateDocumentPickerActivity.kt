@@ -9,18 +9,25 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.IntentCompat
 import androidx.core.os.BundleCompat
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.*
 import com.nexbox.app.ui.theme.NexBoxAppearanceHost
+import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.NexLog
 import com.nexbox.core.NexBoxCore
 import kotlinx.coroutines.Dispatchers
@@ -93,45 +100,62 @@ class PrivateDocumentPickerActivity : ComponentActivity() {
                         onClick = { choose(if (tree || create) arrayListOf(path.last()) else selected) }) { Text(stringResource(R.string.done)) }
                 })
             }) { padding ->
-                Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (failed) {
-                        Text(stringResource(R.string.private_documents_failed))
-                        TextButton(onClick = { refresh++ }, enabled = !busy) { Text(stringResource(R.string.nexbox_gallery_refresh)) }
-                    }
-                    if (create) OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.private_documents_name)) }, modifier = Modifier.fillMaxWidth())
-                    LazyColumn(Modifier.weight(1f)) {
-                        if (path.isEmpty()) items(candidates.indices.toList()) { index ->
-                            TextButton(enabled = !busy, onClick = {
-                                scope.launch {
-                                    busy = true
-                                    try {
-                                        val result = call("candidate", Bundle().apply { putInt("index", index) })
-                                        val launch = BundleCompat.getParcelable(result, "launch", Intent::class.java)
-                                        candidate.launch(checkNotNull(launch))
-                                    }
-                                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                    catch (failure: Exception) { failed = true; NexLog.w("DocumentPicker", "Cannot launch candidate", failure) }
-                                    finally { busy = false }
-                                }
-                            }) { Text(candidates[index].getString("name").orEmpty()) }
+                NexBoxLoadingOverlay(busy, Modifier.fillMaxSize().padding(padding)) {
+                    Column(Modifier.fillMaxSize().padding(horizontal =
+                        if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding)) {
+                        if (failed) {
+                            Text(stringResource(R.string.private_documents_failed))
+                            TextButton(onClick = { refresh++ }, enabled = !busy) { Text(stringResource(R.string.nexbox_gallery_refresh)) }
                         }
-                        items(entries, key = { it.getString("id").orEmpty() }) { entry ->
-                            val id = entry.getString("id").orEmpty()
-                            val directory = entry.getBoolean("directory")
-                            val rawName = entry.getString("name").orEmpty()
-                            val label = if (path.isEmpty()) stringResource(when (rawName) {
-                                "documents" -> R.string.private_documents_root
-                                "downloads" -> R.string.private_documents_downloads
-                                "images" -> R.string.private_documents_images
-                                "videos" -> R.string.private_documents_videos
-                                else -> R.string.private_documents_app
-                            }) else rawName
-                            TextButton(modifier = Modifier.fillMaxWidth(), enabled = !busy && (directory || !tree && !create), onClick = {
-                                if (directory) path = ArrayList(path).apply { add(id) }
-                                else if (multiple) selected = ArrayList(selected).apply { if (!remove(id)) add(id) }
-                                else choose(arrayListOf(id))
-                            }) { Text((if (id in selected) "✓ " else "") + label + if (directory) "  ›" else "") }
+                        if (create) OutlinedTextField(value = name, onValueChange = { name = it }, enabled = !busy,
+                            label = { Text(stringResource(R.string.private_documents_name)) }, modifier = Modifier.fillMaxWidth())
+                        LazyColumn(Modifier.weight(1f)) {
+                            if (path.isEmpty()) items(candidates.indices.toList()) { index ->
+                                ListItem(
+                                    headlineContent = { Text(candidates[index].getString("name").orEmpty(), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                    leadingContent = { Icon(Icons.Default.Apps, null) },
+                                    trailingContent = { Icon(Icons.Default.ChevronRight, null) },
+                                    modifier = Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                val result = call("candidate", Bundle().apply { putInt("index", index) })
+                                                val launch = BundleCompat.getParcelable(result, "launch", Intent::class.java)
+                                                candidate.launch(checkNotNull(launch))
+                                            }
+                                            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                            catch (failure: Exception) { failed = true; NexLog.w("DocumentPicker", "Cannot launch candidate", failure) }
+                                            finally { busy = false }
+                                        }
+                                    }
+                                )
+                            }
+                            items(entries, key = { it.getString("id").orEmpty() }) { entry ->
+                                val id = entry.getString("id").orEmpty()
+                                val directory = entry.getBoolean("directory")
+                                val rawName = entry.getString("name").orEmpty()
+                                val label = if (path.isEmpty()) stringResource(when (rawName) {
+                                    "documents" -> R.string.private_documents_root
+                                    "downloads" -> R.string.private_documents_downloads
+                                    "images" -> R.string.private_documents_images
+                                    "videos" -> R.string.private_documents_videos
+                                    else -> R.string.private_documents_app
+                                }) else rawName
+                                val enabled = !busy && (directory || !tree && !create)
+                                ListItem(
+                                    headlineContent = { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                    leadingContent = { Icon(if (directory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null) },
+                                    trailingContent = {
+                                        if (directory) Icon(Icons.Default.ChevronRight, null)
+                                        else if (multiple) Checkbox(checked = id in selected, onCheckedChange = null, enabled = enabled)
+                                    },
+                                    modifier = Modifier.fillMaxWidth().clickable(enabled = enabled) {
+                                        if (directory) path = ArrayList(path).apply { add(id) }
+                                        else if (multiple) selected = ArrayList(selected).apply { if (!remove(id)) add(id) }
+                                        else choose(arrayListOf(id))
+                                    }
+                                )
+                            }
                         }
                     }
                 }

@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +23,7 @@ import com.nexbox.app.ui.components.Switch
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,7 +39,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nexbox.app.R
@@ -49,6 +47,9 @@ import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.GmsRepository
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.NexBoxCard
+import com.nexbox.app.ui.components.NexBoxLoadingOverlay
+import com.nexbox.app.ui.components.LocalSettingsLayout
+import com.nexbox.app.ui.components.usesMiuix
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.theme.NexBoxSpacing
@@ -70,7 +71,6 @@ fun GmsScreen(
     val scope = rememberCoroutineScope()
     val repo = remember { GmsRepository() }
     val listState = rememberLazyListState()
-    val layoutDirection = LocalLayoutDirection.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val refreshLifecycle = rememberPageRefreshLifecycle()
     val userChanges by UsersRepository.changes.collectAsStateWithLifecycle()
@@ -83,6 +83,7 @@ fun GmsScreen(
     val pendingDialogUser = dialogTarget?.let(displayedSnapshot::findUser)
     var dialogType by remember { mutableStateOf("") } // "enable", "disable", "wipe"
     var busy by remember { mutableStateOf(false) }
+    var updatingTarget by remember { mutableStateOf<CloneTarget?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
     var resumed by remember(refreshLifecycle) { mutableStateOf(refreshLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -117,6 +118,7 @@ fun GmsScreen(
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
             publishedUserRevision != UsersRepository.changes.value || snapshot.findUser(target) == null) return
         busy = true
+        updatingTarget = target
         pendingDialogTarget = null
         requestRefresh()
         scope.launch {
@@ -187,69 +189,83 @@ fun GmsScreen(
                 Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show()
             }
         } finally {
-            if (generation == loadGeneration && userRevision == UsersRepository.changes.value) loading = false
+            if (generation == loadGeneration && userRevision == UsersRepository.changes.value) {
+                loading = false
+                updatingTarget = null
+            }
         }
     }
 
-    Scaffold(
-        topBar = {
-            NexBoxTopAppBar(
-                title = stringResource(id = R.string.gms_manager),
-                onBack = onBack
-            )
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            state = listState,
-            contentPadding = PaddingValues(
-                start = innerPadding.calculateStartPadding(layoutDirection) + NexBoxSpacing.screenPadding,
-                top = innerPadding.calculateTopPadding() + NexBoxSpacing.screenPadding,
-                end = innerPadding.calculateEndPadding(layoutDirection) + NexBoxSpacing.screenPadding,
-                bottom = innerPadding.calculateBottomPadding() + NexBoxSpacing.screenPadding
-            ),
-            verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
-        ) {
-            if (userGmsList.isEmpty()) {
-                item(key = "gms-empty") {
-                    NexBoxEmptyState(message = stringResource(id = R.string.empty_no_profile),
-                        modifier = Modifier.fillParentMaxSize())
-                }
+    val pageInset = if (usesMiuix()) NexBoxSpacing.settingsPageInset else NexBoxSpacing.screenPadding
+    CompositionLocalProvider(LocalSettingsLayout provides true) {
+        Scaffold(
+            topBar = {
+                NexBoxTopAppBar(
+                    title = stringResource(id = R.string.gms_manager),
+                    onBack = onBack
+                )
             }
-            items(userGmsList, key = { "${it.userID}:${displayedSnapshot.identities[it.userID]}" }) { item ->
-                val target = CloneTarget(item.userID, displayedSnapshot.identities.getValue(item.userID))
-                NexBoxCard(containerColor = MaterialTheme.colorScheme.surface) {
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                text = item.userName,
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                text = if (item.isInstalledGms) stringResource(id = R.string.gms_state_enabled)
-                                else stringResource(id = R.string.gms_state_disabled)
-                            )
-                        },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
-                                if (item.hasGmsTraces) {
-                                    NexBoxCompactActionButton(enabled = ready, onClick = { openDialog(target, "wipe") }) {
-                                        Text(text = stringResource(id = R.string.wipe_gms))
-                                    }
-                                }
-                                Switch(
-                                    checked = item.isInstalledGms,
-                                    enabled = ready,
-                                    onCheckedChange = { checked ->
-                                        openDialog(target, if (checked) "enable" else "disable")
+        ) { innerPadding ->
+            NexBoxLoadingOverlay(loading = loading && updatingTarget == null,
+                modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = pageInset,
+                        top = NexBoxSpacing.screenPadding,
+                        end = pageInset,
+                        bottom = NexBoxSpacing.screenPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
+                ) {
+                    if (userGmsList.isEmpty() && !loading) {
+                        item(key = "gms-empty") {
+                            NexBoxEmptyState(message = stringResource(if (loadFailed) R.string.load_failed else R.string.empty_no_profile),
+                                modifier = Modifier.fillParentMaxSize(), action = if (loadFailed) {{
+                                    TextButton(onClick = ::requestRefresh) { Text(stringResource(R.string.location_retry)) }
+                                }} else null)
+                        }
+                    }
+                    items(userGmsList, key = { "${it.userID}:${displayedSnapshot.identities[it.userID]}" }) { item ->
+                        val target = CloneTarget(item.userID, displayedSnapshot.identities.getValue(item.userID))
+                        NexBoxCard {
+                            NexBoxLoadingOverlay(loading = updatingTarget == target && (busy || loading),
+                                status = stringResource(R.string.updating_named, item.userName)) {
+                                ListItem(
+                                    headlineContent = {
+                                        Text(
+                                            text = item.userName,
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                    },
+                                    supportingContent = {
+                                        Text(
+                                            text = if (item.isInstalledGms) stringResource(id = R.string.gms_state_enabled)
+                                            else stringResource(id = R.string.gms_state_disabled)
+                                        )
+                                    },
+                                    trailingContent = {
+                                        Row(verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
+                                            if (item.hasGmsTraces) {
+                                                NexBoxCompactActionButton(enabled = ready, onClick = { openDialog(target, "wipe") }) {
+                                                    Text(text = stringResource(id = R.string.wipe_gms))
+                                                }
+                                            }
+                                            Switch(
+                                                checked = item.isInstalledGms,
+                                                enabled = ready,
+                                                onCheckedChange = { checked ->
+                                                    openDialog(target, if (checked) "enable" else "disable")
+                                                }
+                                            )
+                                        }
                                     }
                                 )
                             }
                         }
-                    )
+                    }
                 }
             }
         }

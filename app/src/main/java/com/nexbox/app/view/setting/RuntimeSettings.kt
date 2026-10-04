@@ -26,6 +26,7 @@ import com.nexbox.app.ui.navigation.NexBoxBackGuard
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
 import com.nexbox.app.ui.components.NexBoxNavRow
+import com.nexbox.app.ui.components.NexBoxLoadingOverlay
 import com.nexbox.app.ui.components.Switch
 import com.nexbox.core.NexBoxCore
 import com.nexbox.app.data.DeviceRepository
@@ -48,10 +49,12 @@ fun RuntimeSettings(onBusyChanged: (Boolean) -> Unit = {}) {
     var esimLoadAttempt by remember { mutableStateOf(0) }
     var stopFailure by remember { mutableStateOf<ConfigurationStopException?>(null) }
     var runtimeBusy by remember { mutableStateOf(false) }
+    var pendingRuntimeChanges by remember { mutableStateOf<RuntimeSettingsChanges?>(null) }
 
     fun saveRuntime(changes: RuntimeSettingsChanges) {
         if (runtimeBusy || esimBusy) return
         runtimeBusy = true
+        pendingRuntimeChanges = changes
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { RuntimeSettingsRepository.apply(changes) }
@@ -68,6 +71,7 @@ fun RuntimeSettings(onBusyChanged: (Boolean) -> Unit = {}) {
                 isHideRoot = AppManager.mNexBoxLoader.hideRoot()
                 isAutoFreeze = AppFreezeManager.isGlobalAutoFreezeEnabled()
                 runtimeBusy = false
+                pendingRuntimeChanges = null
             }
         }
     }
@@ -90,64 +94,70 @@ fun RuntimeSettings(onBusyChanged: (Boolean) -> Unit = {}) {
     NexBoxBackGuard(blocked = runtimeBusy || esimBusy, onBlocked = {})
     Column {
         NexBoxCard {
-            NexBoxNavRow(
-                icon = Icons.Default.Security,
-                title = stringResource(id = R.string.hide_root),
-                subtitle = stringResource(id = R.string.hide_root_summary),
-                trailing = {
-                    Switch(
-                        checked = isHideRoot,
-                        enabled = !runtimeBusy && !esimBusy,
-                        onCheckedChange = { saveRuntime(RuntimeSettingsChanges(hideRoot = it)) }
-                    )
-                }
-            )
-            NexBoxNavRow(
-                icon = Icons.Default.AcUnit,
-                title = stringResource(id = R.string.auto_freeze_title),
-                subtitle = stringResource(id = R.string.auto_freeze_summary),
-                trailing = {
-                    Switch(
-                        checked = isAutoFreeze,
-                        enabled = !runtimeBusy && !esimBusy,
-                        onCheckedChange = { saveRuntime(RuntimeSettingsChanges(autoFreeze = it)) }
-                    )
-                }
-            )
-            NexBoxNavRow(
-                icon = Icons.Default.SimCard,
-                title = stringResource(R.string.device_spoofing_esim),
-                subtitle = stringResource(R.string.device_spoofing_esim_summary),
-                showDivider = false,
-                onClick = if (isEsimEnabled == null && !esimBusy) ({ esimLoadAttempt++ }) else null,
-                trailing = {
-                    Switch(
-                        checked = isEsimEnabled == true,
-                        enabled = isEsimEnabled != null && !esimBusy && !runtimeBusy,
-                        onCheckedChange = { checked ->
-                            if (!esimBusy && !runtimeBusy) {
-                                esimBusy = true
-                                scope.launch {
-                                    try {
-                                        withContext(Dispatchers.IO) { DeviceRepository.setGlobalEsimSpoofEnabled(checked) }
-                                        isEsimEnabled = checked
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (failure: ConfigurationStopException) {
-                                        isEsimEnabled = checked
-                                        stopFailure = failure
-                                    } catch (failure: Exception) {
-                                        NexLog.e("DeviceProfile", "action=saveGlobalEsim", failure)
-                                        Toast.makeText(context, R.string.device_esim_setting_failed, Toast.LENGTH_SHORT).show()
-                                    } finally {
-                                        esimBusy = false
+            NexBoxLoadingOverlay(runtimeBusy && pendingRuntimeChanges?.hideRoot != null) {
+                NexBoxNavRow(
+                    icon = Icons.Default.Security,
+                    title = stringResource(id = R.string.hide_root),
+                    subtitle = stringResource(id = R.string.hide_root_summary),
+                    trailing = {
+                        Switch(
+                            checked = isHideRoot,
+                            enabled = !runtimeBusy && !esimBusy,
+                            onCheckedChange = { saveRuntime(RuntimeSettingsChanges(hideRoot = it)) }
+                        )
+                    }
+                )
+            }
+            NexBoxLoadingOverlay(runtimeBusy && pendingRuntimeChanges?.autoFreeze != null) {
+                NexBoxNavRow(
+                    icon = Icons.Default.AcUnit,
+                    title = stringResource(id = R.string.auto_freeze_title),
+                    subtitle = stringResource(id = R.string.auto_freeze_summary),
+                    trailing = {
+                        Switch(
+                            checked = isAutoFreeze,
+                            enabled = !runtimeBusy && !esimBusy,
+                            onCheckedChange = { saveRuntime(RuntimeSettingsChanges(autoFreeze = it)) }
+                        )
+                    }
+                )
+            }
+            NexBoxLoadingOverlay(esimBusy) {
+                NexBoxNavRow(
+                    icon = Icons.Default.SimCard,
+                    title = stringResource(R.string.device_spoofing_esim),
+                    subtitle = stringResource(R.string.device_spoofing_esim_summary),
+                    showDivider = false,
+                    onClick = if (isEsimEnabled == null && !esimBusy) ({ esimLoadAttempt++ }) else null,
+                    trailing = {
+                        Switch(
+                            checked = isEsimEnabled == true,
+                            enabled = isEsimEnabled != null && !esimBusy && !runtimeBusy,
+                            onCheckedChange = { checked ->
+                                if (!esimBusy && !runtimeBusy) {
+                                    esimBusy = true
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) { DeviceRepository.setGlobalEsimSpoofEnabled(checked) }
+                                            isEsimEnabled = checked
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: ConfigurationStopException) {
+                                            isEsimEnabled = checked
+                                            stopFailure = failure
+                                        } catch (failure: Exception) {
+                                            NexLog.e("DeviceProfile", "action=saveGlobalEsim", failure)
+                                            Toast.makeText(context, R.string.device_esim_setting_failed, Toast.LENGTH_SHORT).show()
+                                        } finally {
+                                            esimBusy = false
+                                        }
                                     }
                                 }
                             }
-                        }
-                    )
-                }
-            )
+                        )
+                    }
+                )
+            }
         }
     }
     ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })

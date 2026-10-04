@@ -29,13 +29,13 @@ import androidx.compose.material3.MaterialTheme
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
-import com.nexbox.app.ui.components.OutlinedButton
 import com.nexbox.app.ui.components.ListItem
 import com.nexbox.app.ui.components.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -72,6 +72,7 @@ import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import com.nexbox.app.R
 import com.nexbox.app.data.FakeLocationRepository
+import com.nexbox.app.data.HostLocationRepository
 import com.nexbox.app.data.HostLocationRepository.Companion.DEFAULT_LATITUDE as DEFAULT_LAT
 import com.nexbox.app.data.HostLocationRepository.Companion.DEFAULT_LONGITUDE as DEFAULT_LON
 import com.nexbox.app.data.MapTilePreferences
@@ -88,7 +89,7 @@ import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import java.util.Locale
 
-private enum class LocationPointOrigin { DEFAULT, CURRENT, APPROXIMATE, SELECTED, SAVED }
+private enum class LocationPointOrigin { DEFAULT, CACHED, CURRENT, APPROXIMATE, SELECTED, SAVED }
 
 /**
  * 虚拟定位。
@@ -137,12 +138,20 @@ private fun FakeLocationContent(
 ) {
     val context = LocalContext.current
     val repo = remember { FakeLocationRepository() }
+    val hostRepository = remember(context.applicationContext) { HostLocationRepository(context) }
+    val cachedHostLocation = remember(hostRepository, userId, packageName, expectedGeneration) {
+        hostRepository.cachedLocation()
+    }
     val scope = rememberCoroutineScope()
     val refreshLifecycle = rememberPageRefreshLifecycle()
 
     // Keep a draft selection when appearance, navigation or configuration changes.
-    val latState = rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(DEFAULT_LAT) }
-    val lonState = rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(DEFAULT_LON) }
+    val latState = rememberSaveable(userId, packageName, expectedGeneration) {
+        mutableStateOf(cachedHostLocation?.latitude ?: DEFAULT_LAT)
+    }
+    val lonState = rememberSaveable(userId, packageName, expectedGeneration) {
+        mutableStateOf(cachedHostLocation?.longitude ?: DEFAULT_LON)
+    }
     var savedLatitude by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(DEFAULT_LAT) }
     var savedLongitude by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(DEFAULT_LON) }
     var confirmLeave by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
@@ -158,7 +167,9 @@ private fun FakeLocationContent(
     var selectionEdited by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     val selectionVersion = rememberSaveable(userId, packageName, expectedGeneration) { mutableIntStateOf(0) }
     var automaticSelectionHandled by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
-    var pointOrigin by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(LocationPointOrigin.DEFAULT) }
+    var pointOrigin by rememberSaveable(userId, packageName, expectedGeneration) {
+        mutableStateOf(if (cachedHostLocation == null) LocationPointOrigin.DEFAULT else LocationPointOrigin.CACHED)
+    }
     val busy = remember(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     var stopFailure by remember(userId, packageName, expectedGeneration) { mutableStateOf<ConfigurationStopException?>(null) }
     val mapPreferences = remember(context.applicationContext) { MapTilePreferences(context) }
@@ -203,11 +214,13 @@ private fun FakeLocationContent(
         mapView.controller.animateTo(GeoPoint(latitude, longitude))
     }
 
-    val hostLocation = rememberHostLocation(refreshLifecycle, selectionVersion) { fix, explicit ->
+    val hostLocation = rememberHostLocation(refreshLifecycle, selectionVersion, hostRepository) { fix, explicit ->
         if (!busy.value && (explicit || !automaticSelectionHandled)) {
-            selectPoint(fix?.latitude ?: DEFAULT_LAT, fix?.longitude ?: DEFAULT_LON, edited = explicit,
+            val display = fix ?: hostRepository.cachedLocation()
+            selectPoint(display?.latitude ?: DEFAULT_LAT, display?.longitude ?: DEFAULT_LON, edited = explicit,
                 origin = when {
-                    fix == null -> LocationPointOrigin.DEFAULT
+                    display == null -> LocationPointOrigin.DEFAULT
+                    fix == null -> LocationPointOrigin.CACHED
                     fix.approximate -> LocationPointOrigin.APPROXIMATE
                     else -> LocationPointOrigin.CURRENT
                 })
@@ -342,9 +355,16 @@ private fun FakeLocationContent(
 
         onDispose {
             refreshLifecycle.removeObserver(observer)
-            mapView.overlays.clear()
+            mapView.overlays.remove(events)
+            mapView.overlays.remove(marker)
             mapView.tileProvider.tileRequestCompleteHandlers.remove(tileEvents)
             tileEvents.removeCallbacksAndMessages(null)
+        }
+    }
+
+    key(refreshLifecycle) {
+        LocationFavoriteMarkers(mapView, favorites.places, enabled = !busy.value && !restoring) { place ->
+            selectPoint(place.latitude, place.longitude)
         }
     }
 
@@ -441,20 +461,18 @@ private fun FakeLocationContent(
     }
 
     fun clearLocation() {
-        if (busy.value || restoring) return
+        if (packageName != null || busy.value || restoring) return
         automaticSelectionHandled = true
         selectionVersion.intValue++
         busy.value = true
         scope.launch {
             try {
                 val cleared = withContext(Dispatchers.IO) {
-                    if (packageName == null) repo.clearGlobalLocation(userId, restoredIdentity.takeIf { it > 0L })
-                    else repo.clearAppLocation(userId, packageName, checkNotNull(expectedGeneration))
+                    repo.clearGlobalLocation(userId, restoredIdentity.takeIf { it > 0L })
                 }
                 if (cleared) {
                     enabled = false
                     serviceUnavailable = false
-                    if (packageName != null) independent = true
                 } else {
                     serviceUnavailable = true
                     Toast.makeText(context, R.string.fake_location_operation_failed, Toast.LENGTH_SHORT).show()
@@ -465,7 +483,6 @@ private fun FakeLocationContent(
                 stopFailure = error
                 enabled = false
                 serviceUnavailable = false
-                if (packageName != null) independent = true
             } catch (error: Exception) {
                 NexLog.e("Location", "action=clearFromScreen userId=$userId", error)
                 serviceUnavailable = true
@@ -588,6 +605,7 @@ private fun FakeLocationContent(
                             Text(
                                 text = favorites.selected?.name ?: stringResource(when (pointOrigin) {
                                     LocationPointOrigin.DEFAULT -> R.string.location_default
+                                    LocationPointOrigin.CACHED -> R.string.location_cached
                                     LocationPointOrigin.CURRENT -> R.string.location_current
                                     LocationPointOrigin.APPROXIMATE -> R.string.location_approximate
                                     LocationPointOrigin.SELECTED -> R.string.fake_location_pick
@@ -650,17 +668,15 @@ private fun FakeLocationContent(
                         simulationEnabled = enabled,
                         enabled = !busy.value && !restoring && !noClonedApps && restoredIdentity > 0L,
                         onApply = { applyLocation() },
-                        onDisable = ::clearLocation,
+                        onSecondary = if (packageName == null) ::clearLocation else ::useGroupLocation,
+                        secondaryLabel = stringResource(if (packageName == null) R.string.location_disable_simulation
+                            else R.string.device_restore_global),
+                        showSecondary = if (packageName == null) enabled else true,
+                        secondaryEnabled = packageName == null || independent,
                         applyLabelOverride = if (packageName != null && !selectedInScope)
                             stringResource(R.string.location_save_position) else null,
                         modifier = Modifier.fillMaxWidth().padding(top = NexBoxSpacing.md)
                     )
-                    if (packageName != null && independent) {
-                        OutlinedButton(onClick = ::useGroupLocation, enabled = !busy.value && !restoring,
-                            modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(R.string.device_restore_global))
-                        }
-                    }
                     Text(mapSource.attribution, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = NexBoxSpacing.sm))

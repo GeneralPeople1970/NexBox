@@ -21,7 +21,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import java.util.concurrent.Executor
 
-internal data class HostLocationFix(val latitude: Double, val longitude: Double, val approximate: Boolean)
+internal data class HostLocationFix(
+    val latitude: Double,
+    val longitude: Double,
+    val approximate: Boolean,
+    val timestampMillis: Long
+)
 
 internal class HostLocationRepository(context: Context) {
     private val context = context.applicationContext
@@ -34,6 +39,33 @@ internal class HostLocationRepository(context: Context) {
 
     fun markPermissionRequested() {
         preferences.edit().putBoolean("permission_requested", true).apply()
+    }
+
+    /** A cached fix is only a preview; it never enables or changes simulated locations. */
+    fun cachedLocation(): HostLocationFix? = synchronized(cacheLock) {
+        if (!hasPermission()) return@synchronized null
+        val saved = preferences.all
+        val latitude = Double.fromBits(saved["latitude_bits"] as? Long ?: return@synchronized null)
+        val longitude = Double.fromBits(saved["longitude_bits"] as? Long ?: return@synchronized null)
+        val approximate = saved["approximate"] as? Boolean ?: return@synchronized null
+        val timestamp = saved["timestamp_millis"] as? Long ?: return@synchronized null
+        // A previous precise fix must not be exposed after the user switches to coarse access.
+        if ((!approximate && !granted(Manifest.permission.ACCESS_FINE_LOCATION)) ||
+            timestamp <= 0L || !isValidWgs84Point(latitude, longitude)) return@synchronized null
+        HostLocationFix(latitude, longitude, approximate, timestamp)
+    }
+
+    private fun cache(fix: HostLocationFix) = synchronized(cacheLock) {
+        val previous = cachedLocation()
+        if (hasPermission() && (fix.approximate || granted(Manifest.permission.ACCESS_FINE_LOCATION)) &&
+            (previous == null || fix.timestampMillis >= previous.timestampMillis)) {
+            preferences.edit()
+                .putLong("latitude_bits", fix.latitude.toBits())
+                .putLong("longitude_bits", fix.longitude.toBits())
+                .putBoolean("approximate", fix.approximate)
+                .putLong("timestamp_millis", fix.timestampMillis)
+                .apply()
+        }
     }
 
     private fun granted(permission: String): Boolean =
@@ -68,9 +100,11 @@ internal class HostLocationRepository(context: Context) {
                     }
                 }
             }
-            if (!hasPermission()) return@withContext null
+            if (!hasPermission() || (precise && !granted(Manifest.permission.ACCESS_FINE_LOCATION))) {
+                return@withContext null
+            }
             location?.let {
-                HostLocationFix(it.latitude, it.longitude, !granted(Manifest.permission.ACCESS_FINE_LOCATION))
+                HostLocationFix(it.latitude, it.longitude, !precise, it.time).also(::cache)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -104,6 +138,7 @@ internal class HostLocationRepository(context: Context) {
     companion object {
         const val DEFAULT_LATITUDE = 39.9042
         const val DEFAULT_LONGITUDE = 116.4074
+        private val cacheLock = Any()
         private val callbackExecutor = Executor { it.run() }
     }
 }

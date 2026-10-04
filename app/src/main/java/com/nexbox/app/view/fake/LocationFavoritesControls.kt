@@ -14,7 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +60,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 internal data class LocationFavoritesUi(
+    val places: List<LocationFavorite>,
     val selected: LocationFavorite?,
     val ready: Boolean,
     val open: () -> Unit,
@@ -148,20 +149,14 @@ internal fun rememberLocationFavorites(
         }
     }
 
-    if (showList && !editing) {
+    if (showList && !editing && !confirmDelete) {
         val maxListHeight = LocalConfiguration.current.screenHeightDp.dp * 0.6f
         ModalBottomSheet(onDismissRequest = { showList = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = NexBoxSpacing.xl),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.location_favorites), style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f))
-                IconButton(onClick = { edit(selected) }, enabled = ready) {
-                    Icon(Icons.Default.Add, stringResource(R.string.location_favorite_add))
-                }
-            }
+            Text(stringResource(R.string.location_favorites), style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = NexBoxSpacing.xl, vertical = NexBoxSpacing.md))
             when {
-                loading -> Box(Modifier.fillMaxWidth().heightIn(min = 160.dp), contentAlignment = Alignment.Center) {
+                loading && places.isEmpty() -> Box(Modifier.fillMaxWidth().heightIn(min = 160.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
                 loadFailed -> Column(Modifier.fillMaxWidth().padding(NexBoxSpacing.xl),
@@ -179,8 +174,18 @@ internal fun rememberLocationFavorites(
                             headlineContent = { Text(place.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             supportingContent = { Text(locationCoordinates(place.latitude, place.longitude)) },
                             trailingContent = {
-                                IconButton(onClick = { edit(place) }, enabled = ready) {
-                                    Icon(Icons.Default.Edit, stringResource(R.string.location_favorite_edit_named, place.name))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { edit(place) }, enabled = ready) {
+                                        Icon(Icons.Default.Edit, stringResource(R.string.location_favorite_edit_named, place.name))
+                                    }
+                                    IconButton(onClick = {
+                                        editId = place.id
+                                        editName = place.name
+                                        saveFailed = false
+                                        confirmDelete = true
+                                    }, enabled = ready) {
+                                        Icon(Icons.Default.Delete, stringResource(R.string.location_favorite_delete_named, place.name))
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().clickable(enabled = ready) {
@@ -194,7 +199,7 @@ internal fun rememberLocationFavorites(
         }
     }
 
-    if (editing && !confirmDelete) {
+    if (editing) {
         val focusRequester = remember { FocusRequester() }
         AlertDialog(
             onDismissRequest = { if (!saving) editing = false },
@@ -216,9 +221,6 @@ internal fun rememberLocationFavorites(
                         stringResource(if (loadFailed) R.string.location_favorites_load_failed else R.string.location_favorite_save_failed),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall
                     )
-                    if (editId != null) TextButton(onClick = { saveFailed = false; confirmDelete = true }, enabled = ready) {
-                        Text(stringResource(R.string.location_favorite_delete), color = MaterialTheme.colorScheme.error)
-                    }
                 }
             },
             confirmButton = { TextButton(onClick = ::save, enabled = ready && editName.isNotBlank()) {
@@ -230,12 +232,12 @@ internal fun rememberLocationFavorites(
         )
     }
 
-    if (editing && confirmDelete) AlertDialog(
+    if (confirmDelete) AlertDialog(
         onDismissRequest = { if (!saving) confirmDelete = false },
-        title = { Text(stringResource(R.string.location_favorite_delete_confirm)) },
+        title = { Text(stringResource(R.string.location_favorite_delete)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
-                Text(editName)
+                Text(stringResource(R.string.location_favorite_delete_confirm, editName))
                 if (saveFailed) Text(stringResource(R.string.location_favorite_save_failed), color = MaterialTheme.colorScheme.error)
             }
         },
@@ -258,13 +260,13 @@ internal fun rememberLocationFavorites(
                     saving = false
                 }
             }
-        }) { Text(stringResource(R.string.location_favorite_delete), color = MaterialTheme.colorScheme.error) } },
+        }) { Text(stringResource(R.string.location_favorite_delete)) } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }, enabled = !saving) {
             Text(stringResource(R.string.cancel))
         } }
     )
 
-    return LocationFavoritesUi(selected, ready, open = { showList = true }, editCurrent = { edit(selected) })
+    return LocationFavoritesUi(places, selected, ready, open = { showList = true }, editCurrent = { edit(selected) })
 }
 
 internal fun locationCoordinates(latitude: Double, longitude: Double): String =

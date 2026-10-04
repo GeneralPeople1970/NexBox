@@ -15,14 +15,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,15 +47,13 @@ import coil.compose.AsyncImage
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.CircularProgressIndicator
-import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
-import com.nexbox.app.ui.components.nexBoxGlassChrome
+import com.nexbox.app.ui.components.Surface
 import com.nexbox.app.ui.theme.NexBoxAlpha
 import com.nexbox.app.ui.theme.NexBoxAppearanceHost
-import com.nexbox.app.ui.theme.NexBoxShapes
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.toast
@@ -78,7 +72,7 @@ class NexBoxGalleryPreviewActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
-            NexBoxAppearanceHost(glassAllowed = state.entry?.isVideo != true) {
+            NexBoxAppearanceHost(glassAllowed = false) {
                 GalleryPreviewContent(state.entry, state.busy, onBack = { finish() }, onDelete = model::delete,
                     onExport = model::export)
             }
@@ -118,20 +112,11 @@ private fun GalleryPreviewContent(entry: NexBoxMediaEntry?, busy: Boolean, onBac
                 overflow = TextOverflow.Clip)
         }) },
         bottomBar = {
-            if (entry != null) Box(Modifier.fillMaxWidth().nexBoxGlassChrome(MaterialTheme.colorScheme.surface, NexBoxShapes.chromeEdge)) {
+            if (entry != null) Surface(Modifier.fillMaxWidth()) {
                 Column(Modifier.navigationBarsPadding().padding(NexBoxSpacing.screenPadding), verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
                     Text(SimpleDateFormat("HH:mm", locale).format(Date(entry.displayTimeMillis)),
                         style = MaterialTheme.typography.bodyMedium)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(onClick = onExport, enabled = !busy) {
-                            Icon(Icons.Default.Download, null, Modifier.padding(end = NexBoxSpacing.sm))
-                            Text(stringResource(R.string.gallery_export))
-                        }
-                        TextButton(onClick = { confirmDelete = true }, enabled = !busy) {
-                            Icon(Icons.Default.Delete, null, Modifier.padding(end = NexBoxSpacing.sm), tint = MaterialTheme.colorScheme.error)
-                            Text(stringResource(R.string.nexbox_gallery_delete), color = MaterialTheme.colorScheme.error)
-                        }
-                    }
+                    GalleryMediaActions(enabled = !busy, onExport = onExport, onDelete = { confirmDelete = true })
                 }
             }
         }

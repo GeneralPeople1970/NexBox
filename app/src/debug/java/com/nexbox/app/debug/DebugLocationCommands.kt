@@ -30,12 +30,16 @@ internal class DebugLocationCommands(private val context: Context) {
         val host = HostLocationRepository(context)
         val fix = runBlocking(Dispatchers.IO) { host.locate() }
         val point = fix?.let { it.latitude to it.longitude }
+        val cached = if (fix == null) host.cachedLocation() else null
+        val display = fix ?: cached
         val permission = host.hasPermission()
         return JSONObject().put("permissionGranted", permission).put("available", fix != null)
-            .put("approximate", fix?.approximate ?: JSONObject.NULL)
+            .put("approximate", display?.approximate ?: JSONObject.NULL)
             .put("point", pointJson(point))
-            .put("displayPoint", pointJson(point ?: (HostLocationRepository.DEFAULT_LATITUDE to HostLocationRepository.DEFAULT_LONGITUDE)))
-            .put("source", if (fix == null) "default" else "device")
+            .put("displayPoint", pointJson(display?.let { it.latitude to it.longitude }
+                ?: (HostLocationRepository.DEFAULT_LATITUDE to HostLocationRepository.DEFAULT_LONGITUDE)))
+            .put("timestampMillis", display?.timestampMillis ?: JSONObject.NULL)
+            .put("source", when { fix != null -> "device"; cached != null -> "cache"; else -> "default" })
             .put("reason", when {
                 !permission -> "permission_required"
                 fix == null -> "location_unavailable"
@@ -183,7 +187,9 @@ internal class DebugLocationCommands(private val context: Context) {
         .put("createTime", snapshot.createTime).put("packageName", snapshot.app.packageName)
         .put("name", snapshot.app.label).put("versionName", snapshot.app.versionName ?: JSONObject.NULL)
         .put("selected", snapshot.selected).put("independent", snapshot.independent)
-        .put("enabled", snapshot.enabled).put("point", pointJson(snapshot.point))
+        .put("enabled", snapshot.enabled)
+        .put("effectiveEnabled", snapshot.selected && snapshot.enabled && snapshot.point != null)
+        .put("point", pointJson(snapshot.point))
 
     private fun pointJson(point: Pair<Double, Double>?): Any = point?.let {
         JSONObject().put("latitude", it.first).put("longitude", it.second)

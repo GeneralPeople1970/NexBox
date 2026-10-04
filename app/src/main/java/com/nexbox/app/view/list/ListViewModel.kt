@@ -31,6 +31,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,6 +49,8 @@ class ListViewModel(
 
     val pendingClone = MutableLiveData<PendingCloneRequest?>()
     val installing = MutableLiveData(false)
+    private val mutableUpdatingPackage = MutableStateFlow<String?>(null)
+    val updatingPackage = mutableUpdatingPackage.asStateFlow()
     private var loadedTarget: CloneTarget? = null
     private var documentTarget: CloneTarget? = null
 
@@ -198,11 +202,13 @@ class ListViewModel(
     private fun install(source: String, target: CloneTarget) {
         if (installing.value == true || pendingClone.value != null) return
         installing.value = true
+        mutableUpdatingPackage.value = installedLiveData.value?.firstOrNull { it.packageName == source }?.packageName
         viewModelScope.launch {
             var prepared: CloneInstallSource? = null
             try {
                 val choices = withContext(Dispatchers.IO) {
                     val request = prepareCloneSourceCancellable(source).also { prepared = it }
+                    mutableUpdatingPackage.value = request.packageName
                     synchronized(UsersRepository.mutationLock) {
                         UserIdentityResolver.validateTarget(target)
                         val groups = CloneInstallCoordinator.availableGroups(request)
@@ -229,7 +235,7 @@ class ListViewModel(
                 NexLog.e("ListViewModel", "action=clone userId=${target.userId}", e)
                 installResultLiveData.value = getString(R.string.clone_failed)
             }
-            finally { prepared?.close(); installing.value = false }
+            finally { prepared?.close(); installing.value = false; mutableUpdatingPackage.value = null }
         }
     }
 
@@ -241,6 +247,7 @@ class ListViewModel(
         if (target != null && request.groups.none { it.target == target }) return
         pendingClone.value = null
         installing.value = true
+        mutableUpdatingPackage.value = request.source.packageName
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -261,7 +268,7 @@ class ListViewModel(
                 NexLog.e("ListViewModel", "action=cloneNewUser sourceUserId=${request.target.userId}", e)
                 installResultLiveData.value = getString(R.string.clone_failed)
             }
-            finally { request.source.close(); installing.value = false }
+            finally { request.source.close(); installing.value = false; mutableUpdatingPackage.value = null }
         }
     }
 
@@ -279,6 +286,7 @@ class ListViewModel(
     fun uninstall(packageName: String, target: CloneTarget) {
         if (installing.value == true) return
         installing.value = true
+        mutableUpdatingPackage.value = packageName
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { CloneAppActions.uninstall(packageName, target) }
@@ -288,7 +296,7 @@ class ListViewModel(
                 NexLog.e("ListViewModel", "action=uninstall package=$packageName userId=${target.userId}", e)
                 installResultLiveData.value = getString(R.string.user_action_failed)
             }
-            finally { installing.value = false }
+            finally { installing.value = false; mutableUpdatingPackage.value = null }
         }
     }
 

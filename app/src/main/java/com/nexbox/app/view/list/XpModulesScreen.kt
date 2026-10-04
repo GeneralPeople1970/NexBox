@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -57,6 +58,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     var loadGeneration by remember { mutableLongStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    var updatingKey by remember { mutableStateOf<String?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
     var showFailure by remember { mutableStateOf(false) }
     var failureMessage by remember { mutableIntStateOf(R.string.xp_change_failed) }
@@ -74,9 +76,10 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
 
     fun canHandleInput() = active.get() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
-    fun mutate(after: (() -> Unit)? = null, block: suspend () -> Unit) {
+    fun mutate(key: String, after: (() -> Unit)? = null, block: suspend () -> Unit) {
         if (busy || loading || !canHandleInput()) return
         busy = true
+        updatingKey = key
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { block() }
@@ -106,7 +109,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                     loadFailed = true
                     NexLog.w("XpModulesScreen", "Could not reload module configuration", reloadFailure)
                 }
-            } finally { busy = false }
+            } finally { busy = false; updatingKey = null }
         }
     }
 
@@ -141,7 +144,6 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     // A settings entry is optional. Resolve only installed copies, preferring the current group;
     // never expose a launch button for modules without a management activity.
     LaunchedEffect(repo, selectedPackage, profiles) {
-        configurationUser = null
         val module = selectedModule
         configurationUser = if (module == null) null else try {
             withContext(Dispatchers.IO) {
@@ -170,12 +172,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
         moduleNavigation.navigate("scope") { launchSingleTop = true }
     }
     val ready = !busy && !loading && !loadFailed
-    // Match the home clone action's fixed height, including the space reserved for its
-    // navigation bar. This detail page has no bar, but the launch action should not sink.
-    val launchButtonInset = maxOf(
-        if (usesMiuix()) NexBoxSpacing.navBarHeightMiuix else NexBoxSpacing.navBarHeightMaterial,
-        NexBoxSpacing.navBarHeightGlass + NexBoxSpacing.navGlassVerticalGap * 2
-    )
+    val launchButtonInset = homeActionBottomInset()
 
     fun openConfiguration() {
         val modulePackage = selectedModule?.module?.packageName ?: return
@@ -219,7 +216,8 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                             FloatingActionButton(onClick = ::openConfiguration,
                                 modifier = Modifier.padding(bottom = launchButtonInset)
                                     .alpha(if (ready) 1f else 0.38f).semantics { if (!ready) disabled() }) {
-                                Icon(Icons.Default.PlayArrow, stringResource(R.string.xp_open_module_settings))
+                                if (busy && updatingKey == null) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                                else Icon(Icons.Default.PlayArrow, stringResource(R.string.xp_open_module_settings))
                             }
                         }
                     }) { padding ->
@@ -279,13 +277,15 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                                     }
                                     items(modules, key = { it.module.packageName }) { group ->
                                         XpModuleRow(group.module, ready,
+                                            updating = updatingKey == "module:${group.module.packageName}",
                                             onOpen = { openModule(group.module.packageName) },
                                             onToggle = { enabled ->
                                                 if (enabled && group.profiles.values.all { it.targets.isEmpty() } && canHandleInput()) {
                                                     openModule(group.module.packageName)
                                                 } else {
                                                     var needsScope = false
-                                                    mutate(after = { if (needsScope) openModule(group.module.packageName) }) {
+                                                    mutate("module:${group.module.packageName}",
+                                                        after = { if (needsScope) openModule(group.module.packageName) }) {
                                                         // Overview loads only module metadata. Fetch target lists only for
                                                         // the groups whose switches are actually being changed.
                                                         val selections = group.profiles.mapValues { (id, module) ->
@@ -333,6 +333,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                                         }
                                         items(apps, key = { "app:$id:${it.packageName}" }) { app ->
                                             XpTargetRow(app,
+                                                updating = updatingKey == "app:$id:${app.packageName}",
                                                 checked = profileModule?.isEnabled == true && app.packageName in profileModule.targets,
                                                 enabled = ready && (profileModule?.isEnabled == true && app.packageName in profileModule.targets
                                                     || module.supported && (!module.staticScope || app.packageName in module.recommendedScope)),
@@ -342,7 +343,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                                                     // switch enables only the visible active selection in this profile.
                                                     val activeTargets = if (profileModule?.isEnabled == true) profileModule.targets.intersect(available) else emptySet()
                                                     val targets = if (checked) activeTargets + app.packageName else activeTargets - app.packageName
-                                                    mutate {
+                                                    mutate("app:$id:${app.packageName}") {
                                                         if (profileModule == null) repo.installExisting(selected.module.packageName, id)
                                                         currentCoroutineContext().ensureActive()
                                                         repo.save(id, selected.module.packageName, targets.isNotEmpty(), targets)

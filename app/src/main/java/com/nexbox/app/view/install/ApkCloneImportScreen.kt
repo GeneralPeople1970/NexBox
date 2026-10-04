@@ -3,19 +3,22 @@ package com.nexbox.app.view.install
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.Button
-import com.nexbox.app.ui.components.LinearProgressIndicator
+import com.nexbox.app.ui.components.CircularProgressIndicator
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
@@ -63,12 +66,13 @@ fun ApkCloneImportScreen(
             }
             if (state.busy) {
                 item {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        progress = { state.processed.toFloat() / state.total.coerceAtLeast(1) }
-                    )
-                    Text(stringResource(R.string.appearance_import_progress, state.processed, state.total),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp,
+                            progress = { state.processed.toFloat() / state.total.coerceAtLeast(1) })
+                        Text(stringResource(R.string.appearance_import_progress, state.processed, state.total),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             items(state.failures, key = { it.itemNumber }) { failure ->

@@ -160,11 +160,11 @@ class FakeLocationRepository internal constructor(
                 appUpdate = AppLocationUpdate(packageName, point)) >= 0
     }
 
-    /** Keep the coordinate and an explicit disabled override instead of falling back to the group. */
+    /** Closing an app uses the scope gate and preserves its saved override and inherited state. */
     fun clearAppLocation(userId: Int, packageName: String, createTime: Long): Boolean =
         userId >= 0 && packageName.isNotBlank() && createTime > 0L &&
             updateUser(userId, point = null, enabled = null, expectedIdentity = createTime,
-                appUpdate = AppLocationUpdate(packageName, enabled = false)) >= 0
+                excludedPackage = packageName) >= 0
 
     fun resetAppLocation(userId: Int, packageName: String, createTime: Long): Boolean =
         userId >= 0 && packageName.isNotBlank() && createTime > 0L &&
@@ -197,6 +197,7 @@ class FakeLocationRepository internal constructor(
         point: FakeLocationPoint?,
         enabled: Boolean?,
         scopePackages: Set<String>? = null,
+        excludedPackage: String? = null,
         expectedIdentity: Long? = null,
         appUpdate: AppLocationUpdate? = null,
         stopAffected: Boolean = true,
@@ -222,7 +223,10 @@ class FakeLocationRepository internal constructor(
             previousPreference = previous
             // Preserve existing selections on upgrades. Once first applied/saved, the explicit
             // whitelist does not silently opt newly cloned apps into location simulation.
-            val selected = (scopePackages ?: previous.scopePackages ?: eligible).intersect(eligible)
+            check(excludedPackage == null || excludedPackage in eligible) { "Location app is no longer available" }
+            val selected = (scopePackages ?: previous.scopePackages ?: eligible).intersect(eligible).let {
+                if (excludedPackage == null) it else it - excludedPackage
+            }
             // Scope only gates application. Deselecting the final app must not erase the saved
             // group switch, so reselecting an app restores its inherited setting as well.
             val nextEnabled = enabled ?: previous.enabled
@@ -242,6 +246,16 @@ class FakeLocationRepository internal constructor(
                     ).also { check(it.isValid) { "No valid app simulation location" } }
                 }
             }
+            if (scopePackages != null) {
+                // Re-selecting a stored independent point also re-enables overrides saved by
+                // the former per-app disable action. Unrelated scope edits keep them untouched.
+                val previouslySelected = previous.scopePackages ?: eligible
+                (selected - previouslySelected).forEach { pkg ->
+                    appLocations[pkg]?.takeIf { !it.enabled && it.point?.isValid == true }?.let {
+                        appLocations[pkg] = it.copy(enabled = true)
+                    }
+                }
+            }
             val nextPreference = previous.copy(enabled = nextEnabled, point = nextPoint,
                 scopePackages = selected, appLocations = appLocations.toMap())
             fun effective(preference: SavedFakeLocation, pkg: String): PackageFakeLocation {
@@ -252,7 +266,8 @@ class FakeLocationRepository internal constructor(
             }
             // Complete the snapshot before touching any package: a failed enumeration/read is not
             // an empty, successfully disabled profile.
-            val affectedPackages = appUpdate?.let { listOf(it.packageName) } ?: packages
+            val targetedPackage = appUpdate?.packageName ?: excludedPackage
+            val affectedPackages = targetedPackage?.let { listOf(it) } ?: packages
             changedTargets += affectedPackages.filter { it in eligible && effective(previous, it) != effective(nextPreference, it) }
             val desiredStates = linkedMapOf<String, PackageFakeLocation>()
             for (pkg in affectedPackages) {
@@ -272,10 +287,10 @@ class FakeLocationRepository internal constructor(
             check(backend.writeBatch(userId, identity, desiredStates) == desiredStates) { "Location batch was not confirmed" }
             operation.step("batchConfirmed", "generation=$identity packageCount=${desiredStates.size} changedCount=${touched.size}")
             check(backend.userIdentity(userId) == identity) { "Location user changed" }
-            if (appUpdate != null && appUpdate.packageName !in desiredStates) {
+            if (targetedPackage != null && targetedPackage !in desiredStates) {
                 // A same-coordinate edit can still save a new independent override. It must
                 // revalidate that one target without rewriting its other raw location fields.
-                check(backend.isEligiblePackage(userId, identity, appUpdate.packageName)) { "Location app is no longer available" }
+                check(backend.isEligiblePackage(userId, identity, targetedPackage)) { "Location app is no longer available" }
             }
             if (nextPreference != previous) {
                 preferenceAttempted = true

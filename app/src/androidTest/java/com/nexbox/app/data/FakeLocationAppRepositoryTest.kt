@@ -46,19 +46,23 @@ class FakeLocationAppRepositoryTest {
         assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, SECOND).pattern)
     }
 
-    @Test fun anIndependentDisabledAppDoesNotFallBackToTheEnabledGroup() {
+    @Test fun disablingAnIndependentAppClosesItsScopeAndPreservesItsPoint() {
         val fixture = Fixture()
         fixture.enableGroup()
+        assertTrue(fixture.repository.applyAppLocation(USER, FIRST, GENERATION, 22.3, 114.2))
         assertTrue(fixture.repository.clearAppLocation(USER, FIRST, GENERATION))
 
         assertEquals(1, fixture.repository.applyGlobalLocation(USER, 31.2, 121.5, GENERATION))
 
         val app = fixture.repository.loadAppLocation(USER, FIRST, GENERATION)
         assertTrue(app.independent)
-        assertFalse(app.enabled)
-        assertEquals(39.9 to 116.4, app.point)
+        assertTrue(app.enabled)
+        assertFalse(app.selected)
+        assertEquals(22.3 to 114.2, app.point)
         assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, FIRST).pattern)
         assertEquals(BLocationManager.OWN_MODE, fixture.backend.read(USER, SECOND).pattern)
+        assertTrue(fixture.repository.saveScope(USER, GENERATION, setOf(FIRST, SECOND)))
+        assertEquals(own(APP_POINT), fixture.backend.read(USER, FIRST))
     }
 
     @Test fun scopeSelectionGatesApplicationWithoutDiscardingTheAppOverride() {
@@ -79,6 +83,21 @@ class FakeLocationAppRepositoryTest {
         assertEquals(own(GROUP_POINT), fixture.backend.read(USER, SECOND))
     }
 
+    @Test fun reselectingALegacyDisabledOverrideReusesItsSavedPoint() {
+        val fixture = Fixture()
+        fixture.enableGroup()
+        val saved = fixture.store.read(USER, GENERATION)
+        assertTrue(fixture.store.save(USER, GENERATION, saved.copy(
+            appLocations = mapOf(FIRST to SavedAppFakeLocation(false, APP_POINT)))))
+        assertTrue(fixture.repository.clearAppLocation(USER, FIRST, GENERATION))
+
+        assertTrue(fixture.repository.saveScope(USER, GENERATION, setOf(FIRST, SECOND)))
+
+        assertEquals(own(APP_POINT), fixture.backend.read(USER, FIRST))
+        assertEquals(own(GROUP_POINT), fixture.backend.read(USER, SECOND))
+        assertTrue(fixture.repository.loadAppLocation(USER, FIRST, GENERATION).enabled)
+    }
+
     @Test fun restoringGroupInheritanceRemovesOnlyTheRequestedOverride() {
         val fixture = Fixture()
         fixture.enableGroup()
@@ -91,7 +110,8 @@ class FakeLocationAppRepositoryTest {
         assertEquals(listOf(FIRST), fixture.backend.writes)
         assertEquals(own(GROUP_POINT), fixture.backend.read(USER, FIRST))
         assertEquals(BLocationManager.CLOSE_MODE, fixture.backend.read(USER, SECOND).pattern)
-        assertEquals(setOf(SECOND), fixture.store.read(USER, GENERATION).appLocations.keys)
+        assertTrue(fixture.store.read(USER, GENERATION).appLocations.isEmpty())
+        assertEquals(setOf(FIRST), fixture.store.read(USER, GENERATION).scopePackages)
         assertFalse(fixture.repository.loadAppLocation(USER, FIRST, GENERATION).independent)
     }
 
@@ -189,7 +209,8 @@ class FakeLocationAppRepositoryTest {
     @Test fun savingAnAppDraftKeepsDisabledAndExcludedAppStates() {
         val fixture = Fixture()
         fixture.enableGroup()
-        assertTrue(fixture.repository.clearAppLocation(USER, FIRST, GENERATION))
+        assertTrue(fixture.repository.clearGlobalLocation(USER, GENERATION))
+        assertTrue(fixture.repository.applyAppLocation(USER, SECOND, GENERATION, 39.9, 116.4))
         assertTrue(fixture.repository.saveScope(USER, GENERATION, setOf(FIRST)))
 
         assertTrue(fixture.repository.saveAppPoint(USER, FIRST, GENERATION, 22.3, 114.2))

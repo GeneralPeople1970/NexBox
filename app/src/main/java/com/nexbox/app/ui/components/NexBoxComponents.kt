@@ -26,12 +26,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import com.nexbox.app.R
 import com.nexbox.app.ui.theme.NexBoxShapes
 import com.nexbox.app.ui.theme.NexBoxSpacing
@@ -46,6 +48,13 @@ import top.yukonga.miuix.kmp.basic.SmallTopAppBar as MiuixSmallTopAppBar
 
 /** Semantic settings scope; only Miuix consumes its iconless, spacious row layout. */
 val LocalSettingsLayout = staticCompositionLocalOf { false }
+
+/** Detail actions line up with the home FAB, including its bottom-navigation clearance. */
+@Composable
+internal fun homeActionBottomInset(): Dp = if (LocalConfiguration.current.screenWidthDp >= 600) 0.dp else maxOf(
+    if (usesMiuix()) NexBoxSpacing.navBarHeightMiuix else NexBoxSpacing.navBarHeightMaterial,
+    NexBoxSpacing.navBarHeightGlass + NexBoxSpacing.navGlassVerticalGap * 2
+)
 
 /** Settings is a semantic scope, not permission to apply Miuix geometry to Material. */
 @Composable

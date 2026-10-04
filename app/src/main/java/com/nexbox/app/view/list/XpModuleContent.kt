@@ -26,27 +26,30 @@ import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.view.apps.rememberAppBitmap
 
 @Composable
-internal fun XpModuleRow(module: XpModuleBean, enabled: Boolean,
+internal fun XpModuleRow(module: XpModuleBean, enabled: Boolean, updating: Boolean = false,
                          onOpen: () -> Unit, onToggle: (Boolean) -> Unit) {
     NexBoxCard {
-        Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onOpen).padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ModuleIcon(module)
-            AppLabel(module.name, module.versionName, Modifier.weight(1f))
-            val toggleLabel = stringResource(R.string.xp_enable_named, module.name)
-            Switch(checked = module.isEnabled, onCheckedChange = onToggle,
-                enabled = enabled && (module.supported || module.isEnabled),
-                modifier = Modifier.semantics { contentDescription = toggleLabel })
-            Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        NexBoxLoadingOverlay(updating, status = stringResource(R.string.updating_named, module.name)) {
+            Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onOpen).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ModuleIcon(module)
+                AppLabel(module.name, module.versionName, Modifier.weight(1f))
+                val toggleLabel = stringResource(R.string.xp_enable_named, module.name)
+                Switch(checked = module.isEnabled, onCheckedChange = onToggle,
+                    enabled = enabled && (module.supported || module.isEnabled),
+                    modifier = Modifier.semantics { contentDescription = toggleLabel })
+                Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
 
 @Composable
-internal fun XpTargetRow(app: XpModuleRepository.TargetApp, checked: Boolean, enabled: Boolean,
+internal fun XpTargetRow(app: XpModuleRepository.TargetApp, checked: Boolean, enabled: Boolean, updating: Boolean = false,
                          onToggle: (Boolean) -> Unit) {
-    ScopeAppRow(ScopeApp(app.packageName, app.label, app.versionName, app.iconKey), checked, enabled, onToggle = onToggle)
+    ScopeAppRow(ScopeApp(app.packageName, app.label, app.versionName, app.iconKey), checked, enabled,
+        updating = updating, onToggle = onToggle)
 }
 
 @Composable

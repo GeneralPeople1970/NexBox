@@ -30,21 +30,23 @@ internal fun FakeLocationActions(
     simulationEnabled: Boolean,
     enabled: Boolean,
     onApply: () -> Unit,
-    onDisable: () -> Unit,
+    onSecondary: () -> Unit,
+    secondaryLabel: String,
+    showSecondary: Boolean,
+    secondaryEnabled: Boolean = true,
     modifier: Modifier = Modifier,
     applyLabelOverride: String? = null
 ) {
     val applyLabel = applyLabelOverride ?: stringResource(
         if (simulationEnabled) R.string.location_update_position else R.string.location_enable_simulation
     )
-    val disableLabel = stringResource(R.string.location_disable_simulation)
     val miuix = usesMiuix()
     val labelStyle = if (miuix) MiuixActionLabelStyle else MaterialTheme.typography.labelLarge
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val widestLabel = maxOf(
         measurer.measure(AnnotatedString(applyLabel), labelStyle, softWrap = false, maxLines = 1).size.width,
-        measurer.measure(AnnotatedString(disableLabel), labelStyle, softWrap = false, maxLines = 1).size.width
+        measurer.measure(AnnotatedString(secondaryLabel), labelStyle, softWrap = false, maxLines = 1).size.width
     )
     val horizontalPadding = if (miuix) NexBoxSpacing.buttonHorizontalPadding else NexBoxSpacing.xxl
     val minimumButtonWidth = with(density) { widestLabel.toDp() } + horizontalPadding * 2
@@ -54,26 +56,26 @@ internal fun FakeLocationActions(
             Text(applyLabel, style = labelStyle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
-    val disable: @Composable (Modifier) -> Unit = { buttonModifier ->
-        OutlinedButton(onClick = onDisable, enabled = enabled,
+    val secondary: @Composable (Modifier) -> Unit = { buttonModifier ->
+        OutlinedButton(onClick = onSecondary, enabled = enabled && secondaryEnabled,
             modifier = buttonModifier) {
-            Text(disableLabel, style = labelStyle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text(secondaryLabel, style = labelStyle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
     }
     BoxWithConstraints(modifier) {
-        if (!simulationEnabled) {
+        if (!showSecondary) {
             apply(Modifier.fillMaxWidth())
         } else if ((maxWidth - NexBoxSpacing.sm) / 2 >= minimumButtonWidth) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
                 apply(Modifier.weight(1f).fillMaxHeight())
-                disable(Modifier.weight(1f).fillMaxHeight())
+                secondary(Modifier.weight(1f).fillMaxHeight())
             }
         } else {
             // Narrow windows and accessibility fonts get two full-width buttons, not wrapped labels.
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
                 apply(Modifier.fillMaxWidth())
-                disable(Modifier.fillMaxWidth())
+                secondary(Modifier.fillMaxWidth())
             }
         }
     }

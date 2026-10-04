@@ -48,7 +48,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.Icon
-import com.nexbox.app.ui.components.LinearProgressIndicator
+import com.nexbox.app.ui.components.NexBoxLoadingOverlay
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxEmptyState
 import com.nexbox.app.ui.components.NexBoxTopAppBar
@@ -198,9 +198,9 @@ private fun MediaPicker(
                 Text(stringResource(R.string.gallery_picker_selection_count, chosen.size, maximumSelection),
                     Modifier.padding(horizontal = NexBoxSpacing.screenPadding, vertical = NexBoxSpacing.sm))
             }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            NexBoxLoadingOverlay(loading = state.loading || validating, modifier = Modifier.fillMaxWidth().weight(1f)) {
                 when {
-                    state.loading || validating -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    state.loading && entries.isEmpty() -> Box(Modifier.fillMaxSize())
                     state.loadFailed || selectionFailed -> NexBoxEmptyState(message = stringResource(R.string.gallery_load_failed), action = {
                         TextButton(onClick = { selectionFailed = false; model.refresh() }) { Text(stringResource(R.string.nexbox_gallery_refresh)) }
                     })
@@ -211,7 +211,7 @@ private fun MediaPicker(
                         verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
                         items(entries, key = { it.id }) { entry ->
                             val checked = entry.id in selected
-                            val canSelect = !validating && (!multiple || checked || chosen.size < maximumSelection)
+                            val canSelect = !state.loading && !validating && (!multiple || checked || chosen.size < maximumSelection)
                             NexBoxCard(modifier = Modifier.alpha(if (canSelect) 1f else 0.45f).clickable(enabled = canSelect) {
                                 if (!multiple) choose(listOf(entry))
                                 else selected = ArrayList(selected.filter { it in entryIds }).apply {

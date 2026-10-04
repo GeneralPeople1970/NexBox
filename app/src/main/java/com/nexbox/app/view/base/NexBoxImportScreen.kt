@@ -8,17 +8,18 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nexbox.app.R
-import com.nexbox.app.ui.components.LinearProgressIndicator
+import com.nexbox.app.ui.components.CircularProgressIndicator
 import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
@@ -104,7 +105,7 @@ fun NexBoxImportScreen(state: NexBoxImportState, onCancelled: () -> Unit) {
             Text(stringResource(if (state.kind == NexBoxImportKind.MEDIA) R.string.nexbox_gallery_importing
                 else R.string.apk_install_importing), style = MaterialTheme.typography.titleMedium)
             if (state.importing) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(),
+                CircularProgressIndicator(modifier = Modifier.size(40.dp),
                     progress = { state.processed.toFloat() / state.uris.size.coerceAtLeast(1) })
                 Text(stringResource(R.string.appearance_import_progress, state.processed, state.uris.size),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
