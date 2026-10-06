@@ -99,10 +99,23 @@ class AppearanceRepository internal constructor(private val preferences: SharedP
         )
     }
 
+    /** Atomic host preference edit shared with Debug CLI; apply() cannot confirm disk persistence. */
+    fun update(change: (AppearanceSettings) -> AppearanceSettings): Boolean = synchronized(lock) {
+        val previous = mutableSettings.value
+        val next = change(previous)
+        if (next == previous) return@synchronized true
+        writePreference(edit = {
+            if (next.uiStyle != previous.uiStyle) putString(KEY_UI_STYLE, next.uiStyle.storedValue)
+            if (next.themeMode != previous.themeMode) putString(KEY_THEME_MODE, next.themeMode.storedValue)
+            if (next.liquidGlassEnabled != previous.liquidGlassEnabled) putBoolean(KEY_LIQUID_GLASS, next.liquidGlassEnabled)
+            if (next.predictiveBackEnabled != previous.predictiveBackEnabled) putBoolean(KEY_PREDICTIVE_BACK, next.predictiveBackEnabled)
+        }, update = { next })
+    }
+
     private fun writePreference(
         edit: SharedPreferences.Editor.() -> Unit,
         update: (AppearanceSettings) -> AppearanceSettings
-    ) {
+    ): Boolean {
         synchronized(lock) {
             val previous = mutableSettings.value
             try {
@@ -111,12 +124,13 @@ class AppearanceRepository internal constructor(private val preferences: SharedP
                 NexLog.e("Appearance", "action=save success=false", error)
                 mutableSettings.value = previous
                 mutableSaveErrors.tryEmit(Unit)
-                return
+                return false
             }
             // apply() has already updated the in-memory preference map, even when a listener is
             // scheduled for a later main-thread turn. A read failure must not discard known state.
             mutableSettings.value = readSnapshot()?.toAppearanceSettings() ?: update(previous)
             NexLog.i("Appearance", "action=save before=$previous after=${mutableSettings.value}")
+            return true
         }
     }
 

@@ -35,7 +35,7 @@ internal fun NexBoxChoiceRow(
     }
     val action = if (role == Role.Checkbox) Modifier.toggleable(selected, enabled = enabled, role = role) { onClick() }
         else Modifier.selectable(selected, enabled = enabled, role = role, onClick = onClick)
-    Surface(color = if (enabled && selected) readableContainer(colors.primaryContainer, colors.onPrimaryContainer)
+    Surface(color = if (enabled && selected) colors.primaryContainer
         else colors.surfaceContainerHigh,
         contentColor = foreground, shape = NexBoxShapes.choice, modifier = modifier.fillMaxWidth().then(action)) {
         Row(Modifier.heightIn(min = NexBoxSpacing.touchTarget)

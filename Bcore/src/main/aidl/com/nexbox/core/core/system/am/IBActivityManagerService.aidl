@@ -1,4 +1,3 @@
-// IBActivityManagerService.aidl
 package com.nexbox.core.core.system.am;
 
 import android.content.Intent;
@@ -15,8 +14,6 @@ import android.os.Bundle;
 import com.nexbox.core.entity.am.RunningAppProcessInfo;
 import com.nexbox.core.entity.am.PendingResultData;
 import com.nexbox.core.entity.am.RunningServiceInfo;
-
-// Declare any non-default types here with import statements
 
 interface IBActivityManagerService {
     AppConfig initProcess(String packageName, String processName, int userId);

@@ -43,10 +43,12 @@ class DiagnosticLogProvider : ContentProvider() {
         internal fun encodeConfiguration(configuration: LogConfiguration) = Bundle().apply {
             putBoolean("recording", configuration.settings.recordingEnabled)
             putBoolean("adb", configuration.settings.adbEnabled)
+            putBoolean("detailed", configuration.settings.detailedEnabled)
             putLong("epoch", configuration.epoch)
         }
         internal fun decodeConfiguration(bundle: Bundle) = LogConfiguration(
-            LogSettings(bundle.getBoolean("recording"), bundle.getBoolean("adb")), bundle.getLong("epoch")
+            LogSettings(bundle.getBoolean("recording"), bundle.getBoolean("adb"), bundle.getBoolean("detailed")),
+            bundle.getLong("epoch")
         )
         internal fun encode(event: PendingLog) = Bundle().apply {
             putInt("level", event.level.priority); putString("tag", event.tag)

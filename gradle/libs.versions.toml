@@ -34,7 +34,7 @@ compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 miuix = { module = "top.yukonga.miuix.kmp:miuix", version = "0.8.6" }
 shapes = { module = "io.github.kyant0:shapes", version = "1.2.0" }
 backdrop = { module = "io.github.kyant0:backdrop", version = "1.0.6" }
-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
+compose-material-icons-core = { group = "androidx.compose.material", name = "material-icons-core" }
 
 navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version = "2.8.2" }
 

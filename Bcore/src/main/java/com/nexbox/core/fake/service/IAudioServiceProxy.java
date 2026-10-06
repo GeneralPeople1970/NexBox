@@ -1,7 +1,6 @@
 package com.nexbox.core.fake.service;
 
 import android.content.Context;
-import android.media.AudioManager;
 import android.os.IBinder;
 import android.os.IInterface;
 
@@ -11,65 +10,46 @@ import black.android.os.BRServiceManager;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
-import com.nexbox.core.utils.Reflector;
 import com.nexbox.core.utils.Slog;
 
 
 public class IAudioServiceProxy extends BinderInvocationStub {
     public static final String TAG = "AudioServiceProxy";
+    private final IBinder platformBinder;
+    private IInterface platformService;
 
     public IAudioServiceProxy() {
-        super(BRServiceManager.get().getService(Context.AUDIO_SERVICE));
+        this(originalBinder());
+    }
+
+    private IAudioServiceProxy(IBinder binder) {
+        super(binder);
+        platformBinder = binder;
+    }
+
+    private static IBinder originalBinder() {
+        IBinder binder = BRServiceManager.get().getService(Context.AUDIO_SERVICE);
+        while (binder instanceof IAudioServiceProxy) binder = ((IAudioServiceProxy) binder).platformBinder;
+        return binder;
     }
 
     @Override
     protected Object getWho() {
-        IBinder binder = BRServiceManager.get().getService(Context.AUDIO_SERVICE);
-        if (binder == null) {
-            Slog.e(TAG, "Failed to get AUDIO_SERVICE binder");
+        if (platformBinder == null) {
+            Slog.w(TAG, "stage=unavailable reason=serviceMissing");
             return null;
         }
-        
-        try {
-            
-            Object iface = null;
-            
-            
+        if (platformService == null) {
             try {
-                iface = Reflector.on("android.media.IAudioService$Stub").call("asInterface", binder);
-            } catch (Exception e1) {
-                Slog.d(TAG, "Failed Android 16+ path, trying alternative: " + e1.getMessage());
-                
-                
-                try {
-                    iface = Reflector.on("android.media.IAudioService").call("asInterface", binder);
-                } catch (Exception e2) {
-                    Slog.d(TAG, "Failed alternative path: " + e2.getMessage());
-                    
-                    
-                    try {
-                        Class<?> stubClass = Class.forName("android.media.IAudioService$Stub");
-                        Method asInterfaceMethod = stubClass.getMethod("asInterface", IBinder.class);
-                        iface = asInterfaceMethod.invoke(null, binder);
-                    } catch (Exception e3) {
-                        Slog.e(TAG, "All reflection paths failed for IAudioService", e3);
-                        return null;
-                    }
-                }
+                platformService = (IInterface) Class.forName("android.media.IAudioService$Stub")
+                        .getMethod("asInterface", IBinder.class).invoke(null, platformBinder);
+                if (platformService == null) throw new IllegalStateException("Audio interface is null");
+                Slog.d(TAG, "stage=resolved interface=IAudioService");
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Audio service interface is unavailable", failure);
             }
-            
-            if (iface != null) {
-                Slog.d(TAG, "Successfully obtained IAudioService interface");
-                return (IInterface) iface;
-            } else {
-                Slog.e(TAG, "Reflection succeeded but returned null interface");
-                return null;
-            }
-            
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to get IAudioService interface", e);
-            return null;
         }
+        return platformService;
     }
 
     @Override

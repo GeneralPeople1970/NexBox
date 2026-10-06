@@ -16,6 +16,10 @@ import com.nexbox.core.utils.compat.BundleCompat;
 
 
 public class ProxyContentProvider extends ContentProvider {
+    public static final String METHOD_INIT_PROCESS = "nexbox.init_process";
+    public static final String KEY_CLIENT = "nexbox.client";
+    public static final String KEY_PID = "nexbox.pid";
+
     @Override
     public boolean onCreate() {
         return false;
@@ -24,15 +28,15 @@ public class ProxyContentProvider extends ContentProvider {
     @Nullable
     @Override
     public Bundle call(@NonNull String method, @Nullable String arg, @Nullable Bundle extras) {
-        if (method.equals("_Black_|_init_process_")) {
+        if (method.equals(METHOD_INIT_PROCESS)) {
             assert extras != null;
             extras.setClassLoader(AppConfig.class.getClassLoader());
             AppConfig appConfig = extras.getParcelable(AppConfig.KEY);
             NexBoxCore.currentActivityThread().initProcess(appConfig);
 
             Bundle bundle = new Bundle();
-            BundleCompat.putBinder(bundle, "_Black_|_client_", NexBoxCore.currentActivityThread());
-            bundle.putInt("_Black_|_pid_", android.os.Process.myPid());
+            BundleCompat.putBinder(bundle, KEY_CLIENT, NexBoxCore.currentActivityThread());
+            bundle.putInt(KEY_PID, android.os.Process.myPid());
             return bundle;
         }
         return super.call(method, arg, extras);

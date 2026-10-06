@@ -19,10 +19,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.MyLocation
+import com.nexbox.app.ui.icons.filled.ChevronRight
+import com.nexbox.app.ui.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.StarBorder
+import com.nexbox.app.ui.icons.outlined.StarBorder
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.nexbox.app.ui.components.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -65,9 +68,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import org.osmdroid.events.MapEventsReceiver
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
 import org.osmdroid.tileprovider.MapTileProviderBase
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
+import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import com.nexbox.app.R
@@ -76,6 +83,7 @@ import com.nexbox.app.data.HostLocationRepository
 import com.nexbox.app.data.HostLocationRepository.Companion.DEFAULT_LATITUDE as DEFAULT_LAT
 import com.nexbox.app.data.HostLocationRepository.Companion.DEFAULT_LONGITUDE as DEFAULT_LON
 import com.nexbox.app.data.MapTilePreferences
+import com.nexbox.app.data.MapViewportPreferences
 import com.nexbox.app.data.isValidWgs84Point
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.ui.components.NexBoxCard
@@ -175,6 +183,9 @@ private fun FakeLocationContent(
     val mapPreferences = remember(context.applicationContext) { MapTilePreferences(context) }
     var mapSettings by remember { mutableStateOf(mapPreferences.read()) }
     val mapSource = remember(mapSettings) { mapSettings.source() }
+    val viewportPreferences = remember(context.applicationContext) { MapViewportPreferences(context) }
+    var mapZoom by rememberSaveable { mutableDoubleStateOf(viewportPreferences.readZoom().coerceIn(0.0, mapSource.maxZoom.toDouble())) }
+    var bottomCardHeight by remember { mutableIntStateOf(0) }
     var showSourceDialog by rememberSaveable { mutableStateOf(false) }
     var savingSource by remember { mutableStateOf(false) }
     var sourceSaveFailed by remember { mutableStateOf(false) }
@@ -186,9 +197,14 @@ private fun FakeLocationContent(
     val mapView = remember(context, userId, packageName, expectedGeneration) {
         MapConfiguration.ensureConfigured(context)
         MapView(context).apply {
+            // AndroidView.onRelease owns final destruction; temporary detaches may be reused.
+            setDestroyMode(false)
             setTileSource(mapSource.asTileSource())
             setMultiTouchControls(true)
-            controller.setZoom(12.0)
+            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+            setMinZoomLevel(0.0)
+            setMaxZoomLevel(mapSource.maxZoom.toDouble())
+            controller.setZoom(mapZoom.coerceIn(minZoomLevel, maxZoomLevel))
             controller.setCenter(GeoPoint(latState.value, lonState.value))
         }
     }
@@ -299,7 +315,9 @@ private fun FakeLocationContent(
         reportedTileFailure = false
         mapUnavailable = false
         mapView.setTileSource(mapSource.asTileSource())
-        if (mapView.zoomLevelDouble > mapSource.maxZoom) mapView.controller.setZoom(mapSource.maxZoom.toDouble())
+        mapView.setMaxZoomLevel(mapSource.maxZoom.toDouble())
+        mapView.controller.setZoom(mapView.zoomLevelDouble.coerceIn(mapView.minZoomLevel, mapView.maxZoomLevel))
+        mapZoom = mapView.zoomLevelDouble
         mapView.invalidate()
         delay(10_000)
         if (!receivedTile) {
@@ -311,6 +329,22 @@ private fun FakeLocationContent(
     // 地图交互与生命周期转发。点击回调直接写状态持有者——它由 rememberSaveable
     // 保证跨重组稳定，不存在捕获陈旧值的问题。
     DisposableEffect(mapView, refreshLifecycle) {
+        val zoomHandler = Handler(Looper.getMainLooper())
+        val saveZoom = Runnable { viewportPreferences.saveZoom(mapZoom) }
+        fun persistZoom() {
+            zoomHandler.removeCallbacks(saveZoom)
+            viewportPreferences.saveZoom(mapZoom)
+        }
+        val zoomEvents = object : MapListener {
+            override fun onScroll(event: ScrollEvent): Boolean = false
+            override fun onZoom(event: ZoomEvent): Boolean {
+                mapZoom = event.zoomLevel
+                zoomHandler.removeCallbacks(saveZoom)
+                zoomHandler.postDelayed(saveZoom, 250L)
+                return false
+            }
+        }
+        mapView.addMapListener(zoomEvents)
         val events = MapEventsOverlay(object : MapEventsReceiver {
             override fun singleTapConfirmedHelper(point: GeoPoint): Boolean {
                 if (busy.value || restoring || !isValidWgs84Point(point.latitude, point.longitude)) return true
@@ -347,13 +381,20 @@ private fun FakeLocationContent(
                     mapView.onResume()
                     if (!busy.value) profileRefresh++
                 }
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_PAUSE -> {
+                    mapView.controller.stopAnimation(false)
+                    persistZoom()
+                    mapView.onPause()
+                }
                 else -> Unit
             }
         }
         refreshLifecycle.addObserver(observer)
 
         onDispose {
+            persistZoom()
+            zoomHandler.removeCallbacksAndMessages(null)
+            mapView.removeMapListener(zoomEvents)
             refreshLifecycle.removeObserver(observer)
             mapView.overlays.remove(events)
             mapView.overlays.remove(marker)
@@ -578,7 +619,10 @@ private fun FakeLocationContent(
             AndroidView(
                 factory = { mapView },
                 modifier = Modifier.fillMaxSize(),
-                onRelease = { it.onDetach() }
+                onRelease = {
+                    it.controller.stopAnimation(false)
+                    it.onDetach()
+                }
             )
 
             if (mapUnavailable) {
@@ -593,10 +637,22 @@ private fun FakeLocationContent(
                 }
             }
 
+            val cardHeight = with(LocalDensity.current) { bottomCardHeight.toDp() }
+            MapZoomControls(
+                canZoomIn = mapZoom < mapSource.maxZoom && !busy.value && !restoring,
+                canZoomOut = mapZoom > 0.0 && !busy.value && !restoring,
+                onZoomIn = { mapView.controller.zoomTo((mapView.zoomLevelDouble + 1.0).coerceIn(mapView.minZoomLevel, mapView.maxZoomLevel)) },
+                onZoomOut = { mapView.controller.zoomTo((mapView.zoomLevelDouble - 1.0).coerceIn(mapView.minZoomLevel, mapView.maxZoomLevel)) },
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .padding(end = NexBoxSpacing.screenPadding + NexBoxSpacing.cardPadding,
+                        bottom = cardHeight + NexBoxSpacing.sm)
+            )
+
             NexBoxCard(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .heightIn(max = maxHeight * 0.5f)
+                    .onSizeChanged { bottomCardHeight = it.height }
                     .padding(NexBoxSpacing.screenPadding)
             ) {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(NexBoxSpacing.cardPadding)) {

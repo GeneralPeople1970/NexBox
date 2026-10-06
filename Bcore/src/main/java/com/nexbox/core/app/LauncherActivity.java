@@ -45,9 +45,11 @@ public class LauncherActivity extends Activity {
             splash.putExtra(LauncherActivity.KEY_PKG, packageName);
             splash.putExtra(LauncherActivity.KEY_USER_ID, userId);
             NexBoxCore.getContext().startActivity(splash);
-            Slog.d(TAG, "LauncherActivity.launch() called for package: " + packageName);
+            Slog.i(TAG, "stage=requestDispatched package=" + packageName + " userId=" + userId
+                    + " startupComplete=unknown");
         } catch (Exception e) {
-            Slog.e(TAG, "Error in LauncherActivity.launch()", e);
+            Slog.e(TAG, "stage=requestRejected userId=" + userId, e);
+            throw new IllegalStateException("Launcher request was not dispatched", e);
         }
     }
 

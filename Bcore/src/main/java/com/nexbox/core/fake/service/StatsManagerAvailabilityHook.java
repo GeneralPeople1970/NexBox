@@ -39,7 +39,7 @@ public final class StatsManagerAvailabilityHook implements IInjectHook {
             binder.attachInterface(endpoint, "android.os.IStatsManagerService");
             unavailable = binder;
             BRServiceManager.get().sCache().put(SERVICE, binder);
-            Slog.i("StatsManagerAvailability", "capability=unavailable failure=StatsUnavailableException");
+            Slog.i("StatsManagerAvailability", "capability=unavailable reason=serviceMissing failureMode=StatsUnavailableException");
         } catch (ReflectiveOperationException failure) {
             Slog.w("StatsManagerAvailability", "StatsManager interface unavailable", failure);
         }

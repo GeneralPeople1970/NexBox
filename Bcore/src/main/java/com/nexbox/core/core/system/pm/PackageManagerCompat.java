@@ -19,6 +19,7 @@ import android.os.Build;
 import android.os.Bundle;
 
 import java.lang.reflect.Method;
+import java.util.Objects;
 
 import black.android.content.pm.BRApplicationInfoL;
 import black.android.content.pm.BRApplicationInfoN;
@@ -402,7 +403,8 @@ public class PackageManagerCompat {
 
         try {
             ApplicationInfo hostAi = request.installedApplication(ai.packageName);
-            if (hostAi == null || hostAi.splitSourceDirs == null || hostAi.splitSourceDirs.length == 0) {
+            if (hostAi == null || !Objects.equals(hostAi.sourceDir, ai.sourceDir)
+                    || hostAi.splitSourceDirs == null || hostAi.splitSourceDirs.length == 0) {
                 return;
             }
 

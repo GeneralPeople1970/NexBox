@@ -159,7 +159,12 @@ public class FileProvider extends ContentProvider {
                       String[] selectionArgs) {
         
         final File file = mStrategy.getFileForUri(uri);
-        return file.delete() ? 1 : 0;
+        try {
+            if (com.nexbox.core.media.NexBoxMediaStore.isSharedPath(file)) {
+                return com.nexbox.core.media.NexBoxMediaStore.deleteSharedPath(file);
+            }
+            return file.delete() ? 1 : 0;
+        } catch (java.io.IOException failure) { throw new IllegalStateException("Shared path deletion failed", failure); }
     }
 
     
@@ -169,6 +174,15 @@ public class FileProvider extends ContentProvider {
         
         final File file = mStrategy.getFileForUri(uri);
         final int fileMode = modeToMode(mode);
+        try {
+            if (com.nexbox.core.media.NexBoxMediaStore.isSharedPath(file)) {
+                return com.nexbox.core.media.NexBoxMediaStore.openSharedPath(file, fileMode);
+            }
+        } catch (java.io.IOException failure) {
+            FileNotFoundException unavailable = new FileNotFoundException("Shared file unavailable");
+            unavailable.initCause(failure);
+            throw unavailable;
+        }
         return ParcelFileDescriptor.open(file, fileMode);
     }
 

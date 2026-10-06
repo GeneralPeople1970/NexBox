@@ -90,6 +90,7 @@ import top.yukonga.miuix.kmp.basic.SwitchDefaults as MiuixSwitchDefaults
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
 import top.yukonga.miuix.kmp.extra.WindowBottomSheet
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
 
 /** Small, intentionally bounded Material-like facade; business screens do not depend on a skin. */
@@ -140,13 +141,23 @@ fun Text(
 }
 
 @Composable
-fun Icon(imageVector: ImageVector, contentDescription: String?, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
+fun Icon(
+    imageVector: ImageVector,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = if (usesMiuix()) MiuixLocalContentColor.current else LocalContentColor.current
+) {
     if (usesMiuix()) MiuixIcon(imageVector, contentDescription, modifier, tint)
     else androidx.compose.material3.Icon(imageVector, contentDescription, modifier, tint)
 }
 
 @Composable
-fun Icon(painter: Painter, contentDescription: String?, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
+fun Icon(
+    painter: Painter,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = if (usesMiuix()) MiuixLocalContentColor.current else LocalContentColor.current
+) {
     if (usesMiuix()) MiuixIcon(painter, contentDescription, modifier, tint)
     else androidx.compose.material3.Icon(painter, contentDescription, modifier, tint)
 }
@@ -169,12 +180,11 @@ fun Button(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean 
             return
         }
         val foreground = if (enabled) MaterialTheme.colorScheme.onPrimary else LocalNexBoxExtendedColors.current.disabledOnPrimary
-        val nativeColors = MiuixButtonDefaults.buttonColorsPrimary()
         MiuixButton(onClick, modifier, enabled = enabled, cornerRadius = NexBoxShapes.buttonRadius,
             minHeight = NexBoxSpacing.touchTarget,
             insideMargin = PaddingValues(horizontal = NexBoxSpacing.buttonHorizontalPadding, vertical = NexBoxSpacing.md),
             colors = MiuixButtonDefaults.buttonColors(
-                readableContainer(nativeColors.color, MaterialTheme.colorScheme.onPrimary), nativeColors.disabledColor)) {
+                MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))) {
             MiuixButtonLabel(foreground) { content() }
         }
     } else androidx.compose.material3.Button(onClick, modifier, enabled = enabled, content = content)
@@ -196,6 +206,29 @@ fun FilledTonalButton(onClick: () -> Unit, modifier: Modifier = Modifier, enable
     } else androidx.compose.material3.FilledTonalButton(onClick, modifier, enabled = enabled, content = content)
 }
 
+/** Destructive actions keep the existing secondary-button shape and a neutral surface. */
+@Composable
+fun DestructiveButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    if (usesMiuix()) {
+        if (LocalMiuixDialogButtonRole.current != null) {
+            MiuixDialogButton(MiuixDialogButtonRole.Destructive, onClick, modifier, enabled, content)
+            return
+        }
+        val foreground = if (enabled) scheme.error else LocalNexBoxExtendedColors.current.disabledContent
+        MiuixButton(onClick, modifier, enabled = enabled, cornerRadius = NexBoxShapes.buttonRadius,
+            minHeight = NexBoxSpacing.touchTarget,
+            insideMargin = PaddingValues(horizontal = NexBoxSpacing.buttonHorizontalPadding, vertical = NexBoxSpacing.md),
+            colors = MiuixButtonDefaults.buttonColors(MiuixTheme.colorScheme.secondaryVariant)) {
+            MiuixButtonLabel(foreground) { content() }
+        }
+    } else androidx.compose.material3.FilledTonalButton(onClick, modifier, enabled = enabled,
+        colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+            containerColor = scheme.surfaceContainerHighest,
+            contentColor = scheme.error
+        ), content = content)
+}
+
 @Composable
 fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
     if (usesMiuix()) {
@@ -211,7 +244,7 @@ fun TextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Bool
             return
         }
         val scheme = MaterialTheme.colorScheme
-        val foreground = if (enabled) readableContent(readableContent(scheme.primary, scheme.background), scheme.surfaceContainerHigh)
+        val foreground = if (enabled) scheme.primary
             else LocalNexBoxExtendedColors.current.disabledContent
         // Miuix TextButton only takes a String; Button retains arbitrary icons/label slots.
         MiuixButton(onClick, modifier, enabled = enabled, minWidth = NexBoxSpacing.touchTarget,
@@ -258,7 +291,7 @@ fun Switch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: Mo
                 disabledUncheckedThumbColor = if (dark) Color(0x40FFFFFF) else Color(0xCCFFFFFF),
                 checkedTrackColor = scheme.primary,
                 uncheckedTrackColor = if (dark) Color(0x33FFFFFF) else Color(0x19000000),
-                disabledCheckedTrackColor = if (dark) Color(0x4D277AF7) else Color(0x4D3482FF),
+                disabledCheckedTrackColor = scheme.primary.copy(alpha = 0.3f),
                 disabledUncheckedTrackColor = if (dark) Color(0x21FFFFFF) else Color(0x0D000000)
             ))
     } else androidx.compose.material3.Switch(checked, onCheckedChange, modifier, enabled = enabled)
@@ -506,7 +539,10 @@ fun ModalBottomSheet(
     if (usesMiuix()) {
         val show = remember { mutableStateOf(true) }
         WindowBottomSheet(show = show, modifier = modifier, onDismissRequest = onDismissRequest) {
-            CompositionLocalProvider(LocalGlassAllowed provides false) { Column(content = content) }
+            // WindowBottomSheet paints its background without supplying a content color.
+            CompositionLocalProvider(LocalGlassAllowed provides false) {
+                NexBoxContentColor(MiuixTheme.colorScheme.onBackground) { Column(content = content) }
+            }
         }
     } else {
         // 与 Miuix 分支同理：底部弹窗渲染在独立窗口，采样不到主窗口背景。
@@ -546,8 +582,7 @@ fun PrimaryTabRow(selectedTabIndex: Int, modifier: Modifier = Modifier, tabs: @C
 fun Tab(selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, text: (@Composable () -> Unit)? = null) {
     if (usesMiuix()) {
         val scope = LocalMiuixTabRowScope.current
-        val container = if (selected && enabled) readableContainer(MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.onPrimaryContainer) else Color.Transparent
+        val container = if (selected && enabled) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
         val content = when {
             !enabled -> LocalNexBoxExtendedColors.current.disabledContent
             selected -> MaterialTheme.colorScheme.onPrimaryContainer

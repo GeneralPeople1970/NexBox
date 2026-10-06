@@ -94,6 +94,10 @@ public interface ActivityThread {
     void performNewIntents(IBinder IBinder0, List List1);
 
     @BMethod
+    void handleNewIntent(@BParamClassName("android.app.ActivityThread$ActivityClientRecord") Object record,
+                         List intents);
+
+    @BMethod
     void sendActivityResult(IBinder IBinder0, String String1, int int2, int int3, Intent Intent4);
 
     @BClassName("android.app.ActivityThread$CreateServiceData")

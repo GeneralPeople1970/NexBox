@@ -1,7 +1,5 @@
-// IBNotificationManagerService.aidl
 package com.nexbox.core.core.system.notification;
 
-// Declare any non-default types here with import statements
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;

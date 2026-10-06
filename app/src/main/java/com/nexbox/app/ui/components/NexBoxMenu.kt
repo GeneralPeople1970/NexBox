@@ -8,7 +8,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ChevronRight
+import com.nexbox.app.ui.icons.filled.ChevronRight
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
@@ -49,8 +49,10 @@ fun NexBoxMenuPopup(
         WindowListPopup(show = show, alignment = PopupPositionProvider.Align.End,
             onDismissRequest = { show.value = false }) {
             val dismiss = LocalWindowListPopupState.current
-            Box(groupModifier, propagateMinConstraints = true) {
-                ListPopupColumn { content { show.value = false; dismiss() } }
+            NexBoxContentColor(MiuixTheme.colorScheme.onSurfaceContainer) {
+                Box(groupModifier, propagateMinConstraints = true) {
+                    ListPopupColumn { content { show.value = false; dismiss() } }
+                }
             }
         }
     } else {
@@ -76,6 +78,8 @@ fun NexBoxMenuEntry(
     val activate = { if (enabled) onClick() }
     val entryRole = if (checked == null) Role.Button else if (toggle) Role.Checkbox else Role.RadioButton
     if (usesMiuix()) {
+        val foreground = if (enabled) MiuixTheme.colorScheme.onSurfaceContainer
+            else MiuixTheme.colorScheme.onSurfaceVariantSummary
         val interaction = when {
             checked == null -> Modifier.clickable(enabled = enabled, role = entryRole, onClick = activate)
             toggle -> Modifier.toggleable(checked, enabled = enabled, role = entryRole) { activate() }
@@ -87,16 +91,19 @@ fun NexBoxMenuEntry(
             Box(Modifier.clearAndSetSemantics {}.focusProperties { canFocus = false }, propagateMinConstraints = true) {
                 if (icon != null) {
                     SpinnerItemImpl(
-                        entry = SpinnerEntry(icon = { Icon(icon, null, it) }, title = label),
+                        // SpinnerItemImpl colors its text but does not provide the icon slot's tint.
+                        entry = SpinnerEntry(icon = { Icon(icon, null, it, tint = foreground) }, title = label),
                         entryCount = count, isSelected = false, index = index,
                         spinnerColors = SpinnerDefaults.spinnerColors(
-                            contentColor = if (enabled) MiuixTheme.colorScheme.onSurfaceContainer
-                                else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            contentColor = foreground
                         ), onSelectedIndexChange = { activate() }
                     )
                 } else {
                     DropdownImpl(text = label, optionSize = count, isSelected = checked == true, index = index,
-                        dropdownColors = DropdownDefaults.dropdownColors(), onSelectedIndexChange = { activate() })
+                        dropdownColors = DropdownDefaults.dropdownColors(
+                            contentColor = foreground,
+                            selectedContentColor = if (enabled) MiuixTheme.colorScheme.primary else foreground
+                        ), onSelectedIndexChange = { activate() })
                 }
             }
         }

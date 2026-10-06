@@ -3,8 +3,8 @@ package com.nexbox.app.view.spoof
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SimCard
-import androidx.compose.material.icons.filled.Shuffle
+import com.nexbox.app.ui.icons.filled.SimCard
+import com.nexbox.app.ui.icons.filled.Shuffle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue

@@ -5,6 +5,7 @@ import com.nexbox.core.utils.Slog;
 import android.text.TextUtils;
 
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
@@ -118,8 +119,8 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         if (methodHook == null || !methodHook.isEnable()) {
             try {
                 return method.invoke(mBase, args);
-            } catch (Throwable e) {
-                throw e.getCause();
+            } catch (InvocationTargetException e) {
+                throw e.getCause() == null ? e : e.getCause();
             }
         }
 

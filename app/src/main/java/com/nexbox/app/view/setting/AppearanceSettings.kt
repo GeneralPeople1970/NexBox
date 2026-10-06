@@ -3,10 +3,10 @@ package com.nexbox.app.view.setting
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BlurOn
+import com.nexbox.app.ui.icons.filled.BlurOn
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Brightness6
-import androidx.compose.material.icons.filled.Palette
+import com.nexbox.app.ui.icons.filled.Brightness6
+import com.nexbox.app.ui.icons.filled.Palette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember

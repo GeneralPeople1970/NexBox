@@ -51,6 +51,7 @@ import com.nexbox.app.ui.components.NexBoxTopAppBar
 import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
+import com.nexbox.app.ui.components.DestructiveButton
 import com.nexbox.app.ui.components.Surface
 import com.nexbox.app.ui.theme.NexBoxAlpha
 import com.nexbox.app.ui.theme.NexBoxAppearanceHost
@@ -142,7 +143,7 @@ private fun GalleryPreviewContent(entry: NexBoxMediaEntry?, busy: Boolean, onBac
     if (confirmDelete && entry != null) AlertDialog(
         onDismissRequest = { confirmDelete = false }, title = { Text(stringResource(R.string.nexbox_gallery_delete)) },
         text = { Text(stringResource(R.string.gallery_delete_message)) },
-        confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text(stringResource(R.string.nexbox_gallery_delete)) } },
+        confirmButton = { DestructiveButton(onClick = { confirmDelete = false; onDelete() }) { Text(stringResource(R.string.nexbox_gallery_delete)) } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } })
 }
 

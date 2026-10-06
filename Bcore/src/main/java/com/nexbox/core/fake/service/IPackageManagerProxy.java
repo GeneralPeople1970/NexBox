@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.os.Binder;
 import android.os.Build;
 
 import java.lang.reflect.Method;
@@ -39,6 +40,8 @@ import com.nexbox.core.media.NexBoxMediaContract;
 import com.nexbox.core.utils.MethodParameterUtils;
 import com.nexbox.core.utils.Reflector;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.TextInputDiagnostics;
+import com.nexbox.core.utils.TextInputDiagnostics.Component;
 import com.nexbox.core.utils.compat.BuildCompat;
 import com.nexbox.core.utils.compat.ParceledListSliceCompat;
 
@@ -53,6 +56,41 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         } catch (java.lang.reflect.InvocationTargetException failure) {
             throw failure.getCause() == null ? failure : failure.getCause();
         }
+    }
+
+    private static Object querySystemTextUi(Object who, Method method, Object[] args) throws Throwable {
+        String packageName = args != null && args.length > 0 && args[0] instanceof String ? (String) args[0] : null;
+        String route = SystemTextMenuPolicy.EDITOR_PACKAGE.equals(packageName) ? "ROM_EDITOR" : "ROM_CLIPBOARD_UI";
+        int userIndex = SystemTextMenuPolicy.androidUserIndex(method);
+        if (args == null || args.length != method.getParameterTypes().length
+                || userIndex < 0 || NexBoxCore.getHostUserId() < 0
+                || !SystemTextMenuPolicy.isTextUiPackage(packageName)) {
+            TextInputDiagnostics.state(Component.NATIVE_MENU, method.getName(),
+                    "route=" + route + " available=false reason=unsupportedSignature");
+            return null;
+        }
+        return TextInputDiagnostics.call(Component.NATIVE_MENU, method.getName(), "route=" + route, () -> {
+            Object[] request = args.clone();
+            request[userIndex] = NexBoxCore.getHostUserId();
+            Object result;
+            long identity = Binder.clearCallingIdentity();
+            try {
+                result = invokeOriginal(who, method, request);
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+            ApplicationInfo info = result instanceof ApplicationInfo ? (ApplicationInfo) result
+                    : result instanceof PackageInfo ? ((PackageInfo) result).applicationInfo : null;
+            boolean allowed = info != null && packageName.equals(info.packageName)
+                    && SystemTextMenuPolicy.isSystemTextUi(info.packageName, info.flags);
+            TextInputDiagnostics.state(Component.NATIVE_MENU, method.getName(),
+                    "route=" + route + " available=" + allowed + " reason="
+                            + (info == null ? "packageMissing" : allowed ? "systemPackage" : "notSystemPackage"));
+            // MIUI loads FloatingActionModeHelper from com.miuix.editor, and creates a
+            // com.miui.phrase context for its clipboard dialog. Preserve their real
+            // code/resources; component routing and system permission checks stay intact.
+            return allowed ? result : null;
+        });
     }
 
     @ProxyMethod("getPackageInstaller")
@@ -377,7 +415,10 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             }
 
             if (com.nexbox.core.core.GmsCompat.isCorePackage(packageName)) return null;
-            
+            if (SystemTextMenuPolicy.isTextUiPackage(packageName)) {
+                return querySystemTextUi(who, method, args);
+            }
+
             if (AppSystemEnv.isOpenPackage(packageName)) {
                 MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
                 return method.invoke(who, args);
@@ -521,6 +562,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 return applicationInfo;
             }
             if (com.nexbox.core.core.GmsCompat.isCorePackage(packageName)) return null;
+            if (SystemTextMenuPolicy.isTextUiPackage(packageName)) {
+                return querySystemTextUi(who, method, args);
+            }
             if (AppSystemEnv.isOpenPackage(packageName)) {
                 MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
                 return method.invoke(who, args);
@@ -711,26 +755,22 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
-            
-            
+
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "ShouldShowRequestPermissionRationale: Not showing rationale for audio permission: " + permission);
                 return false;
             }
 
-            
             if (isStorageOrMediaPermission(permission)) {
                 Slog.d(TAG, "ShouldShowRequestPermissionRationale: Not showing rationale for storage/media permission: " + permission);
                 return false;
             }
-            
-            
+
             if (isNotificationOrXiaomiPermission(permission)) {
                 Slog.d(TAG, "ShouldShowRequestPermissionRationale: Not showing rationale for notification/Xiaomi permission: " + permission);
                 return false;
             }
-            
-            
+
             return method.invoke(who, args);
         }
     }

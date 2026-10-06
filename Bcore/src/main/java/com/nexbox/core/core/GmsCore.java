@@ -59,6 +59,17 @@ public class GmsCore {
         return GOOGLE_APP.contains(str) || GOOGLE_SERVICE.contains(str);
     }
 
+    /** Controlled environment batches omit unrelated optional Google applications. */
+    public static List<String> environmentInstallPackages() {
+        Set<String> packages = new LinkedHashSet<>();
+        packages.add(GSF_PKG);
+        packages.add("com.google.android.gsf.login");
+        packages.add(GMS_PKG);
+        packages.add(VENDING_PKG);
+        packages.addAll(new TreeSet<>(GOOGLE_SERVICE));
+        return new ArrayList<>(packages);
+    }
+
     private static final class InstalledComponent {
         final String packageName;
         final int userId;

@@ -6,6 +6,8 @@ import android.content.pm.ActivityInfo;
 import android.os.Binder;
 import android.os.IBinder;
 
+import java.util.UUID;
+
 import com.nexbox.core.core.system.ProcessRecord;
 
 
@@ -16,8 +18,11 @@ public class ActivityRecord extends Binder {
     public IBinder resultTo;
     public ActivityInfo info;
     public ComponentName component;
+    public ComponentName proxyComponent;
     public Intent intent;
     public int userId;
+    public long userGeneration;
+    public final String activityIdentity = "nexbox-activity:" + UUID.randomUUID();
     public boolean finished;
     public ProcessRecord processRecord;
 

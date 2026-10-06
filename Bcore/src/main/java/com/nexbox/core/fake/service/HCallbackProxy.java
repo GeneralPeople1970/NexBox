@@ -35,6 +35,7 @@ import com.nexbox.core.fake.hook.IInjectHook;
 import com.nexbox.core.proxy.ProxyManifest;
 import com.nexbox.core.proxy.record.ProxyActivityRecord;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.ActivityIntentLog;
 import com.nexbox.core.utils.compat.BuildCompat;
 
 
@@ -157,22 +158,25 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
 
                 intent.setExtrasClassLoader(this.getClass().getClassLoader());
                 // A login/deep-link request is not interchangeable with the package launcher.
-                ProxyActivityRecord.saveStub(intent, stubRecord.mTarget, stubRecord.mActivityInfo, stubRecord.mActivityRecord, stubRecord.mUserId);
+                ProxyActivityRecord.saveStub(intent, stubRecord.mTarget, stubRecord.mActivityInfo,
+                        stubRecord.mActivityRecord, stubRecord.mUserId,
+                        stubRecord.mUserGeneration, stubRecord.mActivityIdentity);
                 LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
                 launchActivityItemContext._set_mIntent(intent);
                 launchActivityItemContext._set_mInfo(activityInfo);
                 return true;
             }
             
+            if (stubRecord.mUserId != BActivityThread.getUserId()
+                    || (stubRecord.mUserGeneration > 0 && stubRecord.mUserGeneration
+                    != BActivityThread.getAppConfig().userGeneration)
+                    || !activityInfo.packageName.equals(BActivityThread.getAppPackageName())) {
+                throw new SecurityException("Activity launch belongs to another virtual process");
+            }
             if (!BActivityThread.currentActivityThread().isInit()) {
                 BActivityThread.currentActivityThread().bindApplication(activityInfo.packageName,
                         activityInfo.processName);
                 return true;
-            }
-
-            if (stubRecord.mUserId != BActivityThread.getUserId()
-                    || !activityInfo.packageName.equals(BActivityThread.getAppPackageName())) {
-                throw new SecurityException("Activity launch belongs to another virtual process");
             }
             if (stubRecord.mTarget == null) throw new IllegalArgumentException("Missing target activity intent");
             stubRecord.mTarget.setExtrasClassLoader(BActivityThread.getApplication().getClassLoader());
@@ -197,6 +201,8 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
 
                 checkActivityClient();
             }
+            ActivityIntentLog.log("launchRestored", stubRecord.mTarget, stubRecord.mUserId,
+                    stubRecord.mUserGeneration, true, "package=" + activityInfo.packageName);
         }
         return false;
     }

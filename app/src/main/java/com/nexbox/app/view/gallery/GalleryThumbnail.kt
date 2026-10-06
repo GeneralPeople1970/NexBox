@@ -7,7 +7,10 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Size
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -16,9 +19,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -31,6 +37,10 @@ import coil.fetch.Fetcher
 import coil.request.ImageRequest
 import coil.request.Options
 import coil.size.Scale
+import com.nexbox.app.ui.components.Icon
+import com.nexbox.app.ui.theme.NexBoxAlpha
+import com.nexbox.app.ui.theme.NexBoxShapes
+import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.data.withMediaCancellationSignal
 import com.nexbox.core.media.NexBoxMediaEntry
@@ -103,6 +113,21 @@ internal fun GalleryThumbnail(entry: NexBoxMediaEntry, modifier: Modifier) {
                 })
         }
     }
+}
+
+@Composable
+internal fun GalleryThumbnailBadge(
+    icon: ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    size: Dp = NexBoxSpacing.xxl
+) {
+    val colors = MaterialTheme.colorScheme
+    val background = if (selected) colors.primary else colors.scrim.copy(alpha = NexBoxAlpha.mediaBadgeScrim)
+    val foreground = if (selected) colors.onPrimary else Color.White
+    Icon(icon, contentDescription,
+        modifier.background(background, NexBoxShapes.pill).size(size), tint = foreground)
 }
 
 internal data class GalleryFileVersion(

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -29,7 +30,7 @@ import com.kyant.shapes.RoundedRectangle
 import com.nexbox.app.ui.theme.LocalNexBoxDarkTheme
 import com.nexbox.core.utils.compat.SystemPropertiesCompat
 
-internal enum class MiuixDialogButtonRole { Primary, Secondary }
+internal enum class MiuixDialogButtonRole { Primary, Secondary, Destructive }
 
 internal val LocalMiuixDialogButtonRole = staticCompositionLocalOf<MiuixDialogButtonRole?> { null }
 
@@ -44,9 +45,10 @@ internal fun MiuixDialogButton(
 ) {
     val dark = LocalNexBoxDarkTheme.current
     val primary = role == MiuixDialogButtonRole.Primary
+    val colors = MaterialTheme.colorScheme
     val background = when {
-        primary && enabled -> Color(0xFF3482FF)
-        primary -> Color(0xFF3482FF).copy(alpha = if (dark) 0.2f else 0.1f)
+        primary && enabled -> colors.primary
+        primary -> colors.primary.copy(alpha = if (dark) 0.2f else 0.1f)
         dark -> Color(0x26FFFFFF)
         else -> Color(0x0F000000)
     }
@@ -54,6 +56,7 @@ internal fun MiuixDialogButton(
         primary && !dark -> Color.White
         !enabled && dark -> Color(0x4DFFFFFF)
         !enabled -> Color(0x4D000000)
+        role == MiuixDialogButtonRole.Destructive -> colors.error
         primary -> Color(0xE6FFFFFF)
         dark -> Color(0xB3FFFFFF)
         else -> Color(0xCC000000)

@@ -136,15 +136,14 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
                 TreeSet<String> targets = new TreeSet<>();
                 for (String target : scope) {
                     XposedConfigState.requirePackage(target);
-                    // An update may narrow staticScope. Always allow users to turn an old config off.
-                    if (enabled && module.staticScope && !module.recommendedScope.contains(target)) return result;
                     PackageInfo targetInfo = BPackageManagerService.get().getInstalledPackageSnapshot(target, userId);
-                    if (NexBoxCore.getHostPkg().equals(target) || targetInfo == null) return result;
-                    // Module UIs use the libxposed service, never injection into themselves/other modules.
-                    // A disabled legacy config may still contain such entries; allow turning it off.
-                    if (XposedModuleInspector.isCandidate(targetInfo)) {
+                    if (NexBoxCore.getHostPkg().equals(target) || "com.nexbox.gallery".equals(target) || targetInfo == null) return result;
+                    boolean targetIsModule = XposedModuleInspector.isCandidate(targetInfo);
+                    if (!XposedModulePolicy.allowsTarget(modulePackage, target, targetIsModule,
+                            module.staticScope, module.recommendedScope)) {
+                        // A narrowed declaration must still allow disabling a previously saved config.
                         if (enabled) return result;
-                        continue;
+                        if (targetIsModule || modulePackage.equals(target)) continue;
                     }
                     targets.add(target);
                 }
@@ -193,8 +192,7 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
                 if (user == null || user.createTime != generation) return targets;
                 for (String target : affected) {
                     PackageInfo info = BPackageManagerService.get().getInstalledPackageSnapshot(target, userId);
-                    if (info != null && !NexBoxCore.getHostPkg().equals(target) && !"com.nexbox.gallery".equals(target)
-                            && !XposedModuleInspector.isCandidate(info)) targets.add(target);
+                    if (info != null && !NexBoxCore.getHostPkg().equals(target) && !"com.nexbox.gallery".equals(target)) targets.add(target);
                 }
                 if (targets.isEmpty()) return targets;
                 if (BProcessManagerService.get().stopPackagesIfMatches(targets, userId, generation)) {
@@ -266,7 +264,8 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
         }
         PackageInfo target = BPackageManagerService.get()
                 .getInstalledPackageSnapshot(process.getPackageName(), process.userId);
-        if (target == null || XposedModuleInspector.isCandidate(target)) {
+        if (target == null || NexBoxCore.getHostPkg().equals(process.getPackageName())
+                || "com.nexbox.gallery".equals(process.getPackageName())) {
             // Enforce even for configurations saved by an older version of the manager.
             synchronized (reportLock) { issuedModules.remove(process.pid); }
             return Collections.emptyList();
@@ -279,7 +278,8 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
             PackageInfo info = BPackageManagerService.get().getInstalledPackageSnapshot(entry.getKey(), process.userId);
             if (info == null) continue; // No user-0 or host fallback, even during uninstall races.
             InstalledModule module = XposedModuleInspector.inspect(info, process.userId);
-            if (module.staticScope && !module.recommendedScope.contains(process.getPackageName())) continue;
+            if (!XposedModulePolicy.allowsTarget(module.packageName, process.getPackageName(),
+                    XposedModuleInspector.isCandidate(target), module.staticScope, module.recommendedScope)) continue;
             applySelection(module, entry.getValue(), state);
             result.add(module);
             issued.put(module.packageName, new IssuedModuleState(process.userId, module.packageName,

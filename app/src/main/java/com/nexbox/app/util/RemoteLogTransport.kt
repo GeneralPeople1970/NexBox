@@ -59,7 +59,7 @@ internal class RemoteLogTransport(
                 repeat(4) {
                     val batch = queue.peek(DiagnosticLogProvider.MAX_BATCH)
                     if (batch.isEmpty()) return@withoutLogging
-                    val eligible = batch.filter { it.epoch == configuration.epoch && configuration.enabled }
+                    val eligible = batch.filter { it.epoch == configuration.epoch && configuration.accepts(it.level) }
                     if (eligible.isNotEmpty()) {
                         val extras = Bundle().apply { putParcelableArrayList("events", ArrayList(eligible.map(DiagnosticLogProvider::encode))) }
                         val response = checkNotNull(resolver.call(uri, "append", null, extras))

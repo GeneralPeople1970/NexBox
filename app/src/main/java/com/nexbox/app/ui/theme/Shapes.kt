@@ -106,6 +106,9 @@ object NexBoxAlpha {
     /** 全屏媒体作为玻璃底图时的淡化程度（相册预览页）。 */
     const val mediaBackdrop = 0.24f
 
+    /** 照片不遵循主题明暗，用深色托底保证白色徽标在亮图上仍可见。 */
+    const val mediaBadgeScrim = 0.60f
+
     /** 禁用态前景的通用不透明度，用于 Material 侧替代 Miuix 的 disabled 角色。 */
     const val disabled = 0.38f
 

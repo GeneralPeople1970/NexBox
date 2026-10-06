@@ -4,6 +4,7 @@ import com.nexbox.app.bean.GmsBean
 import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.GmsRepository
 import com.nexbox.app.data.UsersRepository
+import com.nexbox.app.data.UserIdentityResolver
 import com.nexbox.app.debug.DebugCommandTargets.groupTarget
 import com.nexbox.core.NexBoxCore
 import org.json.JSONArray
@@ -18,7 +19,7 @@ internal class DebugGmsCommands {
 
     fun gmsInstall(payload: JSONObject): JSONObject {
         return synchronized(UsersRepository.mutationLock) {
-            val owner = groupTarget(payload, destructive = false)
+            val owner = groupTarget(payload, destructive = true)
             val success = gms.installGms(owner.userId)
             gmsState(owner).put("success", success)
         }
@@ -40,11 +41,16 @@ internal class DebugGmsCommands {
         }
     }
 
-    private fun gmsState(target: CloneTarget): JSONObject = JSONObject()
-        .put("userId", target.userId).put("createTime", target.createTime)
-        .put("installed", NexBoxCore.get().isInstallGms(target.userId))
-        .put("hasTraces", NexBoxCore.get().hasGmsTraces(target.userId))
+    private fun gmsState(target: CloneTarget): JSONObject {
+        UserIdentityResolver.validateTarget(target)
+        val result = JSONObject().put("userId", target.userId).put("createTime", target.createTime)
+            .put("installed", NexBoxCore.get().isInstallGms(target.userId))
+            .put("hasTraces", NexBoxCore.get().hasGmsTraces(target.userId))
+        UserIdentityResolver.validateTarget(target)
+        return result
+    }
 
     private fun GmsBean.toJson(): JSONObject = JSONObject()
-        .put("userId", userId).put("name", userName).put("installed", isInstalled).put("hasTraces", hasTraces)
+        .put("userId", userId).put("createTime", createTime).put("name", userName)
+        .put("installed", isInstalled).put("hasTraces", hasTraces)
 }

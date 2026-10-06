@@ -13,11 +13,15 @@ import com.nexbox.app.data.CloneTarget
 import com.nexbox.app.data.UserIdentityResolver
 import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.data.prepareCloneSource
+import com.nexbox.app.data.sortHostApps as sortPickerApps
+import com.nexbox.app.data.filterHostApps
 import com.nexbox.app.debug.DebugCommandJson.jsonArray
 import com.nexbox.app.debug.DebugCommandJson.requiredPackage
 import com.nexbox.app.debug.DebugCommandTargets.guardedTarget
 import com.nexbox.app.debug.DebugCommandTargets.target
 import com.nexbox.app.util.AppListPermission
+import com.nexbox.app.util.LogPrivacy
+import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -25,6 +29,22 @@ import org.json.JSONObject
 
 internal class DebugAppsCommands(private val context: Context) {
     private val apps = AppsRepository()
+
+    @Suppress("DEPRECATION")
+    fun syncHostSources(): JSONObject {
+        val receipt = apps.syncHostSources()
+        val packages = receipt.getParcelableArrayList<android.os.Bundle>("packages").orEmpty()
+        return JSONObject().put("success", receipt.getBoolean("success"))
+            .put("updated", receipt.getInt("updated")).put("failed", receipt.getInt("failed"))
+            .put("scope", "shared_host_sources").put("dataRetained", true)
+            .put("packages", JSONArray().apply { packages.forEach { entry ->
+                put(JSONObject().put("packageName", entry.getString("packageName"))
+                    .put("status", entry.getString("status"))
+                    .put("sourceAvailable", entry.getBoolean("sourceAvailable"))
+                    .put("versionCode", if (entry.containsKey("versionCode")) entry.getLong("versionCode") else JSONObject.NULL)
+                    .put("reason", entry.getString("reason")?.let(LogPrivacy::clean) ?: JSONObject.NULL))
+            } })
+    }
 
     fun hostApps(payload: JSONObject): JSONObject {
         AppListPermission.requireHostAccess(context)
@@ -35,6 +55,7 @@ internal class DebugAppsCommands(private val context: Context) {
             apps.getInstalledAppList(user.id).filter { it.isInstalled }.forEach {
                 installedBy.getOrPut(it.packageName) { mutableListOf() }.add(user.id)
             }
+            UserIdentityResolver.validateTarget(CloneTarget(user.id, user.createTime))
         }
         return JSONObject().put("apps", JSONArray().apply {
             preview.forEach { put(hostAppJson(it).put("installedUserIds", jsonArray(installedBy[it.packageName].orEmpty()))) }
@@ -42,11 +63,13 @@ internal class DebugAppsCommands(private val context: Context) {
     }
 
     fun cloneApps(payload: JSONObject): JSONObject {
+        require(!payload.has("createTime") || payload.has("userId")) { "createTime requires userId" }
         val groups = if (payload.has("userId")) listOf(target(payload, destructive = false))
         else UsersRepository.cloneGroups().map { CloneTarget(it.id, it.createTime) }
         return JSONObject().put("groups", JSONArray().apply {
             groups.forEach { owner ->
                 val appsForUser = runBlocking(Dispatchers.IO) { apps.getVmInstallList(owner) }
+                UserIdentityResolver.validateTarget(owner)
                 val selected = sortCloneApps(appsForUser, payload)
                 put(JSONObject().put("userId", owner.userId).put("createTime", owner.createTime)
                     .put("apps", JSONArray().apply { selected.forEach { put(appJson(it)) } })
@@ -56,16 +79,17 @@ internal class DebugAppsCommands(private val context: Context) {
     }
 
     fun cloneCheck(payload: JSONObject): JSONObject {
+        require(!payload.has("createTime") || payload.has("userId")) { "createTime requires userId" }
+        val owner = if (payload.has("userId")) target(payload, destructive = false) else null
         val fromHost = payload.optBoolean("fromHost", !payload.has("path") && payload.has("packageName"))
+        require(payload.has("path") != payload.has("packageName")) { "Supply exactly one of path or packageName" }
+        require(fromHost == payload.has("packageName")) { "fromHost must match the supplied source" }
         val sourceValue = payload.optString(if (fromHost) "packageName" else "path").trim()
         require(sourceValue.isNotEmpty()) { "path or packageName is required" }
         val source = prepareCloneSource(sourceValue)
         return source.use {
+            require(it.fromInstalledPackage == fromHost) { "Source does not match the requested source type" }
             val options = synchronized(UsersRepository.mutationLock) { CloneInstallCoordinator.availableGroups(it) }
-            val rawTargetId = if (payload.has("userId")) payload.getInt("userId") else null
-            val targetGeneration = rawTargetId?.let { userId ->
-                payload.optLong("createTime", UserIdentityResolver.captureTarget(userId).createTime)
-            }
             val result = JSONObject().put("packageName", it.packageName).put("fromHost", fromHost)
                 .put("fromInstalledPackage", it.fromInstalledPackage)
                 .put("groupCount", options.groupCount)
@@ -73,11 +97,10 @@ internal class DebugAppsCommands(private val context: Context) {
                     put(JSONObject().put("userId", group.target.userId)
                         .put("createTime", group.target.createTime).put("name", group.name))
                 } })
-            if (rawTargetId != null) {
-                val target = target(JSONObject().put("userId", rawTargetId)
-                    .put("createTime", targetGeneration), destructive = false)
-                result.put("userId", target.userId).put("createTime", target.createTime)
-                    .put("alreadyInstalled", CloneInstallCoordinator.requiresNewUser(it, target))
+            if (owner != null) {
+                UserIdentityResolver.validateTarget(owner)
+                result.put("userId", owner.userId).put("createTime", owner.createTime)
+                    .put("alreadyInstalled", CloneInstallCoordinator.requiresNewUser(it, owner))
             }
             result.put("newUserRecommended", options.available.isEmpty())
         }
@@ -91,80 +114,88 @@ internal class DebugAppsCommands(private val context: Context) {
 
     fun appsOptionsSet(payload: JSONObject): JSONObject {
         val preferences = AppPickerPreferences.get(context)
-        val current = preferences.options.value
-        val sort = payload.optString("sort").takeIf { it.isNotBlank() }?.let { value ->
-            AppPickerSort.entries.firstOrNull { it.name.equals(value, true) }
-                ?: error("Unknown app sort: $value")
-        } ?: current.sort
-        preferences.update {
+        val sort = if (payload.has("sort")) parseSort(payload.getString("sort")) else null
+        check(preferences.update {
             AppPickerOptions(
-                sort = sort,
+                sort = sort ?: it.sort,
                 reverse = if (payload.has("reverse")) payload.getBoolean("reverse") else it.reverse,
                 showPackageName = if (payload.has("showPackageName")) payload.getBoolean("showPackageName") else it.showPackageName,
                 showSystemApps = if (payload.has("showSystemApps")) payload.getBoolean("showSystemApps") else it.showSystemApps
             )
-        }
-        return appsOptionsGet()
+        }) { "Application picker settings were not saved" }
+        return appsOptionsGet().put("persistence", "asynchronous")
     }
 
     private fun sortHostApps(apps: List<InstalledAppBean>, payload: JSONObject): List<InstalledAppBean> {
-        val showSystem = payload.optBoolean("showSystem", false)
-        val query = payload.optString("query").trim()
-        val sort = payload.optString("sort", "name").lowercase()
-        val reverse = payload.optBoolean("reverse", false)
-        val filtered = apps.filter { (showSystem || !it.isSystemApp) &&
-            (query.isEmpty() || it.name.contains(query, true) || it.packageName.contains(query, true)) }
-        val comparator: Comparator<InstalledAppBean> = when (sort) {
-            "package", "package_name" -> compareBy<InstalledAppBean> { it.packageName.lowercase() }
-            "apk_size", "size" -> Comparator<InstalledAppBean> { left, right -> compareNullableLong(left.apkSizeBytes, right.apkSizeBytes) }
-            "first_install", "first_install_time" -> Comparator<InstalledAppBean> { left, right -> compareNullableLong(left.firstInstallTime, right.firstInstallTime) }
-            "last_update", "last_update_time" -> Comparator<InstalledAppBean> { left, right -> compareNullableLong(left.lastUpdateTime, right.lastUpdateTime) }
-            else -> compareBy<InstalledAppBean> { it.name.lowercase() }
-        }.thenBy { it.packageName.lowercase() }
-        val ordered = filtered.sortedWith(if (reverse) comparator.reversed() else comparator)
-        return payload.optInt("limit", 0).let { if (it > 0) ordered.take(it.coerceAtMost(5000)) else ordered }
+        val options = AppPickerOptions(sort = parseSort(payload.optString("sort", "name")),
+            reverse = payload.optBoolean("reverse"), showSystemApps = payload.optBoolean("showSystem"))
+        val ordered = sortPickerApps(apps, options, context.resources.configuration.locales[0])
+        return limitApps(filterHostApps(ordered, payload.optString("query").trim()), payload)
     }
 
-    private fun compareNullableLong(left: Long?, right: Long?): Int = when {
-        left == null -> if (right == null) 0 else 1
-        right == null -> -1
-        else -> left.compareTo(right)
+    private fun parseSort(value: String): AppPickerSort = when (value.lowercase()) {
+        "name" -> AppPickerSort.NAME
+        "package", "package_name" -> AppPickerSort.PACKAGE_NAME
+        "size", "apk_size" -> AppPickerSort.APK_SIZE
+        "first_install", "first_install_time" -> AppPickerSort.FIRST_INSTALL_TIME
+        "last_update", "last_update_time" -> AppPickerSort.LAST_UPDATE_TIME
+        else -> throw IllegalArgumentException("Unsupported app sort")
     }
 
     private fun sortCloneApps(apps: List<AppInfo>, payload: JSONObject): List<AppInfo> {
         val query = payload.optString("query").trim()
         val reverse = payload.optBoolean("reverse", false)
         val sort = payload.optString("sort", "name").lowercase()
+        require(sort in setOf("name", "package", "package_name")) { "clone-list sort supports name or package_name" }
         val filtered = apps.filter { query.isEmpty() || it.name.contains(query, true) || it.packageName.contains(query, true) }
         val comparator = if (sort == "package" || sort == "package_name")
             compareBy<AppInfo> { it.packageName.lowercase() }
         else compareBy<AppInfo> { it.name.lowercase() }
         val ordered = comparator.thenBy { it.packageName.lowercase() }
         val result = filtered.sortedWith(if (reverse) ordered.reversed() else ordered)
-        return payload.optInt("limit", 0).let { if (it > 0) result.take(it.coerceAtMost(5000)) else result }
+        return limitApps(result, payload)
+    }
+
+    private fun <T> limitApps(apps: List<T>, payload: JSONObject): List<T> {
+        if (!payload.has("limit")) return apps
+        val limit = payload.getInt("limit")
+        require(limit in 1..5000) { "limit must be between 1 and 5000" }
+        return apps.take(limit)
     }
 
     fun clone(payload: JSONObject, host: Boolean): JSONObject {
+        val newUser = payload.optBoolean("newUser", false)
+        require(newUser != payload.has("userId")) { "Supply an existing userId/createTime or newUser=true, not both" }
+        require(!newUser || !payload.has("createTime")) { "createTime must not be supplied for a new user" }
+        val captured = if (newUser) null else guardedTarget(payload)
         val sourceValue = payload.optString(if (host) "packageName" else "path").trim()
         require(sourceValue.isNotEmpty()) { if (host) "packageName is required" else "path is required" }
         val source = prepareCloneSource(sourceValue)
         return source.use {
+            require(it.fromInstalledPackage == host) { "Source does not match the requested source type" }
             val receipt = synchronized(UsersRepository.mutationLock) {
-                if (payload.optBoolean("newUser", !payload.has("userId"))) {
+                if (newUser) {
                     CloneInstallCoordinator.installInNewUser(it)
                 } else {
-                    val owner = target(payload, destructive = false)
+                    val owner = requireNotNull(captured)
                     check(!CloneInstallCoordinator.requiresNewUser(it, owner)) {
                         "Package is already cloned in this group; use -NewUser to create another group"
                     }
                     CloneInstallCoordinator.install(it, owner)
                 }
             }
-            val launched = if (payload.optBoolean("launch", false)) {
-                CloneAppActions.start(receipt.packageName, receipt.target())
-            } else false
-            JSONObject().put("userId", receipt.userId).put("createTime", receipt.createTime)
-                .put("packageName", receipt.packageName).put("launchRequestAccepted", launched)
+            val result = JSONObject().put("userId", receipt.userId).put("createTime", receipt.createTime)
+                .put("packageName", receipt.packageName).put("installationConfirmed", true)
+                .put("launchRequested", payload.optBoolean("launch", false)).put("launchRequestAccepted", false)
+            if (payload.optBoolean("launch", false)) {
+                try {
+                    result.put("launchRequestAccepted", CloneAppActions.start(receipt.packageName, receipt.target()))
+                } catch (failure: Exception) {
+                    NexLog.e("DebugCLI", "action=launchAfterClone installationConfirmed=true", failure)
+                    result.put("launchError", LogPrivacy.clean(failure.message ?: "Launch failed").take(512))
+                }
+            }
+            result
         }
     }
 
@@ -211,6 +242,7 @@ internal class DebugAppsCommands(private val context: Context) {
     private fun appJson(app: AppInfo): JSONObject = JSONObject()
         .put("packageName", app.packageName).put("name", app.name)
         .put("sourcePath", app.sourceDir ?: JSONObject.NULL).put("isXpModule", app.isXpModule)
+        .put("sourceAvailable", app.sourceAvailable)
 
     private fun operationResult(packageName: String, target: CloneTarget): JSONObject = JSONObject()
         .put("success", true).put("packageName", packageName)

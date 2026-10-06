@@ -6,7 +6,8 @@ import java.util.ArrayList;
 
 public final class IntentSanitizer {
     private static final String TAG = "IntentSanitizer";
-    private static final String CLASS_MARKER_PREFIX = "_B_|_class_extra_|";
+    private static final String CLASS_MARKER_PREFIX = NexBoxIpcKeys.CLASS_EXTRA_PREFIX;
+    private static final String LEGACY_CLASS_MARKER_PREFIX = NexBoxIpcKeys.LEGACY_CLASS_EXTRA_PREFIX;
     private static final String CLASS_CATEGORY = "com.nexbox.internal.CLASS_EXTRAS";
 
     private IntentSanitizer() { }
@@ -41,6 +42,7 @@ public final class IntentSanitizer {
             }
             if (value instanceof Class<?>) {
                 bundle.putString(CLASS_MARKER_PREFIX + key, ((Class<?>) value).getName());
+                bundle.remove(LEGACY_CLASS_MARKER_PREFIX + key);
                 bundle.remove(key);
                 changed = true;
             } else if (value instanceof Intent) {
@@ -79,13 +81,18 @@ public final class IntentSanitizer {
     private static void restoreBundle(Bundle bundle, ClassLoader classLoader) {
         bundle.setClassLoader(classLoader);
         for (String key : new ArrayList<>(bundle.keySet())) {
-            if (key.startsWith(CLASS_MARKER_PREFIX)) {
-                String original = key.substring(CLASS_MARKER_PREFIX.length());
+            boolean legacy = key.startsWith(LEGACY_CLASS_MARKER_PREFIX);
+            if (key.startsWith(CLASS_MARKER_PREFIX) || legacy) {
+                String prefix = legacy ? LEGACY_CLASS_MARKER_PREFIX : CLASS_MARKER_PREFIX;
+                String original = key.substring(prefix.length());
+                // Each original extra has one value; a current marker must not fall back to an older one.
+                if (legacy && bundle.containsKey(CLASS_MARKER_PREFIX + original)) continue;
                 String name = bundle.getString(key);
                 if (name == null || bundle.containsKey(original)) continue;
                 try {
                     bundle.putSerializable(original, Class.forName(name, false, classLoader));
-                    bundle.remove(key);
+                    bundle.remove(CLASS_MARKER_PREFIX + original);
+                    bundle.remove(LEGACY_CLASS_MARKER_PREFIX + original);
                 } catch (ClassNotFoundException failure) {
                     throw new IllegalArgumentException("Cannot restore a class extra", failure);
                 }

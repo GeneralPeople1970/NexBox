@@ -11,6 +11,7 @@ import com.nexbox.core.fake.frameworks.BActivityManager;
 import com.nexbox.core.fake.hook.ClassInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
+import com.nexbox.core.fake.hook.ProxyMethods;
 import com.nexbox.core.fake.hook.ScanClass;
 import com.nexbox.core.utils.compat.TaskDescriptionCompat;
 
@@ -87,7 +88,7 @@ public class IActivityClientProxy extends ClassInvocationStub {
     }
 
     
-    @ProxyMethod("setTaskDescription")
+    @ProxyMethods({"setTaskDescription", "setTaskDescriptionOneWay"})
     public static class SetTaskDescription extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {

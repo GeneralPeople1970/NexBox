@@ -26,7 +26,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import com.nexbox.app.ui.icons.filled.RadioButtonUnchecked
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -39,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,7 +46,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nexbox.app.R
-import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.NexBoxLoadingOverlay
 import com.nexbox.app.ui.components.NexBoxCard
 import com.nexbox.app.ui.components.NexBoxEmptyState
@@ -221,12 +219,12 @@ private fun MediaPicker(
                             }) {
                                 Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                                     GalleryThumbnail(entry, Modifier.fillMaxSize())
-                                    if (entry.isVideo) Icon(Icons.Default.PlayArrow,
+                                    if (entry.isVideo) GalleryThumbnailBadge(Icons.Default.PlayArrow,
                                         stringResource(R.string.nexbox_gallery_video_badge),
-                                        Modifier.align(Alignment.BottomEnd).padding(NexBoxSpacing.sm), tint = Color.White)
-                                    if (multiple) Icon(if (checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        Modifier.align(Alignment.BottomEnd).padding(NexBoxSpacing.sm))
+                                    if (multiple) GalleryThumbnailBadge(if (checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                                         stringResource(if (checked) R.string.gallery_selected else R.string.gallery_select),
-                                        Modifier.align(Alignment.TopEnd).padding(NexBoxSpacing.sm))
+                                        Modifier.align(Alignment.TopEnd).padding(NexBoxSpacing.sm), selected = checked)
                                 }
                             }
                         }

@@ -22,6 +22,7 @@ import com.nexbox.app.ui.components.Scaffold
 import com.nexbox.app.ui.components.Switch
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
+import com.nexbox.app.ui.components.DestructiveButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -249,7 +250,7 @@ fun GmsScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
                                             if (item.hasGmsTraces) {
-                                                NexBoxCompactActionButton(enabled = ready, onClick = { openDialog(target, "wipe") }) {
+                                                NexBoxCompactActionButton(enabled = ready, destructive = true, onClick = { openDialog(target, "wipe") }) {
                                                     Text(text = stringResource(id = R.string.wipe_gms))
                                                 }
                                             }
@@ -307,7 +308,7 @@ fun GmsScreen(
                     title = { Text(text = stringResource(id = R.string.disable_gms)) },
                     text = { Text(text = user.userName + "\n\n" + stringResource(id = R.string.disable_gms_hint)) },
                     confirmButton = {
-                        TextButton(
+                        DestructiveButton(
                             enabled = ready,
                             onClick = {
                                 performAction(dialogTarget) { repo.uninstallGms(it.userId) }
@@ -329,7 +330,7 @@ fun GmsScreen(
                     title = { Text(text = stringResource(id = R.string.wipe_gms)) },
                     text = { Text(text = user.userName + "\n\n" + stringResource(id = R.string.wipe_gms_hint)) },
                     confirmButton = {
-                        TextButton(
+                        DestructiveButton(
                             enabled = ready,
                             onClick = {
                                 performAction(dialogTarget, R.string.gms_reset_failed) {

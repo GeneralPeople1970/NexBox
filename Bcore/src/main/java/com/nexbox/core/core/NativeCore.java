@@ -58,6 +58,9 @@ public class NativeCore {
 
     /** Atomically publish a synced same-directory copy, without replacing an existing file. */
     public static native void publishMediaFile(String temporaryPath, String targetPath) throws IOException;
+    /** Returns a private leased descriptor, or negative errno. Closing it releases the lease. */
+    public static native int acquireMediaFileLease(String path);
+    public static native boolean isMediaFileLeaseHeld(int fd);
 
     public static native void hideXposed();
 
@@ -169,82 +172,5 @@ public class NativeCore {
             Slog.e(TAG, "Failed to load empty DEX", e);
         }
         return new long[]{};
-    }
-    
-    
-    private static long[] createFallbackEmptyDex() {
-        try {
-            Slog.d(TAG, "Creating fallback empty DEX");
-            
-            
-            
-            byte[] emptyDexBytes = createMinimalDexBytes();
-            
-            
-            File tempDexFile = File.createTempFile("fallback_empty", ".dex");
-            tempDexFile.deleteOnExit();
-            
-            java.io.FileOutputStream fos = new java.io.FileOutputStream(tempDexFile);
-            fos.write(emptyDexBytes);
-            fos.close();
-            
-            
-            DexFile dexFile = new DexFile(tempDexFile);
-            List<Long> cookies = DexFileCompat.getCookies(dexFile);
-            
-            if (cookies != null && !cookies.isEmpty()) {
-                long[] longs = new long[cookies.size()];
-                for (int i = 0; i < cookies.size(); i++) {
-                    longs[i] = cookies.get(i);
-                }
-                
-                Slog.d(TAG, "Successfully created fallback empty DEX with " + cookies.size() + " cookies");
-                return longs;
-            }
-            
-        } catch (Exception e) {
-            Slog.e(TAG, "Error creating fallback empty DEX: " + e.getMessage(), e);
-        }
-        
-        
-        Slog.w(TAG, "Returning empty DEX array as last resort");
-        return new long[]{};
-    }
-    
-    
-    private static byte[] createMinimalDexBytes() {
-        
-        
-        
-        
-        
-        byte[] dexHeader = {
-            'd', 'e', 'x', '\n',  
-            0x30, 0x33, 0x35, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x70, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00,  
-            0x00, 0x00, 0x00, 0x00   
-        };
-        
-        return dexHeader;
     }
 }

@@ -2,6 +2,8 @@ package com.nexbox.core.core.system.user;
 
 /** Pure ownership rules shared by OS-resource cleanup and regression fixtures. */
 public final class UserResourceNamespace {
+    // Android persists channel IDs (including deleted channels) with user notification settings.
+    // Keep these legacy storage markers; changing them would silently reset those settings.
     public static final String CHANNEL_MARKER = "@black-";
     public static final String GROUP_MARKER = "@black-group-";
     private static final String NOTIFICATION_TAG_PREFIX = "nexbox-user:";

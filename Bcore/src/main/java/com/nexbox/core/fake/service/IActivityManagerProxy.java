@@ -49,6 +49,7 @@ import com.nexbox.core.media.NexBoxMediaContract;
 import com.nexbox.core.proxy.ProxyManifest;
 import com.nexbox.core.proxy.record.ProxyPendingRecord;
 import com.nexbox.core.utils.MethodParameterUtils;
+import com.nexbox.core.utils.NexBoxIpcKeys;
 import com.nexbox.core.utils.Reflector;
 import com.nexbox.core.utils.compat.ActivityManagerCompat;
 import com.nexbox.core.utils.compat.BuildCompat;
@@ -110,6 +111,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 || name.startsWith("startActivit") || "startNextMatchingActivity".equals(name)
                 || "unbindService".equals(name) || "updateServiceGroup".equals(name)
                 || "checkPermission".equals(name) || "checkPermissionForDevice".equals(name)
+                || "getCurrentUser".equals(name) || "getCurrentUserId".equals(name)
                 || "getUidProcessState".equals(name) || "startService".equals(name)
                 || "stopService".equals(name) || "stopServiceToken".equals(name)
                 || "broadcastIntent".equals(name) || "broadcastIntentWithFeature".equals(name)
@@ -483,14 +485,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (intent != null) {
                 ComponentName target = intent.getComponent();
                 component = target == null ? "" : target.flattenToShortString();
-                int requestedUser = intent.getIntExtra("_B_|_UserId", -1);
+                String accountUserKey = NexBoxIpcKeys.readKey(intent.hasExtra(NexBoxIpcKeys.ACCOUNT_USER_ID),
+                        NexBoxIpcKeys.ACCOUNT_USER_ID, NexBoxIpcKeys.LEGACY_ACCOUNT_USER_ID);
+                int requestedUser = intent.getIntExtra(accountUserKey, -1);
                 if (requestedUser != -1) {
                     if (!NexBoxCore.get().isServerProcess() && requestedUser != userId) {
                         throw new SecurityException("A guest cannot bind a service in another profile");
                     }
                     userId = requestedUser;
-                    intent.removeExtra("_B_|_UserId");
                 }
+                NexBoxIpcKeys.removeExtras(intent, NexBoxIpcKeys.ACCOUNT_USER_ID, NexBoxIpcKeys.LEGACY_ACCOUNT_USER_ID);
                 // A failed virtual lookup is not evidence that the service lives on the host.
                 IBPackageManagerService packages = BPackageManager.get().getService();
                 if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
@@ -973,12 +977,33 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
-    @ProxyMethod("getCurrentUser")
+    @ProxyMethods({"getCurrentUser", "getCurrentUserId"})
     public static class getCurrentUser extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Object nexBox = BRUserInfo.get()._new(BActivityThread.getUserId(), "NexBox", BRUserInfo.get().FLAG_PRIMARY());
-            return nexBox;
+            if (!NexBoxCore.get().isGuestProcess() || method.getParameterTypes().length != 0) {
+                try {
+                    return method.invoke(who, args);
+                } catch (InvocationTargetException failure) {
+                    throw failure.getCause() == null ? failure : failure.getCause();
+                }
+            }
+            AppConfig config = BActivityThread.getAppConfig();
+            if (config == null) throw new IllegalStateException("Current virtual user is unavailable");
+            // These are views of the same virtual user, not privileged host-user queries.
+            Object result;
+            if ("getCurrentUserId".equals(method.getName())) {
+                if (method.getReturnType() != int.class) {
+                    throw new IllegalStateException("Unsupported current-user ID signature");
+                }
+                result = config.userId;
+            } else {
+                result = BRUserInfo.getWithException()._new(config.userId, "NexBox",
+                        BRUserInfo.getWithException().FLAG_PRIMARY());
+            }
+            Slog.dLazy(TAG, () -> "stage=currentUser method=" + method.getName()
+                    + " source=virtual userId=" + config.userId + " generation=" + config.userGeneration);
+            return result;
         }
     }
 

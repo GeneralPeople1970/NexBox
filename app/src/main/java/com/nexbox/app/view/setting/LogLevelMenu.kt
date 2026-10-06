@@ -2,7 +2,7 @@ package com.nexbox.app.view.setting
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FilterList
+import com.nexbox.app.ui.icons.filled.FilterList
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -23,9 +23,16 @@ import com.nexbox.app.util.NexLog
 
 /** Native menus in both skins, anchored to the top-right filter action. */
 @Composable
-internal fun LogLevelMenu(selected: NexLog.Level?, onSelect: (NexLog.Level?) -> Unit) {
+internal fun LogLevelMenu(
+    selected: NexLog.Level?,
+    minimumLevel: NexLog.Level = NexLog.Level.VERBOSE,
+    onSelect: (NexLog.Level?) -> Unit
+) {
     val expanded = remember { mutableStateOf(false) }
-    val levels = remember { listOf(null) + NexLog.Level.entries }
+    val levels = remember(minimumLevel) {
+        if (minimumLevel == NexLog.Level.VERBOSE) listOf(null) + NexLog.Level.entries
+        else NexLog.Level.entries.filter { it.priority >= minimumLevel.priority }
+    }
     val labels = levels.map { logLevelLabel(it) }
     val selection = levels.indexOf(selected)
     val description = stringResource(R.string.logs_filter_action)

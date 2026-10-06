@@ -166,30 +166,6 @@ class NexBoxLoader {
                                     }
                                 }
 
-                                override fun onStoragePermissionNeeded(
-                                        packageName: String?,
-                                        userId: Int
-                                ): Boolean {
-                                    NexLog.w("Permissions", "action=requestStorage package=$packageName userId=$userId")
-                                    try {
-                                        val intent =
-                                                android.content.Intent(
-                                                        "com.nexbox.app.REQUEST_STORAGE_PERMISSION"
-                                                )
-                                        intent.putExtra("package_name", packageName)
-                                        intent.putExtra("user_id", userId)
-                                        intent.setPackage(App.getContext().packageName)
-                                        App.getContext().sendBroadcast(intent)
-                                        return false
-                                    } catch (e: Exception) {
-                                        NexLog.e(
-                                                TAG,
-                                                "Error in onStoragePermissionNeeded: ${e.message}", e
-                                        )
-                                        return false
-                                    }
-                                }
-
                                 override fun onActivityStarted(activity: android.app.Activity) {
                                     NexLog.d("GuestLifecycle", "stage=activityStarted activity=${activity.javaClass.name}")
                                     try {

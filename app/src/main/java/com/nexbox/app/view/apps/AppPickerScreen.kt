@@ -21,7 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Android
+import com.nexbox.app.ui.icons.filled.Android
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.Button
 import com.nexbox.app.ui.components.CircularProgressIndicator
@@ -187,7 +187,7 @@ fun AppPickerScreen(
         }
     ) { innerPadding ->
         NexBoxPullToRefresh(
-            refreshing = loading && !permission.requesting,
+            refreshing = loading && !permission.requesting && visible.isNotEmpty(),
             onRefresh = { search.clearFocus(); permission.refresh() },
             enabled = !permission.requesting && !installing,
             modifier = Modifier.fillMaxSize().padding(innerPadding)
@@ -214,8 +214,9 @@ fun AppPickerScreen(
                             action = { Button(onClick = permission.refresh) { Text(stringResource(R.string.xp_refresh)) } })
                     }
                     visible.isEmpty() && loading -> {
-                        // The native pull-to-refresh wrapper also indicates the first load.
-                        Box(Modifier.fillMaxSize())
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
                     }
                     visible.isEmpty() -> {
                         NexBoxScrollableEmptyState(
@@ -282,7 +283,7 @@ fun AppPickerScreen(
             title = { Text(text = stringResource(id = R.string.app_remove)) },
             text = { Text(text = stringResource(id = R.string.uninstall_app_hint, app.name)) },
             confirmButton = {
-                TextButton(
+                com.nexbox.app.ui.components.DestructiveButton(
                     onClick = {
                         appToUninstall = null
                         viewModel.uninstall(app.packageName, target)

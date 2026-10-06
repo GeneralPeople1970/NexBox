@@ -1,6 +1,7 @@
 package com.nexbox.core.core.system.am;
 
 import android.content.Intent;
+import android.content.ComponentName;
 
 import java.util.LinkedList;
 import java.util.List;
@@ -9,6 +10,10 @@ import java.util.List;
 public class TaskRecord {
     public int id;
     public int userId;
+    public long userGeneration;
+    public String activityIdentity;
+    public String packageName;
+    public ComponentName proxyComponent;
     public String taskAffinity;
     public Intent rootIntent;
     public final List<ActivityRecord> activities = new LinkedList<>();

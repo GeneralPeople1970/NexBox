@@ -29,12 +29,14 @@ import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.core.env.BEnvironment;
 import com.nexbox.core.core.system.notification.BNotificationManagerService;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
+import com.nexbox.core.core.system.pm.PackageCodeAvailability;
 import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.core.system.xposed.BXposedManagerService;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.media.NexBoxMediaContract;
+import com.nexbox.core.proxy.ProxyContentProvider;
 import com.nexbox.core.proxy.ProxyManifest;
 import com.nexbox.core.utils.BzFileUtils;
 import com.nexbox.core.utils.Slog;
@@ -135,6 +137,12 @@ public class BProcessManagerService implements ISystemService {
                 ApplicationInfo info = BPackageManagerService.get().getApplicationInfo(packageName, 0, userId);
                 if (info == null) {
                     Slog.w(TAG, "stage=startProcessRejected reason=package_unavailable package=" + packageName + " userId=" + userId);
+                    return null;
+                }
+                String sourceFailure = PackageCodeAvailability.unavailableReason(info);
+                if (sourceFailure != null) {
+                    Slog.w(TAG, "stage=startProcessRejected reason=" + sourceFailure + " package=" + packageName
+                            + " userId=" + userId + " generation=" + user.createTime);
                     return null;
                 }
                 int appId = BPackageManagerService.get().getAppId(packageName);
@@ -427,9 +435,9 @@ public class BProcessManagerService implements ISystemService {
         AppConfig config = record.getClientConfig();
         Bundle bundle = new Bundle();
         bundle.putParcelable(AppConfig.KEY, config);
-        Bundle initialized = ProviderCall.callSafely(record.getProviderAuthority(), "_Black_|_init_process_", null, bundle);
-        IBinder binder = initialized == null ? null : BundleCompat.getBinder(initialized, "_Black_|_client_");
-        int reportedPid = initialized == null ? -1 : initialized.getInt("_Black_|_pid_", -1);
+        Bundle initialized = ProviderCall.callSafely(record.getProviderAuthority(), ProxyContentProvider.METHOD_INIT_PROCESS, null, bundle);
+        IBinder binder = initialized == null ? null : BundleCompat.getBinder(initialized, ProxyContentProvider.KEY_CLIENT);
+        int reportedPid = initialized == null ? -1 : initialized.getInt(ProxyContentProvider.KEY_PID, -1);
         if (binder == null || !binder.isBinderAlive()) return null;
         IBActivityThread activityThread = IBActivityThread.Stub.asInterface(binder);
         if (activityThread == null) return null;
@@ -571,6 +579,66 @@ public class BProcessManagerService implements ISystemService {
     /** A destructive GMS reset needs confirmed exits, not only successful kill requests. */
     public boolean stopPackagesForGmsReset(List<String> packageNames, int userId, long userGeneration) {
         return stopPackagesIfMatches(packageNames, userId, userGeneration);
+    }
+
+    /** Conditional media operations never stop guests; callers hold lifecycle until their file work ends. */
+    public void requireMediaQuiescence() {
+        if (!Thread.holdsLock(BPackageManagerService.get().getLifecycleLock())) {
+            throw new IllegalStateException("Media quiescence requires lifecycle lock");
+        }
+        RunningSnapshot running;
+        try { running = new RunningSnapshot(); }
+        catch (RuntimeException unavailable) { throw new com.nexbox.core.utils.MutationReceipt.Rejected("atomicity_unavailable"); }
+        synchronized (mProcessLock) {
+            pruneRetiredSlotsLocked(running);
+            if (!mSlotOwners.isEmpty() || !mStartingProcesses.isEmpty() || !mPidsSelfLocked.isEmpty()) {
+                throw new com.nexbox.core.utils.MutationReceipt.Rejected("resource_busy");
+            }
+            for (ActivityManager.RunningAppProcessInfo process : running.processes) {
+                if (process != null && isGuestRecoveryCandidate(NexBoxCore.getHostPkg(), Process.myUid(),
+                        Process.myPid(), process.pid, process.uid, process.processName)) {
+                    throw new com.nexbox.core.utils.MutationReceipt.Rejected("resource_busy");
+                }
+            }
+            // Native children need not have an AMS process record. Refuse unknown same-UID processes.
+            Set<Integer> known = new HashSet<>();
+            for (ActivityManager.RunningAppProcessInfo process : running.processes) {
+                if (process != null && process.uid == Process.myUid()) known.add(process.pid);
+            }
+            File[] proc = new File("/proc").listFiles();
+            if (proc == null) throw new com.nexbox.core.utils.MutationReceipt.Rejected("atomicity_unavailable");
+            for (File directory : proc) {
+                if (!directory.getName().matches("[0-9]+")) continue;
+                try {
+                    if (android.system.Os.stat(directory.getPath()).st_uid == Process.myUid()
+                            && !known.contains(Integer.parseInt(directory.getName()))) {
+                        throw new com.nexbox.core.utils.MutationReceipt.Rejected("resource_busy");
+                    }
+                } catch (android.system.ErrnoException failure) {
+                    if (failure.errno != android.system.OsConstants.ENOENT) {
+                        throw new com.nexbox.core.utils.MutationReceipt.Rejected("atomicity_unavailable");
+                    }
+                }
+            }
+        }
+    }
+
+    /** Used only when an owned stale task cannot be refreshed without restarting its space. */
+    public boolean stopUserIfMatches(int userId, long userGeneration) {
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null || userGeneration <= 0 || user.createTime != userGeneration) return false;
+            Set<String> packages = new HashSet<>();
+            synchronized (mProcessLock) {
+                for (SlotLease lease : mSlotOwners.values()) {
+                    ProcessRecord process = lease.record;
+                    if (process.userId == userId && process.userGeneration == userGeneration) {
+                        packages.addAll(process.hostedPackages);
+                    }
+                }
+            }
+            return stopPackagesIfMatches(new ArrayList<>(packages), userId, userGeneration);
+        }
     }
 
     /** Preserve process records until death cleanup confirms that the captured app processes exited. */

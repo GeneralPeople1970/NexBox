@@ -199,14 +199,20 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
 
     private void logFailure(String stage, Method method, Object[] before, Object[] after, Throwable failure) {
         try {
+            if (!Slog.isLoggable(TAG, android.util.Log.WARN)) return;
             Slog.w(TAG, "stage=" + stage + " route=" + mRoute + " authority=" + mAuthority
                     + " uriAuthority=" + uriAuthority(method, before)
                     + " method=" + method.getName() + " signature=" + method.toGenericString() + " callerBefore={"
                     + ProviderCallIdentity.describeCaller(method, before) + "} callerAfter={"
-                    + ProviderCallIdentity.describeCaller(method, after) + "}", failure);
+                    + ProviderCallIdentity.describeCaller(method, after) + "}"
+                    + describeFailureContext(method, before), failure);
         } catch (Throwable ignored) {
             // A logging/metadata failure must not replace the real provider exception.
         }
+    }
+
+    protected String describeFailureContext(Method method, Object[] args) {
+        return "";
     }
 
     private static String uriAuthority(Method method, Object[] args) {

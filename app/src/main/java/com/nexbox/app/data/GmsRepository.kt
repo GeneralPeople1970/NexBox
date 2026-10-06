@@ -1,20 +1,40 @@
 package com.nexbox.app.data
 
+import android.os.Bundle
 import com.nexbox.core.NexBoxCore
+import com.nexbox.core.fake.frameworks.BUserManager
 import com.nexbox.app.bean.GmsBean
 import com.nexbox.app.util.NexLog
 
 
 class GmsRepository {
-    fun getGmsInstalledListSync(): List<GmsBean> {
+    fun installIfInventory(userId: Int, createTime: Long, token: String, traceFree: Boolean,
+                           requestId: String): Bundle = synchronized(UsersRepository.mutationLock) {
+        conditionalCoreCall(requestId) {
+            NexBoxCore.getBPackageManager().installGmsIfInventory(userId, createTime, token, traceFree, requestId)
+        }.also { if (it.getString("mutationState") != "none") UsersRepository.notifyChanged() }
+    }
+
+    fun removeIfInventory(userId: Int, createTime: Long, token: String, components: List<Bundle>,
+                          requestId: String, reset: Boolean): Bundle = synchronized(UsersRepository.mutationLock) {
+        conditionalCoreCall(requestId) {
+            if (reset) BUserManager.get().resetGmsIfInventory(userId, createTime, token, components, requestId)
+            else NexBoxCore.getBPackageManager().uninstallGmsIfInventory(userId, createTime, token, components, requestId)
+        }.also { if (it.getString("mutationState") != "none") UsersRepository.notifyChanged() }
+    }
+
+    fun getGmsInstalledListSync(): List<GmsBean> = synchronized(UsersRepository.mutationLock) {
         val userList = UsersRepository.cloneGroups().map { user ->
             val userId = user.id
             GmsBean(userId, UsersRepository.displayName(user),
-                NexBoxCore.get().isInstallGms(userId), NexBoxCore.get().hasGmsTraces(userId))
+                NexBoxCore.get().isInstallGms(userId), NexBoxCore.get().hasGmsTraces(userId), user.createTime)
         }
-        userList.forEach { NexLog.d("GMS", "action=readState userId=${it.userId} installed=${it.isInstalled} traces=${it.hasTraces}") }
+        userList.forEach {
+            UserIdentityResolver.validateTarget(CloneTarget(it.userId, it.createTime))
+            NexLog.d("GMS", "action=readState userId=${it.userId} generation=${it.createTime} installed=${it.isInstalled} traces=${it.hasTraces}")
+        }
         NexLog.d("GMS", "action=listProfiles count=${userList.size}")
-        return userList
+        userList
     }
 
     fun installGms(userID: Int): Boolean = installCore(userID).success

@@ -10,7 +10,7 @@ class LogOperation internal constructor(
     private val fields: String,
     private val emit: (NexLog.Level, String, Throwable?) -> Unit,
     private val clock: () -> Long = System::nanoTime,
-    private val enabled: () -> Boolean = { true }
+    private val enabled: (NexLog.Level) -> Boolean = { true }
 ) {
     private val started = readClock()
     private val finished = AtomicBoolean()
@@ -34,7 +34,7 @@ class LogOperation internal constructor(
     }
 
     private inline fun emitSafely(level: NexLog.Level, error: Throwable? = null, message: () -> String) {
-        try { if (enabled()) emit(level, message(), error) }
+        try { if (enabled(level)) emit(level, message(), error) }
         catch (_: Exception) { }
         catch (_: LinkageError) { }
     }

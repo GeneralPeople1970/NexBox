@@ -15,7 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DeleteOutline
+import com.nexbox.app.ui.icons.filled.DeleteOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.AlertDialog
+import com.nexbox.app.ui.components.DestructiveButton
 import com.nexbox.app.ui.components.HorizontalDivider
 import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.IconButton
@@ -59,9 +60,9 @@ import com.nexbox.app.ui.components.usesMiuix
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.ui.theme.LocalNexBoxExtendedColors
 import com.nexbox.app.util.LogSettings
+import com.nexbox.app.util.LogQuery
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.newestLogsFirst
-import com.nexbox.app.util.searchLogs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -81,15 +82,17 @@ fun LogScreen(onBack: () -> Unit = {}) {
     fun reportSaveResult(saved: Boolean) {
         if (!saved) Toast.makeText(context, R.string.logs_settings_failed, Toast.LENGTH_SHORT).show()
     }
-    fun export(diagnostics: Boolean) {
+    fun export(diagnostics: Boolean, filter: LogQuery = LogQuery()) {
         if (exporting) return
-        val snapshot = NexLog.snapshot()
+        val capture = NexLog.capture()
+        val currentFilter = filter.withSettings(capture.configuration.settings)
+        val snapshot = if (diagnostics) capture.entries else capture.entries.filter(currentFilter::matches)
         exporting = true
         NexLog.i("Diagnostics", "action=export diagnostics=$diagnostics snapshotEntries=${snapshot.size}")
         scope.launch {
             try {
                 val uri = withContext(Dispatchers.IO) {
-                    if (diagnostics) NexLog.exportDiagnosticsForShare() else NexLog.exportForShare(snapshot)
+                    if (diagnostics) NexLog.exportDiagnosticsForShare() else NexLog.exportForShare(snapshot, "filtered session logs")
                 } ?: error("Log export unavailable")
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = if (diagnostics) "application/zip" else "text/plain"
@@ -111,11 +114,12 @@ fun LogScreen(onBack: () -> Unit = {}) {
         settings = settings,
         onRecordingChange = { reportSaveResult(NexLog.setRecordingEnabled(it)) },
         onAdbChange = { reportSaveResult(NexLog.setAdbEnabled(it)) },
+        onDetailedChange = { reportSaveResult(NexLog.setDetailedEnabled(it)) },
         onClear = { reportSaveResult(NexLog.clear()) },
         onExportDiagnostics = { export(true) },
         storageError = storageError,
         exporting = exporting,
-        onExport = { export(false) },
+        onExport = { export(false, it) },
         onBack = onBack
     )
 }
@@ -127,8 +131,9 @@ internal fun LogScreenContent(
     settings: LogSettings,
     onRecordingChange: (Boolean) -> Unit,
     onAdbChange: (Boolean) -> Unit,
+    onDetailedChange: (Boolean) -> Unit,
     onClear: () -> Unit,
-    onExport: () -> Unit,
+    onExport: (LogQuery) -> Unit,
     exporting: Boolean = false,
     onExportDiagnostics: (() -> Unit)? = null,
     storageError: String? = null,
@@ -139,13 +144,15 @@ internal fun LogScreenContent(
     val search = rememberNexBoxSearchState()
     val query = search.query
     // Retained popup/lazy subcompositions read this render's immutable filter snapshot.
-    val selectedLevel = minLevel
+    val selectedLevel = settings.displayLevel(minLevel)
+    val defaultLevel = settings.displayLevel(null)
     val newest = remember(entries) { entries.newestLogsFirst(null) }
-    val visible = remember(newest, selectedLevel, query) {
-        newest.filter { selectedLevel == null || it.level.priority >= selectedLevel.priority }.searchLogs(query)
+    val filter = remember(settings, selectedLevel, query) { LogQuery.forDisplay(settings, selectedLevel, query) }
+    val visible = remember(newest, filter) {
+        newest.filter(filter::matches)
     }
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
-    val actionsEnabled = entries.isNotEmpty() && !exporting
+    val actionsEnabled = visible.isNotEmpty() && !exporting
     val clearEnabled = !exporting && (entries.isNotEmpty() || onExportDiagnostics != null)
 
     Scaffold(modifier = Modifier.dismissSearchFocusOnBlankTap(search), topBar = {
@@ -153,7 +160,7 @@ internal fun LogScreenContent(
             NexBoxTopAppBar(
                 title = stringResource(R.string.logs_title),
                 onBack = onBack,
-                actions = { LogLevelMenu(selectedLevel) { minLevel = it } }
+                actions = { LogLevelMenu(selectedLevel, settings.minimumDisplayLevel) { minLevel = it } }
             )
             NexBoxSearchField(search, stringResource(R.string.logs_search),
                 Modifier.padding(horizontal = NexBoxSpacing.screenPadding, vertical = NexBoxSpacing.sm),
@@ -181,6 +188,12 @@ internal fun LogScreenContent(
                             checked = settings.adbEnabled,
                             onCheckedChange = onAdbChange
                         )
+                        HorizontalDivider(Modifier.padding(horizontal = NexBoxSpacing.cardPadding))
+                        LogSwitchRow(
+                            title = stringResource(R.string.logs_detailed_title),
+                            checked = settings.detailedEnabled,
+                            onCheckedChange = onDetailedChange
+                        )
                     }
                 }
                 storageError?.let { detail ->
@@ -202,7 +215,7 @@ internal fun LogScreenContent(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
-                    NexBoxCompactActionButton(onClick = onExport, enabled = actionsEnabled) {
+                    NexBoxCompactActionButton(onClick = { onExport(filter) }, enabled = actionsEnabled) {
                         Text(stringResource(if (exporting) R.string.logs_exporting else R.string.logs_export))
                     }
                     IconButton(onClick = { confirmClear = true }, enabled = clearEnabled,
@@ -238,12 +251,13 @@ internal fun LogScreenContent(
                     NexBoxEmptyState(
                         message = stringResource(when {
                             filteredOut && query.isNotBlank() -> R.string.logs_search_empty
+                            filteredOut && selectedLevel == defaultLevel && !settings.detailedEnabled -> R.string.logs_no_warnings
                             filteredOut -> R.string.logs_filtered_empty
                             !settings.recordingEnabled -> R.string.logs_recording_off
                             else -> R.string.logs_empty
                         }),
                         action = when {
-                            filteredOut -> {{ NexBoxCompactActionButton(onClick = { minLevel = null; search.close() }) {
+                            filteredOut && (query.isNotBlank() || selectedLevel != defaultLevel) -> {{ NexBoxCompactActionButton(onClick = { minLevel = null; search.close() }) {
                                 Text(stringResource(R.string.logs_reset_filter))
                             } }}
                             !settings.recordingEnabled -> {{ NexBoxCompactActionButton(onClick = { onRecordingChange(true) }) {
@@ -265,7 +279,7 @@ internal fun LogScreenContent(
             onDismissRequest = { confirmClear = false },
             title = { Text(stringResource(R.string.logs_clear_title)) },
             text = { Text(stringResource(R.string.logs_clear_message)) },
-            confirmButton = { TextButton(onClick = { confirmClear = false; onClear() }) {
+            confirmButton = { DestructiveButton(onClick = { confirmClear = false; onClear() }) {
                 Text(stringResource(R.string.logs_clear)) } },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.cancel)) } }
         )

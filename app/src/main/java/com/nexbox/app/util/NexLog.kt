@@ -40,7 +40,16 @@ object NexLog {
         val timeMillis: Long, val level: Level, val tag: String, val message: String,
         val id: Long = 0, val origin: LogOrigin? = null
     )
-    data class HistoryFile(val name: String, val text: String)
+    data class HistoryFile(val name: String, val text: String, val truncated: Boolean = false)
+    internal data class PipelineStatus(val captureSession: String, val pendingWrites: Int, val droppedWrites: Long,
+                                       val clearRequestedEpoch: Long?, val clearCompletedEpoch: Long?, val clearFailedEpoch: Long?) {
+        val clearState: String get() = when (clearRequestedEpoch) {
+            null -> "idle"
+            clearCompletedEpoch -> "completed"
+            clearFailedEpoch -> "failed"
+            else -> "pending"
+        }
+    }
     const val LOGCAT_TAG = "NexBox"
     private const val PREFS_NAME = "app_prefs"
     private val session = UUID.randomUUID().toString().take(12)
@@ -51,6 +60,9 @@ object NexLog {
     private val writeBatch = ArrayList<Entry>(64)
     private val pendingWrites = AtomicInteger()
     private val droppedWrites = AtomicLong()
+    private val clearRequestedEpoch = AtomicLong(-1L)
+    private val clearCompletedEpoch = AtomicLong(-1L)
+    private val clearFailedEpoch = AtomicLong(-1L)
     private val rateLimiter = LogRateLimiter()
     private val lineFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US) }
     private val mutableStorageError = MutableStateFlow<String?>(null)
@@ -68,6 +80,7 @@ object NexLog {
             checkNotNull(appContext).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putBoolean(LogSettings.RECORDING_KEY, settings.recordingEnabled)
                 .putBoolean(LogSettings.ADB_KEY, settings.adbEnabled)
+                .putBoolean(LogSettings.DETAILED_KEY, settings.detailedEnabled)
                 .putLong(LogSettings.EPOCH_KEY, epoch).apply()
         },
         mirror = { level, tag, text ->
@@ -78,6 +91,7 @@ object NexLog {
         },
         append = ::enqueueWrite,
         clearFiles = { clearEpoch ->
+            clearRequestedEpoch.set(clearEpoch)
             synchronized(writeLock) {
                 enqueueBatchLocked()
                 io.execute {
@@ -87,8 +101,12 @@ object NexLog {
                             legacyDiagnostics().forEach { file ->
                                 check(file.delete() || !file.exists()) { "Could not clear legacy diagnostic file" }
                             }
+                            clearCompletedEpoch.set(clearEpoch)
                             mutableStorageError.value = null
-                        } catch (error: Exception) { storageFailure("clear", error) }
+                        } catch (error: Exception) {
+                            clearFailedEpoch.set(clearEpoch)
+                            storageFailure("clear", error)
+                        }
                     }
                 }
             }
@@ -128,6 +146,7 @@ object NexLog {
         }
         RuntimeLog.setSink(object : RuntimeLog.Sink {
             override fun isEnabled() = recorder.configuration().enabled
+            override fun isEnabled(priority: Int) = NexLog.isEnabled(Level.fromPriority(priority))
             override fun write(priority: Int, tag: String?, message: String?, error: Throwable?) {
                 log(Level.fromPriority(priority), tag ?: "Container", message.orEmpty(), error)
             }
@@ -139,14 +158,19 @@ object NexLog {
 
     fun setRecordingEnabled(enabled: Boolean): Boolean = changeSettings { recorder.setRecordingEnabled(enabled) }
     fun setAdbEnabled(enabled: Boolean): Boolean = changeSettings { recorder.setAdbEnabled(enabled) }
+    fun setDetailedEnabled(enabled: Boolean): Boolean = changeSettings { recorder.setDetailedEnabled(enabled) }
     /** Enables or disables both local capture and the NexBox Logcat mirror as one setting change. */
     fun setDebugEnabled(enabled: Boolean): Boolean = changeSettings { recorder.setDebugEnabled(enabled) }
+    fun setDestinations(recording: Boolean?, adb: Boolean?): Boolean = changeSettings { recorder.setDestinations(recording, adb) }
+    fun setOptions(recording: Boolean?, adb: Boolean?, detailed: Boolean?): Boolean =
+        changeSettings { recorder.setOptions(recording, adb, detailed) }
     private fun changeSettings(change: () -> Boolean): Boolean {
         if (!mainProcess) return false
         val changed = change()
         if (changed) {
             publishConfiguration()
-            i("Session") { "stage=settings recording=${settings.value.recordingEnabled} adb=${settings.value.adbEnabled} ${environmentSummary()}" }
+            i("Session") { "stage=settings recording=${settings.value.recordingEnabled} adb=${settings.value.adbEnabled}" +
+                " detailed=${settings.value.detailedEnabled} displayMinLevel=${settings.value.minimumDisplayLevel.name} ${environmentSummary()}" }
         }
         return changed
     }
@@ -162,7 +186,12 @@ object NexLog {
     }
     internal fun configuration() = recorder.configuration()
     fun isEnabled(): Boolean = recorder.configuration().enabled
+    fun isEnabled(level: Level): Boolean = recorder.configuration().accepts(level)
     fun snapshot(): List<Entry> = recorder.snapshot()
+    internal fun capture(): LogCapture = recorder.capture()
+    internal fun pipelineStatus() = PipelineStatus(session, pendingWrites.get(), droppedWrites.get(),
+        clearRequestedEpoch.get().takeIf { it >= 0 }, clearCompletedEpoch.get().takeIf { it >= 0 },
+        clearFailedEpoch.get().takeIf { it >= 0 })
 
     @JvmStatic @JvmOverloads fun v(tag: String, message: String, error: Throwable? = null) = log(Level.VERBOSE, tag, message, error)
     @JvmStatic @JvmOverloads fun d(tag: String, message: String, error: Throwable? = null) = log(Level.DEBUG, tag, message, error)
@@ -188,7 +217,7 @@ object NexLog {
 
     @PublishedApi
     internal inline fun logLazy(level: Level, tag: String, error: Throwable?, message: () -> String) {
-        if (!isEnabled()) return
+        if (!isEnabled(level)) return
         try { log(level, tag, message(), error) }
         catch (failure: Exception) { reportLazyFailure(failure) }
         catch (failure: LinkageError) { reportLazyFailure(failure) }
@@ -199,7 +228,7 @@ object NexLog {
 
     fun log(level: Level, tag: String, message: String, error: Throwable? = null) {
         val configuration = recorder.configuration()
-        if (!configuration.enabled) return
+        if (!configuration.accepts(level)) return
         try {
             val safeTag = LogPrivacy.tag(tag)
             val skipped = rateLimiter.acquire(safeTag, level)
@@ -232,7 +261,7 @@ object NexLog {
     internal fun acceptRemote(entry: PendingLog, callerPid: Int) {
         if (!mainProcess) return
         val current = recorder.configuration()
-        if (!current.enabled || current.epoch != entry.epoch) return
+        if (!current.accepts(entry.level) || current.epoch != entry.epoch) return
         try {
             val origin = verifiedOrigin(entry.origin, callerPid)
             recorder.log(entry.level, LogPrivacy.tag(entry.tag), origin, entry.epoch) { LogPrivacy.clean(entry.message) }
@@ -339,7 +368,7 @@ object NexLog {
     }
 
     internal fun acceptRemoteCrash(event: PendingLog, callerPid: Int): Boolean {
-        if (!mainProcess) return false
+        if (!mainProcess || event.level != Level.ERROR) return false
         return recorder.withCapture(event.epoch) { config ->
             val source = verifiedOrigin(event.origin, callerPid)
             val message = LogPrivacy.clean(event.message)
@@ -349,8 +378,13 @@ object NexLog {
         }
     }
 
-    /** Current snapshot only; all display levels, chronological, never appends a Logcat dump. */
-    fun exportForShare(snapshot: List<Entry> = recorder.snapshot(), scope: String = "all levels"): Uri? {
+    /** Writes the caller's selected snapshot chronologically; never appends a Logcat dump. */
+    fun exportForShare(
+        snapshot: List<Entry> = recorder.capture().let { capture ->
+            capture.entries.filter { capture.configuration.settings.accepts(it.level) }
+        },
+        scope: String = "capture threshold"
+    ): Uri? {
         val context = appContext ?: return null
         return try {
             val out = newExport(context, ".txt")
@@ -379,7 +413,9 @@ object NexLog {
                             fun add(name: String, text: String) {
                                 zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray(Charsets.UTF_8)); zip.closeEntry()
                             }
-                            add("environment.txt", environmentSummary() + "\nrecording=${settings.value.recordingEnabled} adb=${settings.value.adbEnabled}" +
+                            val exportSettings = recorder.configuration().settings
+                            add("environment.txt", environmentSummary() + "\nrecording=${exportSettings.recordingEnabled} adb=${exportSettings.adbEnabled}" +
+                                " detailedEnabled=${exportSettings.detailedEnabled} captureMinLevel=${exportSettings.minimumCaptureLevel.name}" +
                                 "\ndiskQueueDropped=${droppedWrites.get()} storageError=${storageError.value ?: "none"}\n" + exitHistory(context))
                             (fileStore?.files().orEmpty() + legacyDiagnostics().sortedByDescending { it.lastModified() }.take(12)).forEachIndexed { index, file ->
                                 add("history/$index-${file.name}", readSanitized(file))
@@ -405,7 +441,7 @@ object NexLog {
                         .filter { it.isFile }
                         .distinctBy { it.canonicalPath }
                         .sortedWith(compareByDescending<File> { it.lastModified() }.thenBy { it.name })
-                        .map { HistoryFile(it.name, readSanitized(it)) }
+                        .map { HistoryFile(it.name, readSanitized(it), it.length() > 1024 * 1024 + 32 * 1024) }
                 })
             }
             history.get(30, TimeUnit.SECONDS)
@@ -458,7 +494,7 @@ object NexLog {
             "process=$processName pid=${Process.myPid()} session=$session"
     private fun format(entry: Entry): String =
         "${lineFormat.get()!!.format(Date(entry.timeMillis))} ${entry.level.label}/${entry.tag}: " +
-            (entry.origin?.let { "[${it.label()}] " } ?: "") + LogPrivacy.clean(entry.message)
+            "[timeMillis=${entry.timeMillis}${entry.origin?.let { " ${it.label()}" }.orEmpty()}] " + LogPrivacy.clean(entry.message)
     private fun stackTraceOf(error: Throwable): String =
         StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString().trimEnd()
 }

@@ -72,16 +72,28 @@ internal class HostLocationRepository(context: Context) {
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     suspend fun locate(): HostLocationFix? = withContext(Dispatchers.IO) {
-        if (!hasPermission()) return@withContext null
-        val manager = context.getSystemService(LocationManager::class.java) ?: return@withContext null
+        val operation = NexLog.operation("Location", "locateHost")
         try {
+            if (!hasPermission()) {
+                operation.finish(false, "reason=permission_required")
+                return@withContext null
+            }
+            val manager = context.getSystemService(LocationManager::class.java)
+            if (manager == null) {
+                operation.finish(false, "reason=service_unavailable")
+                return@withContext null
+            }
             val precise = granted(Manifest.permission.ACCESS_FINE_LOCATION)
             val providers = listOfNotNull(
                 LocationManager.FUSED_PROVIDER,
                 LocationManager.NETWORK_PROVIDER,
                 LocationManager.GPS_PROVIDER.takeIf { precise }
             ).filter { manager.hasProvider(it) && manager.isProviderEnabled(it) }
-            if (providers.isEmpty()) return@withContext null
+            if (providers.isEmpty()) {
+                operation.finish(false, "reason=no_enabled_provider")
+                return@withContext null
+            }
+            operation.step("requestFix", "providerCount=${providers.size} precise=$precise")
             val location = withTimeoutOrNull(10_000L) {
                 coroutineScope {
                     val results = Channel<Location?>(Channel.UNLIMITED)
@@ -101,15 +113,19 @@ internal class HostLocationRepository(context: Context) {
                 }
             }
             if (!hasPermission() || (precise && !granted(Manifest.permission.ACCESS_FINE_LOCATION))) {
+                operation.finish(false, "reason=permission_changed")
                 return@withContext null
             }
-            location?.let {
+            val fix = location?.let {
                 HostLocationFix(it.latitude, it.longitude, !precise, it.time).also(::cache)
             }
+            operation.finish(fix != null, if (fix == null) "reason=location_unavailable" else "fresh=true approximate=${fix.approximate}")
+            fix
         } catch (cancelled: CancellationException) {
+            operation.fail(cancelled)
             throw cancelled
         } catch (error: Exception) {
-            NexLog.w("Location", "action=locateHost unavailable", error)
+            operation.fail(error, "reason=location_unavailable")
             null
         }
     }

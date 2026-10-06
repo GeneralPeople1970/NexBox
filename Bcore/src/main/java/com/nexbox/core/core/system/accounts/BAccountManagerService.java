@@ -242,6 +242,31 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }
     }
 
+    /** Atomically refuse traces and suspend Google writes before a controlled installation. */
+    public boolean beginTraceFreeGoogleInstall(int userId, long generation) {
+        requirePackageLifecycleLock();
+        synchronized (mAccountsLock) {
+            mStore.requireLoaded();
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null || user.createTime != generation) return false;
+            BUserAccounts current = mStore.peek(userId);
+            if (current != null) {
+                if (current.userGeneration != 0 && current.userGeneration != generation) {
+                    throw new IllegalStateException("Account generation is unreadable");
+                }
+                if (current.googleResetInProgress) return false;
+                for (BAccount account : current.accounts) {
+                    if (GOOGLE_ACCOUNT_TYPE.equals(account.account.type)) return false;
+                }
+                if (current.googleResetEpoch == Long.MAX_VALUE) return false;
+            }
+            BUserAccounts accounts = mStore.getOrCreateUserAccounts(userId);
+            accounts.googleResetEpoch++;
+            accounts.googleResetInProgress = true;
+            return true;
+        }
+    }
+
     public boolean clearGoogleAccountsForReset(int userId, long generation) {
         requirePackageLifecycleLock();
         BUserAccounts accounts;

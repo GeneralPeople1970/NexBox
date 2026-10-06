@@ -1,19 +1,10 @@
-# ============================================================
-# NexBox .gitattributes
-# 统一换行符与二进制文件处理规则
-# ============================================================
-
-# 默认：Git 自动识别文本文件，仓库内一律以 LF 存储
+# 文本默认使用 LF，Windows 批处理使用 CRLF。
 * text=auto eol=lf
-
-# Windows 批处理脚本必须为 CRLF，否则可能无法执行
 *.bat text eol=crlf
 *.cmd text eol=crlf
-
-# Gradle Wrapper 脚本保持 LF
 gradlew text eol=lf
 
-# ---------- 二进制文件：禁止行尾转换与文本合并 ----------
+# 二进制文件不转换行尾或进行文本合并。
 *.png binary
 *.jpg binary
 *.jpeg binary
@@ -35,8 +26,7 @@ gradlew text eol=lf
 *.jks binary
 *.keystore binary
 
-# ---------- 内嵌第三方原生库标记为 vendor ----------
-# 避免 Dobby / xDL 等上游代码污染 GitHub 语言统计
+# 内嵌第三方代码不计入项目语言统计。
 Bcore/src/main/cpp/Dobby/** linguist-vendored
 Bcore/src/main/cpp/xdl/** linguist-vendored
 xposed-runtime/src/main/cpp/third_party/** linguist-vendored

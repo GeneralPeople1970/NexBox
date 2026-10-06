@@ -67,6 +67,7 @@ public class ProcessRecord extends Binder {
         config.uid = uid;
         config.callingBUid = callingBUid;
         config.userId = userId;
+        config.userGeneration = userGeneration;
         config.token = this;
         return config;
     }

@@ -21,9 +21,4 @@
         <item name="actionMenuTextColor">@color/on_surface</item>
     </style>
 
-    <style name="ToolBarColorStyle" parent="ThemeOverlay.AppCompat.ActionBar">
-        <item name="actionMenuTextColor">@color/white</item>
-        <item name="colorControlNormal">@color/white</item>
-    </style>
-
 </resources>

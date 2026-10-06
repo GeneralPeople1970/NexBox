@@ -13,7 +13,7 @@ import com.nexbox.core.core.env.BEnvironment;
 /** Owns the database and the reentrant process/file lock used by every media mutation. */
 final class SharedMediaDatabase {
     private static final String DATABASE_NAME = "media-index.db";
-    private static final int DATABASE_VERSION = 3;
+    private static final int DATABASE_VERSION = 4;
     static final Object DB_LOCK = new Object();
     private static SQLiteDatabase sDatabase;
     private static int sLockDepth;
@@ -97,6 +97,7 @@ final class SharedMediaDatabase {
             );
             SharedMediaMigrationJournal.createSchema(database);
             ensureOwnerColumns(database);
+            MediaConditions.createSchema(database);
             database.setVersion(DATABASE_VERSION);
             database.setTransactionSuccessful();
         } finally {

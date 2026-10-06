@@ -37,7 +37,16 @@ public final class BXposedManager extends CoreServiceManager<IBXposedManagerServ
         try {
             BUserInfo user = BUserManager.get().getService().getUserInfo(userId);
             if (user == null || user.createTime <= 0L) return false;
-            Bundle result = requireService().setModuleConfig(userId, modulePackage, enabled, scope, user.createTime);
+            return setModuleConfig(userId, modulePackage, enabled, scope, user.createTime);
+        } catch (ConfigurationStopException saved) { throw saved; }
+        catch (RemoteException | RuntimeException e) { failure(e); return false; }
+    }
+
+    public boolean setModuleConfig(int userId, String modulePackage, boolean enabled, List<String> scope,
+                                   long expectedCreateTime) {
+        try {
+            if (expectedCreateTime <= 0L) return false;
+            Bundle result = requireService().setModuleConfig(userId, modulePackage, enabled, scope, expectedCreateTime);
             if (result == null || !result.getBoolean("saved")) return false;
             List<String> remaining = result.getStringArrayList("failedTargets");
             if (remaining != null && !remaining.isEmpty()) {

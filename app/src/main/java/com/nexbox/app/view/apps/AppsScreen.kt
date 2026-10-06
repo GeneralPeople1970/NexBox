@@ -31,11 +31,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Launch
-import androidx.compose.material.icons.filled.Stop
+import com.nexbox.app.ui.icons.automirrored.filled.Launch
+import com.nexbox.app.ui.icons.filled.Stop
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Casino
-import androidx.compose.material.icons.filled.ClearAll
+import com.nexbox.app.ui.icons.filled.Casino
+import com.nexbox.app.ui.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Delete
 import com.nexbox.app.ui.components.AlertDialog
 import com.nexbox.app.ui.components.Button
@@ -43,6 +43,7 @@ import com.nexbox.app.ui.components.Card
 import androidx.compose.material3.CardDefaults
 import com.nexbox.app.ui.components.CircularProgressIndicator
 import com.nexbox.app.ui.components.ConfigurationStopFailureDialog
+import com.nexbox.app.ui.components.DestructiveButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
@@ -52,6 +53,7 @@ import com.nexbox.app.ui.components.ListItem
 import androidx.compose.material3.MaterialTheme
 import com.nexbox.app.ui.components.ModalBottomSheet
 import com.nexbox.app.ui.components.Scaffold
+import com.nexbox.app.ui.components.Surface
 import com.nexbox.app.ui.components.NexBoxUserBar
 import com.nexbox.app.ui.components.UserTab
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,6 +76,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -82,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nexbox.app.ui.navigation.rememberPageRefreshLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -90,11 +95,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import com.nexbox.core.core.system.user.BUserInfo
+import com.nexbox.core.core.system.pm.PackageCodeAvailability
 import com.nexbox.app.data.DeviceRepository
 import com.nexbox.core.utils.ConfigurationStopException
 import com.nexbox.app.R
 import com.nexbox.app.bean.AppInfo
 import com.nexbox.app.data.UsersRepository
+import com.nexbox.app.data.UserRenameResult
 import com.nexbox.app.util.InjectionUtil
 import com.nexbox.app.util.awaitNexBoxServices
 import com.nexbox.app.data.CloneTarget
@@ -125,9 +132,12 @@ fun AppsScreen(
     var userActionRunning by remember { mutableStateOf(false) }
     var stopFailure by remember { mutableStateOf<ConfigurationStopException?>(null) }
     var userToManage by remember { mutableStateOf<BUserInfo?>(null) }
+    var userRenameNotice by remember { mutableStateOf<UserRenameResult?>(null) }
+    val userChanges by UsersRepository.changes.collectAsStateWithLifecycle()
 
     var users by remember { mutableStateOf<List<BUserInfo>>(emptyList()) }
     var ownedApps by remember { mutableStateOf<OwnedAppList<AppInfo>?>(null) }
+    var missingSourceApps by remember { mutableStateOf<Map<CloneTarget, List<AppInfo>>>(emptyMap()) }
     val appsList = ownedApps?.apps.orEmpty()
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -141,6 +151,7 @@ fun AppsScreen(
     var showAppMenuBottomSheet by remember { mutableStateOf(false) }
     var appToDelete by remember { mutableStateOf<Pair<AppInfo, CloneTarget>?>(null) }
     var appToClearData by remember { mutableStateOf<Pair<AppInfo, CloneTarget>?>(null) }
+    var showSourceNotice by remember { mutableStateOf(false) }
 
     fun closeAppOverlays() {
         showAppMenuBottomSheet = false
@@ -157,9 +168,17 @@ fun AppsScreen(
     fun canKeepOverlay(target: CloneTarget): Boolean =
         ownedApps?.accepts(target, currentSelectedUserId, loading = false) == true
 
+    fun canKeepDeleteOverlay(app: AppInfo, target: CloneTarget): Boolean =
+        if (app.sourceAvailable) canKeepOverlay(target) else
+            users.any { it.id == target.userId && it.createTime == target.createTime } &&
+                missingSourceApps[target].orEmpty().any { it.packageName == app.packageName }
+
+    fun canDeleteApp(app: AppInfo, target: CloneTarget): Boolean =
+        !isLoading && errorMessage == null && canKeepDeleteOverlay(app, target)
+
     // User-bound work runs off the UI thread, with the captured identity checked
     // inside the same host mutation boundary used by installation and deletion.
-    fun <T> runAppAction(target: CloneTarget, action: () -> T, onSuccess: (T) -> Unit) {
+    fun <T> runAppAction(target: CloneTarget, packageName: String, action: () -> T, onSuccess: (T) -> Unit) {
         if (userActionRunning || !canActOn(target)) {
             NexLog.w(TAG, "action=appAction rejected=busy_or_stale_target userId=${target.userId} generation=${target.createTime}")
             return
@@ -179,6 +198,22 @@ fun AppsScreen(
             catch (failure: ConfigurationStopException) {
                 stopFailure = failure
             }
+            catch (failure: PackageCodeAvailability.SourceUnavailableException) {
+                NexLog.w(TAG, "action=appAction reason=source_unavailable package=$packageName" +
+                    " userId=${target.userId} generation=${target.createTime}", failure)
+                if (canKeepOverlay(target)) {
+                    ownedApps = ownedApps?.let { snapshot ->
+                        snapshot.copy(apps = snapshot.apps.map {
+                            if (it.packageName == packageName) it.copy(sourceAvailable = false) else it
+                        })
+                    }
+                    ownedApps?.apps?.firstOrNull { it.packageName == packageName }?.let { app ->
+                        missingSourceApps = missingSourceApps + (target to
+                            (missingSourceApps[target].orEmpty().filterNot { it.packageName == packageName } + app))
+                    }
+                    showSourceNotice = true
+                }
+            }
             catch (error: Exception) {
                 NexLog.e(TAG, "action=appAction userId=${target.userId} generation=${target.createTime} failed", error)
                 Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show()
@@ -189,14 +224,39 @@ fun AppsScreen(
 
     ConfigurationStopFailureDialog(stopFailure, onDismiss = { stopFailure = null })
 
+    userRenameNotice?.let { result ->
+        AlertDialog(
+            onDismissRequest = { userRenameNotice = null },
+            title = { Text(stringResource(R.string.user_rename_saved, result.name)) },
+            text = { Text(stringResource(when {
+                !result.refreshConfirmed && result.stopRequested -> R.string.user_rename_refresh_pending_stopped
+                !result.refreshConfirmed -> R.string.user_rename_refresh_pending
+                else -> R.string.user_rename_relaunch
+            })) },
+            confirmButton = { TextButton(onClick = { userRenameNotice = null }) {
+                Text(stringResource(R.string.done))
+            } }
+        )
+    }
+
     LaunchedEffect(selectedUserId, ownedApps?.owner) {
         closeAppOverlays()
         userToManage = null
     }
 
+    LaunchedEffect(missingSourceApps, isLoading, errorMessage) {
+        if (!isLoading && errorMessage == null) {
+            if (missingSourceApps.values.all { it.isEmpty() }) showSourceNotice = false
+            appToDelete?.takeIf { !it.first.sourceAvailable }?.let { (app, target) ->
+                if (!canKeepDeleteOverlay(app, target)) appToDelete = null
+            }
+        }
+    }
+
     // 「回到本页」时刷新。选中分身后首次进入由下面的 LaunchedEffect 负责，
     // 此处的 resume 只处理从选择器 / 子页面返回的情况。
     var reloadToken by remember { mutableIntStateOf(0) }
+    var syncedReloadToken by remember { mutableStateOf<Int?>(null) }
     var isFirstResume by remember { mutableStateOf(true) }
     val refreshLifecycle = rememberPageRefreshLifecycle()
     DisposableEffect(refreshLifecycle) {
@@ -216,12 +276,15 @@ fun AppsScreen(
     suspend fun load(targetUserId: Int) {
         currentCoroutineContext().ensureActive()
         isLoading = true
+        val requestedReloadToken = reloadToken
+        val syncSources = syncedReloadToken != requestedReloadToken
         val previousOwner = ownedApps?.owner?.takeIf { it.userId == targetUserId }
         var observedOwner: CloneTarget? = null
         try {
             // 这些调用都会跨进程访问 Bcore，必须在 IO 线程执行，否则会阻塞主线程
-            val (userList, snapshot) = withContext(Dispatchers.IO) {
+            val (userList, snapshot, missingApps) = withContext(Dispatchers.IO) {
                 awaitNexBoxServices()
+                if (syncSources) repo.syncHostSources()
                 UsersRepository.pruneEmptyUsers()
                 val userList = UsersRepository.users()
                 // scanUser() 会在安装/卸载后回收空分身，选中项可能已经不存在
@@ -237,11 +300,21 @@ fun AppsScreen(
                 val confirmedOwner = UserIdentityResolver.captureTarget(effectiveUserId)
                 observedOwner = confirmedOwner
                 check(confirmedOwner == owner) { context.getString(R.string.clone_user_changed) }
-                userList to OwnedAppList(owner, installedApps)
+                val otherOwners = userList.map { CloneTarget(it.id, it.createTime) }.filterNot { it == owner }
+                val otherMissingApps = repo.getMissingSourceApps(otherOwners)
+                val selectedMissingApps = installedApps.filterNot { it.sourceAvailable }
+                val missingApps = if (selectedMissingApps.isEmpty()) otherMissingApps
+                    else otherMissingApps + (owner to selectedMissingApps)
+                Triple(userList, OwnedAppList(owner, installedApps), missingApps)
             }
             currentCoroutineContext().ensureActive()
             users = userList
             ownedApps = snapshot
+            missingSourceApps = missingApps
+            syncedReloadToken = requestedReloadToken
+            NexLog.d(TAG) {
+                "action=loadUnavailableSources groups=${missingApps.size} count=${missingApps.values.sumOf { it.size }}"
+            }
             CurrentUserSelection.select(snapshot.owner)
             errorMessage = null
             if (snapshot.owner.userId != targetUserId) {
@@ -264,8 +337,14 @@ fun AppsScreen(
         }
     }
 
-    LaunchedEffect(selectedUserId, reloadToken) {
+    LaunchedEffect(selectedUserId, reloadToken, userChanges) {
         load(selectedUserId)
+    }
+
+    val launchApp: (String, CloneTarget) -> Unit = { packageName, target ->
+        runAppAction(target, packageName, { CloneAppActions.start(packageName, target) }) { launched ->
+            if (!launched) Toast.makeText(context, R.string.start_fail, Toast.LENGTH_SHORT).show()
+        }
     }
 
     val filteredApps = remember(appsList, searchQuery) {
@@ -280,6 +359,15 @@ fun AppsScreen(
     }
     // Capture the rendered list's owner, not a target reconstructed from live selection.
     val listOwner = ownedApps?.owner
+    val missingSourceGroups = remember(users, missingSourceApps) {
+        users.mapNotNull { user ->
+            val target = CloneTarget(user.id, user.createTime)
+            missingSourceApps[target]?.takeIf { it.isNotEmpty() }?.let {
+                MissingAppSourceGroup(target, UsersRepository.displayName(user), it)
+            }
+        }
+    }
+    val unavailableAppCount = missingSourceGroups.sumOf { it.apps.size }
     val appActionsEnabled = listOwner != null && canActOn(listOwner) && !userActionRunning
     val miuix = usesMiuix()
     val headerScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
@@ -311,6 +399,27 @@ fun AppsScreen(
                     },
                     onManageUser = { id -> userToManage = users.firstOrNull { it.id == id } }
                 )
+                if (unavailableAppCount > 0) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = NexBoxSpacing.screenPadding),
+                        shape = NexBoxShapes.control,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = NexBoxSpacing.lg, end = NexBoxSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)
+                        ) {
+                            Text(stringResource(R.string.clone_sources_unavailable, unavailableAppCount),
+                                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { showSourceNotice = true }) {
+                                Text(stringResource(R.string.clone_source_review),
+                                    style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
                 if (errorMessage != null && ownedApps != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = NexBoxSpacing.screenPadding),
@@ -400,11 +509,7 @@ fun AppsScreen(
                                 loadIcon = { repo.loadAppIcon(appInfo.iconKey) },
                                 onClick = {
                                     listOwner?.let { target ->
-                                        runAppAction(target, {
-                                            CloneAppActions.start(appInfo.packageName, target)
-                                        }) { launched ->
-                                            if (!launched) Toast.makeText(context, R.string.start_fail, Toast.LENGTH_SHORT).show()
-                                        }
+                                        launchApp(appInfo.packageName, target)
                                     }
                                 },
                                 onLongClick = {
@@ -429,9 +534,11 @@ fun AppsScreen(
                 userActionRunning = true
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) { UsersRepository.rename(user, name) }
+                        val result = withContext(Dispatchers.IO) { UsersRepository.rename(user, name) }
                         userToManage = null
-                        reloadToken++
+                        if (!result.refreshConfirmed || result.requiresRelaunch) {
+                            userRenameNotice = result
+                        }
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show() }
                     finally { userActionRunning = false }
@@ -466,14 +573,24 @@ fun AppsScreen(
                     .fillMaxWidth()
                     .padding(bottom = NexBoxSpacing.xxl)
             ) {
-                Text(
-                    text = app.name,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(
-                        horizontal = NexBoxSpacing.xxl,
-                        vertical = NexBoxSpacing.md
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = NexBoxSpacing.xxl, vertical = NexBoxSpacing.md),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.md)
+                ) {
+                    val bitmap = rememberAppBitmap(app.iconKey, app.icon, true) { repo.loadAppIcon(app.iconKey) }
+                    Box(Modifier.size(NexBoxSpacing.appIcon).clip(CircleShape)) {
+                        if (bitmap != null) Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize())
+                    }
+                    Text(
+                        text = app.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                )
+                }
 
                 ListItem(
                     headlineContent = { Text(text = stringResource(id = R.string.app_action_open)) },
@@ -482,11 +599,7 @@ fun AppsScreen(
                     },
                     modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
-                        runAppAction(target, {
-                            CloneAppActions.start(app.packageName, target)
-                        }) { launched ->
-                            if (!launched) Toast.makeText(context, R.string.start_fail, Toast.LENGTH_SHORT).show()
-                        }
+                        launchApp(app.packageName, target)
                     })
                 )
 
@@ -495,7 +608,7 @@ fun AppsScreen(
                     leadingContent = { Icon(imageVector = Icons.Default.Stop, contentDescription = null) },
                     modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
-                        runAppAction(target, {
+                        runAppAction(target, app.packageName, {
                             CloneAppActions.stop(app.packageName, target)
                         }) {
                             Toast.makeText(context, context.getString(R.string.is_stop, app.name), Toast.LENGTH_SHORT).show()
@@ -508,7 +621,7 @@ fun AppsScreen(
                     leadingContent = { Icon(imageVector = Icons.Default.Casino, contentDescription = null) },
                     modifier = Modifier.combinedClickable(enabled = !userActionRunning && canActOn(target), onClick = {
                         showAppMenuBottomSheet = false
-                        runAppAction(target, {
+                        runAppAction(target, app.packageName, {
                             DeviceRepository.randomizeAppProfile(app.packageName, target.userId, target.createTime)
                         }) {
                             Toast.makeText(context, R.string.device_spoofing_app_random_success, Toast.LENGTH_SHORT).show()
@@ -545,10 +658,10 @@ fun AppsScreen(
             title = { Text(text = stringResource(id = R.string.app_clear)) },
             text = { Text(text = stringResource(id = R.string.app_clear_hint, app.name)) },
             confirmButton = {
-                TextButton(
+                DestructiveButton(
                     enabled = !userActionRunning && canActOn(target),
                     onClick = {
-                        if (userActionRunning || !canActOn(target)) return@TextButton
+                        if (userActionRunning || !canActOn(target)) return@DestructiveButton
                         userActionRunning = true
                         scope.launch {
                             try {
@@ -573,17 +686,42 @@ fun AppsScreen(
         )
     }
 
-    if (appToDelete?.second?.let(::canKeepOverlay) == true) {
+    if (showSourceNotice && missingSourceGroups.isNotEmpty()) {
+        MissingAppSourcesDialog(
+            groups = missingSourceGroups,
+            actionsEnabled = !isLoading && errorMessage == null && !userActionRunning,
+            onKeep = {
+                NexLog.i(TAG, "action=keepUnavailableSources groups=${missingSourceGroups.size}" +
+                    " count=$unavailableAppCount data=retained")
+                showSourceNotice = false
+            },
+            onDelete = { app, target ->
+                if (canDeleteApp(app, target) && !userActionRunning) {
+                    showSourceNotice = false
+                    appToDelete = app to target
+                }
+            }
+        )
+    }
+
+    if (appToDelete?.let { (app, target) -> canKeepDeleteOverlay(app, target) } == true) {
         val (app, target) = appToDelete!!
+        val groupName = users.firstOrNull { it.id == target.userId && it.createTime == target.createTime }
+            ?.let(UsersRepository::displayName).orEmpty()
         AlertDialog(
             onDismissRequest = { if (!userActionRunning) appToDelete = null },
             title = { Text(text = stringResource(id = R.string.app_remove)) },
-            text = { Text(text = stringResource(id = R.string.uninstall_app_hint, app.name)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(NexBoxSpacing.sm)) {
+                    Text(groupName, style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(id = R.string.uninstall_app_hint, app.name))
+                }
+            },
             confirmButton = {
-                TextButton(
-                    enabled = !userActionRunning && canActOn(target),
+                DestructiveButton(
+                    enabled = !userActionRunning && canDeleteApp(app, target),
                     onClick = {
-                        if (userActionRunning || !canActOn(target)) return@TextButton
+                        if (userActionRunning || !canDeleteApp(app, target)) return@DestructiveButton
                         userActionRunning = true
                         scope.launch {
                             try {
@@ -596,7 +734,7 @@ fun AppsScreen(
                         }
                     }
                 ) {
-                    Text(text = stringResource(id = R.string.done))
+                    Text(text = stringResource(R.string.app_action_uninstall))
                 }
             },
             dismissButton = {
@@ -641,8 +779,12 @@ fun AppGridItem(
                 .fillMaxWidth()
         ) {
             val bitmap = rememberAppBitmap(appInfo.iconKey, appInfo.icon, enabled, loadIcon)
+            val sourceColorFilter = remember(appInfo.sourceAvailable) {
+                if (appInfo.sourceAvailable) null else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+            }
             Box(Modifier.size(NexBoxSpacing.appIcon).clip(CircleShape)) {
-                if (bitmap != null) Image(bitmap.asImageBitmap(), appInfo.name, Modifier.fillMaxSize())
+                if (bitmap != null) Image(bitmap.asImageBitmap(), appInfo.name, Modifier.fillMaxSize(),
+                    colorFilter = sourceColorFilter)
             }
 
             Spacer(modifier = Modifier.height(NexBoxSpacing.sm))
@@ -655,6 +797,15 @@ fun AppGridItem(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
+            if (!appInfo.sourceAvailable) {
+                Text(
+                    text = stringResource(R.string.clone_source_missing),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
         }
     }

@@ -7,6 +7,7 @@ import java.util.function.Consumer;
 public final class RuntimeLog {
     public interface Sink {
         boolean isEnabled();
+        default boolean isEnabled(int priority) { return isEnabled(); }
         void write(int priority, String tag, String message, Throwable error);
         default void crash(Thread thread, Throwable error) { }
     }
@@ -24,9 +25,13 @@ public final class RuntimeLog {
         Sink current = sink;
         return !Boolean.TRUE.equals(suppressed.get()) && current != null && current.isEnabled();
     }
+    public static boolean isEnabled(int priority) {
+        Sink current = sink;
+        return !Boolean.TRUE.equals(suppressed.get()) && current != null && current.isEnabled(priority);
+    }
     public static int write(int priority, String tag, String message, Throwable error) {
         Sink current = sink;
-        if (Boolean.TRUE.equals(suppressed.get()) || current == null || !current.isEnabled()) return 0;
+        if (Boolean.TRUE.equals(suppressed.get()) || current == null || !current.isEnabled(priority)) return 0;
         try { current.write(priority, tag, message, error); }
         catch (RuntimeException ignored) { /* Logging must not break an intercepted call. */ }
         return 0;

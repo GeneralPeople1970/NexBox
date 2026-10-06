@@ -1,4 +1,3 @@
-// IFakeLocationManager.aidl
 package com.nexbox.core.core.system.location;
 
 import com.nexbox.core.entity.location.BLocation;

@@ -1,6 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <!-- MIUI DecorView loads the ROM-provided text action menu from this package. -->
+        <package android:name="com.miuix.editor" />
+        <package android:name="com.miui.phrase" />
+    </queries>
 
 
     

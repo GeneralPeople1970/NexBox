@@ -49,6 +49,23 @@ internal class DebugLocationCommands(private val context: Context) {
 
     fun favoritesList(): JSONObject = favoritesJson(runBlocking(Dispatchers.IO) { favorites.load() })
 
+    fun favoriteCreate(payload: JSONObject): JSONObject = DebugConditionalCommands.json(runBlocking(Dispatchers.IO) {
+        favorites.createOnly(favoriteName(payload), payload.getDouble("latitude"), payload.getDouble("longitude"),
+            payload.getString("requestId"))
+    })
+
+    fun favoriteRenameIfVersion(payload: JSONObject): JSONObject = DebugConditionalCommands.json(runBlocking(Dispatchers.IO) {
+        favorites.renameIfVersion(payload.getString("favoriteId"), payload.getString("expectedVersion"),
+            favoriteName(payload), payload.getString("requestId"))
+    })
+
+    fun favoriteDeleteIfVersion(payload: JSONObject): JSONObject {
+        require(payload.getBoolean("confirm")) { "confirm=true is required" }
+        return DebugConditionalCommands.json(runBlocking(Dispatchers.IO) {
+            favorites.deleteIfVersion(payload.getString("favoriteId"), payload.getString("expectedVersion"), payload.getString("requestId"))
+        })
+    }
+
     fun favoriteAdd(payload: JSONObject): JSONObject {
         val name = favoriteName(payload)
         val latitude = payload.optDouble("latitude", Double.NaN)
@@ -102,18 +119,21 @@ internal class DebugLocationCommands(private val context: Context) {
 
     private fun favoriteJson(place: LocationFavorite): JSONObject = JSONObject()
         .put("favoriteId", place.id).put("name", place.name)
+        .put("version", place.version)
         .put("latitude", place.latitude).put("longitude", place.longitude)
 
     fun locationGet(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        return scopeJson(locations.loadScope(target.userId))
+        val snapshot = locations.loadScope(target.userId)
+        check(snapshot.createTime == target.createTime) { "Location user generation changed" }
+        return scopeJson(snapshot)
             .put("userId", target.userId).put("createTime", target.createTime)
     }
 
     fun locationGetApp(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
         val snapshot = locations.loadAppLocation(target.userId, requiredPackage(payload), target.createTime)
-        return appLocationJson(snapshot)
+        return appLocationJson(snapshot).put("userId", target.userId)
     }
 
     fun locationApply(payload: JSONObject, saveOnly: Boolean): JSONObject {
@@ -152,10 +172,35 @@ internal class DebugLocationCommands(private val context: Context) {
 
     fun locationScopeSet(payload: JSONObject): JSONObject {
         val target = target(payload, destructive = false)
-        check(locations.saveScope(target.userId, target.createTime, stringSet(payload, "packages"))) {
+        val requested = stringSet(payload, "packages")
+        val snapshot = locations.loadScope(target.userId)
+        check(snapshot.createTime == target.createTime) { "Location user generation changed" }
+        require(snapshot.apps.map { it.packageName }.containsAll(requested)) { "Location scope contains an unavailable app or Xposed module" }
+        check(locations.saveScope(target.userId, target.createTime, requested)) {
             "Location scope was not confirmed"
         }
         return locationGet(payload)
+    }
+
+    fun rockerGet(payload: JSONObject): JSONObject {
+        val owner = target(payload, destructive = true)
+        val packageName = requiredPackage(payload)
+        val state = locations.loadRockerState(owner.userId, packageName, owner.createTime)
+        return JSONObject().put("userId", owner.userId).put("createTime", owner.createTime).put("packageName", packageName)
+            .put("selected", state.selected).put("independent", state.independent).put("enabled", state.enabled)
+            .put("effectiveEnabled", state.enabled && state.selected && state.point != null).put("point", pointJson(state.point))
+    }
+
+    fun rockerMove(payload: JSONObject): JSONObject {
+        val owner = target(payload, destructive = true)
+        val packageName = requiredPackage(payload)
+        val angle = payload.getDouble("angle").toFloat()
+        val distance = payload.getDouble("distance").toFloat()
+        require(angle.isFinite() && angle in 0f..360f && distance.isFinite() && distance in 0f..2.5f) {
+            "angle must be 0..360 degrees and distance 0..2.5 metres"
+        }
+        val moved = locations.moveRocker(owner.userId, owner.createTime, packageName, angle, distance)
+        return rockerGet(payload).put("success", moved).put("appsStopped", false)
     }
 
     fun mapSourceGet(): JSONObject {

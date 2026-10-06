@@ -10,7 +10,6 @@ import android.webkit.WebSettings;
 
 import java.io.File;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -158,19 +157,11 @@ public class SocialMediaAppCrashPrevention {
     
     
     private static void installContextCrashPrevention() {
-        try {
-            
-            Context context = NexBoxCore.getContext();
-            if (context == null) {
-                Slog.w(TAG, "Host context is null, attempting to recover");
-                
-                recoverContext();
-            }
-            
-            Slog.d(TAG, "Context crash prevention installed");
-        } catch (Exception e) {
-            Slog.w(TAG, "Failed to install context crash prevention: " + e.getMessage(), e);
-        }
+        // This runs from NexBoxCore's static initializer, before doAttachBaseContext.
+        // A framework system Context is not a recovered host Context and must not replace it.
+        Slog.d(TAG, NexBoxCore.getContext() == null
+                ? "stage=contextPending reason=hostNotAttached"
+                : "stage=contextAvailable");
     }
     
     
@@ -190,37 +181,6 @@ public class SocialMediaAppCrashPrevention {
             Slog.d(TAG, "Media crash prevention installed");
         } catch (Exception e) {
             Slog.w(TAG, "Failed to install media crash prevention: " + e.getMessage(), e);
-        }
-    }
-    
-    
-    private static void recoverContext() {
-        try {
-            
-            Context recoveredContext = null;
-            
-            
-            try {
-                Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
-                Method currentActivityThreadMethod = activityThreadClass.getDeclaredMethod("currentActivityThread");
-                Object activityThread = currentActivityThreadMethod.invoke(null);
-                
-                if (activityThread != null) {
-                    Method getSystemContextMethod = activityThreadClass.getDeclaredMethod("getSystemContext");
-                    recoveredContext = (Context) getSystemContextMethod.invoke(activityThread);
-                }
-            } catch (Exception e) {
-                Slog.w(TAG, "Could not recover context from ActivityThread: " + e.getMessage(), e);
-            }
-            
-            if (recoveredContext != null) {
-                Slog.d(TAG, "Successfully recovered context");
-                
-                
-            }
-            
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to recover context: " + e.getMessage(), e);
         }
     }
     

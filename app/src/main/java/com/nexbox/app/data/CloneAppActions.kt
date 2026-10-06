@@ -9,7 +9,14 @@ import com.nexbox.core.NexBoxCore
 internal object CloneAppActions {
     /** A true result confirms dispatch only, not completion of guest startup. */
     fun start(packageName: String, target: CloneTarget): Boolean =
-        NexBoxCore.get().launchApk(packageName, target.userId)
+        synchronized(UsersRepository.mutationLock) {
+            UserIdentityResolver.validateTarget(target)
+            NexLog.trace("Install", "startApp", "package=$packageName userId=${target.userId} generation=${target.createTime}") { operation ->
+                NexBoxCore.get().launchApk(packageName, target.userId).also { accepted ->
+                    operation.finish(accepted, "requestAccepted=$accepted startupComplete=unknown")
+                }
+            }
+        }
 
     fun uninstall(packageName: String, target: CloneTarget) = synchronized(UsersRepository.mutationLock) {
       NexLog.trace("Install", "uninstall", "package=$packageName userId=${target.userId} generation=${target.createTime}") {

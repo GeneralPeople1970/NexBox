@@ -8,13 +8,17 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Process
 import android.util.Base64
+import com.nexbox.app.debug.DebugCommandJson.hasJsonCause
 import com.nexbox.app.data.RuntimeSettingsSaveException
+import com.nexbox.app.data.ModulePostInstallException
 import com.nexbox.app.util.NexLog
+import com.nexbox.app.util.LogPrivacy
 import com.nexbox.core.utils.ConfigurationStopException
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /** Debug-only adb control plane. Release builds do not merge this source set. */
@@ -32,21 +36,34 @@ class DebugCommandProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         var command = ""
-        if (method != METHOD_EXECUTE) return response(command, false, null,
+        var requestId = UUID.randomUUID().toString()
+        if (method != METHOD_EXECUTE) return response(command, requestId, false, null,
             IllegalArgumentException("Unsupported debug provider method"))
-        if (!isAllowedCaller()) return response(command, false, null,
+        if (!isAllowedCaller()) return response(command, requestId, false, null,
             SecurityException("Debug commands require adb shell, root, or the app UID"))
         val callingIdentity = Binder.clearCallingIdentity()
         return try {
             val wire = readPayload(arg, extras)
-            command = wire.optString("command").trim()
-            val payload = wire.optJSONObject("request") ?: JSONObject()
-            val result = router.execute(command, payload)
-            val batchFailed = result.optInt("failureCount", 0) > 0
-            response(command, !batchFailed, result,
-                if (batchFailed) java.io.IOException("Some items failed; see data.failures") else null)
+            require(wire.keys().asSequence().all { it == "command" || it == "request" }) { "Unsupported envelope field" }
+            val requestedCommand = wire.opt("command")
+            require(requestedCommand is String && requestedCommand.matches(Regex("[a-z][a-z0-9.-]{0,79}"))) {
+                "A valid command is required"
+            }
+            command = requestedCommand
+            val payload = if (wire.has("request")) wire.getJSONObject("request") else JSONObject()
+            if (router.isConditionalMutation(command)) {
+                val suppliedId = payload.opt("requestId") as? String
+                com.nexbox.core.utils.MutationReceipt.requireRequestId(suppliedId)
+                requestId = requireNotNull(suppliedId)
+            }
+            val result = router.execute(command, payload, requestId)
+            val failure = debugResultError(result)
+            response(command, requestId, failure == null, result, null, failure)
         } catch (failure: Throwable) {
-            NexLog.e("DebugCLI", "command=$command stage=failed", failure)
+            // JSON exception text can contain the complete input, including credentials or coordinates.
+            val jsonFailure = hasJsonCause(failure)
+            NexLog.e("DebugCLI", "command=$command requestId=$requestId stage=failed error=${errorCode(failure)}",
+                if (jsonFailure) null else failure)
             val saved = if (failure is ConfigurationStopException) {
                 val targets = JSONArray().apply {
                     failure.failedTargets.forEach { target ->
@@ -56,6 +73,10 @@ class DebugCommandProvider : ContentProvider() {
                 }
                 JSONObject().put("configurationSaved", true).put("retryCommand", "config.retry-stops")
                     .put("failedTargets", targets).put("retryRequest", JSONObject().put("targets", targets))
+            } else if (failure is ModulePostInstallException) {
+                JSONObject().put("installationConfirmed", true).put("packageName", failure.packageName)
+                    .put("userId", failure.owner.userId).put("createTime", failure.owner.createTime)
+                    .put("validationConfirmed", false)
             } else if (failure is RuntimeSettingsSaveException) {
                 if (failure.unconfirmedKeys.isEmpty()) {
                     JSONObject().put("configurationSaved", false).put("previousConfigurationRestored", true)
@@ -64,7 +85,7 @@ class DebugCommandProvider : ContentProvider() {
                         .put("unconfirmedKeys", JSONArray(failure.unconfirmedKeys.toList()))
                 }
             } else null
-            response(command, false, saved, failure)
+            response(command, requestId, false, saved, failure)
         } finally {
             Binder.restoreCallingIdentity(callingIdentity)
         }
@@ -94,21 +115,25 @@ class DebugCommandProvider : ContentProvider() {
         val encoded = if (encodedArg.startsWith("b64:")) encodedArg.removePrefix("b64:").trim()
             else extras?.getString(EXTRA_PAYLOAD_B64)?.trim().orEmpty()
         if (encoded.isEmpty()) return JSONObject().put("command", encodedArg)
+        require(encoded.length <= (MAX_PAYLOAD_BYTES * 4 / 3 + 4)) { "Payload is too large" }
         val bytes = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         require(bytes.size <= MAX_PAYLOAD_BYTES) { "Payload is too large" }
         return JSONObject(bytes.toString(Charsets.UTF_8))
     }
 
-    private fun response(command: String, ok: Boolean, data: JSONObject?, failure: Throwable?): Bundle {
+    private fun response(command: String, requestId: String, ok: Boolean, data: JSONObject?, failure: Throwable?,
+                         resultError: DebugCommandError? = null): Bundle {
         val envelope = JSONObject()
             .put("schema", 1)
             .put("ok", ok)
             .put("command", command)
-            .put("requestId", UUID.randomUUID().toString())
+            .put("requestId", requestId)
         if (data != null || ok) envelope.put("data", data ?: JSONObject())
         if (!ok) envelope.put("error", JSONObject()
-            .put("code", errorCode(failure))
-            .put("message", failure?.message?.take(512) ?: "Debug command failed"))
+            .put("code", resultError?.code ?: errorCode(failure))
+            .put("message", LogPrivacy.clean(resultError?.message ?: if (hasJsonCause(failure))
+                "Malformed JSON or a field has the wrong type; use help for this command"
+                else failure?.message ?: "Debug command failed").take(512)))
         val json = envelope.toString()
         val bytes = json.toByteArray(Charsets.UTF_8)
         return Bundle().apply {
@@ -132,10 +157,13 @@ class DebugCommandProvider : ContentProvider() {
     }
 
     private fun errorCode(failure: Throwable?): String = when (failure) {
+        is com.nexbox.core.core.system.pm.PackageCodeAvailability.SourceUnavailableException -> "source_unavailable"
         is ConfigurationStopException -> "config_saved_stop_failed"
         is RuntimeSettingsSaveException -> "runtime_settings_save_failed"
+        is ModulePostInstallException -> "module_installed_validation_failed"
         is SecurityException -> "permission_denied"
         is IllegalArgumentException -> "invalid_request"
+        is JSONException -> "invalid_request"
         is IllegalStateException -> "state_unavailable"
         else -> "command_failed"
     }

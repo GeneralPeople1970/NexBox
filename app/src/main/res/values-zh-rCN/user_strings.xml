@@ -3,9 +3,13 @@
     <string name="user_manage">管理分组</string>
     <string name="user_name">分组名称</string>
     <string name="user_rename">重命名</string>
-    <string name="user_delete">删除分组</string>
+    <string name="user_delete">删除</string>
     <string name="user_delete_warning">删除“%1$s”？该分组的应用、账号和设置将永久清除，共享相册不受影响。</string>
     <string name="user_action_failed">操作失败</string>
+    <string name="user_rename_saved">名称已保存：%1$s</string>
+    <string name="user_rename_refresh_pending">后台名称刷新尚未全部确认。如仍显示旧名称，请从 NexBox 重新打开相关应用。</string>
+    <string name="user_rename_refresh_pending_stopped">部分应用可能已停止。后台名称刷新尚未全部确认，请从 NexBox 重新打开相关应用。</string>
+    <string name="user_rename_relaunch">需要时请从 NexBox 重新打开相关应用。</string>
     <string name="clone_self_not_allowed">NexBox 不能克隆自身</string>
     <string name="app_clear_failed">无法清除应用数据</string>
     <string name="apk_clone_source_failed">无法读取安装包，请检查文件是否完整并兼容当前设备。</string>

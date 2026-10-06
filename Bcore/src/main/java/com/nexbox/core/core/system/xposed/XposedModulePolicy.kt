@@ -13,5 +13,12 @@ class XposedModulePolicy private constructor() {
             return metadata != null && (metadata.containsKey("xposedmodule") || metadata.containsKey("xposedminversion"))
                 || ModuleMetadata.hasModernEntry(info.sourceDir)
         }
+
+        /** Only an explicit static declaration can make a module (including itself) a target. */
+        @JvmStatic
+        fun allowsTarget(modulePackage: String, targetPackage: String, targetIsModule: Boolean,
+                         staticScope: Boolean, declaredScope: Collection<String>): Boolean =
+            if (staticScope) targetPackage in declaredScope
+            else targetPackage != modulePackage && !targetIsModule
     }
 }

@@ -24,7 +24,7 @@ public class IDnsResolverProxy extends BinderInvocationStub {
     protected Object getWho() {
         
         
-        Slog.d(TAG, "IDnsResolverProxy: Returning null for getWho to avoid reflection issues");
+        Slog.d(TAG, "stage=skipped reason=interfaceNotAdapted systemServiceUnchanged=true");
         return null;
     }
 

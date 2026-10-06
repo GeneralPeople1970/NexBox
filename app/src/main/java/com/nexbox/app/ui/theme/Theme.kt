@@ -2,6 +2,7 @@ package com.nexbox.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -151,7 +152,12 @@ fun NexBoxTheme(
         else -> LightColorScheme
     }
 
-    val miuixColors = if (darkTheme) miuixDarkColorScheme() else miuixLightColorScheme()
+    val miuixBase = if (darkTheme) miuixDarkColorScheme() else miuixLightColorScheme()
+    val miuixColors = miuixBase.copy(
+        primaryVariant = miuixBase.primary,
+        primaryContainer = miuixBase.primary,
+        onPrimaryContainer = miuixBase.onPrimary
+    )
     // 配色规则：MIUIX 模式下 Miuix 调色板是色彩角色的唯一来源，MD3 模式下 NexBox 调色板是。
     // 组件永不直接读 MiuixTheme.colorScheme——否则同一个组件会同时从两套调色板取色，
     // 这正是此前 Miuix 皮肤「混乱」的根因。
@@ -230,12 +236,13 @@ fun NexBoxTheme(
             // these providers in one stable slot preserves remembered page/scroll state.
             val materialIndication = LocalIndication.current
             MiuixTheme(colors = miuixColors, textStyles = MiuixTextStyles) {
-                // Miuix's default local is black; provide an explicit root for dark-mode text
-                // and editable text outside a Card/Surface, without recreating the content tree.
+                // Both native content locals default to black outside a Card/Surface.
+                // Root colors cover independent windows; container/slot colors still override them.
                 val indication = if (appearance.uiStyle == UiStyle.MIUIX) LocalIndication.current
                     else materialIndication
                 CompositionLocalProvider(
                     LocalIndication provides indication,
+                    LocalContentColor provides colorScheme.onBackground,
                     MiuixLocalContentColor provides colorScheme.onBackground,
                     content = content
                 )

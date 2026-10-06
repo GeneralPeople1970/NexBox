@@ -26,8 +26,8 @@ import com.nexbox.core.core.system.user.UserResourceNamespace;
 /** OS records retain reversible package/user-generation ownership after server death. */
 public class BNotificationManagerService extends IBNotificationManagerService.Stub implements ISystemService {
     private static final BNotificationManagerService INSTANCE = new BNotificationManagerService();
-    public static final String CHANNEL_BLACK = UserResourceNamespace.CHANNEL_MARKER;
-    public static final String GROUP_BLACK = UserResourceNamespace.GROUP_MARKER;
+    public static final String CHANNEL_NAMESPACE = UserResourceNamespace.CHANNEL_MARKER;
+    public static final String GROUP_NAMESPACE = UserResourceNamespace.GROUP_MARKER;
     private final NotificationManager real = NexBoxCore.getContext().getSystemService(NotificationManager.class);
     public static BNotificationManagerService get() { return INSTANCE; }
     @Override public void systemReady() { NotificationChannelManager.get(); }
@@ -68,13 +68,13 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     }
     private NotificationChannel toGuest(NotificationChannel channel, String pkg, int userId) {
         NotificationChannel result = copy(channel, NotificationChannel.CREATOR);
-        BRNotificationChannel.get(result)._set_mId(original(channel.getId(), CHANNEL_BLACK, pkg, userId));
-        result.setGroup(original(channel.getGroup(), GROUP_BLACK, pkg, userId));
+        BRNotificationChannel.get(result)._set_mId(original(channel.getId(), CHANNEL_NAMESPACE, pkg, userId));
+        result.setGroup(original(channel.getGroup(), GROUP_NAMESPACE, pkg, userId));
         return result;
     }
     @Override public NotificationChannel getNotificationChannel(String id, int userId) {
         String pkg = caller(userId).getPackageName();
-        NotificationChannel channel = real.getNotificationChannel(scoped(id, CHANNEL_BLACK, pkg, userId));
+        NotificationChannel channel = real.getNotificationChannel(scoped(id, CHANNEL_NAMESPACE, pkg, userId));
         return channel == null ? null : toGuest(channel, pkg, userId);
     }
     @Override public List<NotificationChannel> getNotificationChannels(String packageName, int userId) {
@@ -82,34 +82,34 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         if (!pkg.equals(packageName)) throw new SecurityException("Notification package mismatch");
         List<NotificationChannel> result = new ArrayList<>();
         for (NotificationChannel channel : real.getNotificationChannels()) {
-            if (original(channel.getId(), CHANNEL_BLACK, pkg, userId) != null) result.add(toGuest(channel, pkg, userId));
+            if (original(channel.getId(), CHANNEL_NAMESPACE, pkg, userId) != null) result.add(toGuest(channel, pkg, userId));
         }
         return result;
     }
     @Override public void createNotificationChannel(NotificationChannel channel, int userId) {
         String pkg = caller(userId).getPackageName();
         NotificationChannel mapped = copy(channel, NotificationChannel.CREATOR);
-        BRNotificationChannel.get(mapped)._set_mId(scoped(channel.getId(), CHANNEL_BLACK, pkg, userId));
-        mapped.setGroup(scoped(channel.getGroup(), GROUP_BLACK, pkg, userId));
+        BRNotificationChannel.get(mapped)._set_mId(scoped(channel.getId(), CHANNEL_NAMESPACE, pkg, userId));
+        mapped.setGroup(scoped(channel.getGroup(), GROUP_NAMESPACE, pkg, userId));
         real.createNotificationChannel(mapped);
     }
     @Override public void deleteNotificationChannel(String channelId, int userId) {
         String pkg = caller(userId).getPackageName();
-        real.deleteNotificationChannel(scoped(channelId, CHANNEL_BLACK, pkg, userId));
+        real.deleteNotificationChannel(scoped(channelId, CHANNEL_NAMESPACE, pkg, userId));
     }
     @Override public List<NotificationChannelGroup> getNotificationChannelGroups(String packageName, int userId) {
         String pkg = caller(userId).getPackageName();
         if (!pkg.equals(packageName)) throw new SecurityException("Notification package mismatch");
         List<NotificationChannelGroup> result = new ArrayList<>();
         for (NotificationChannelGroup group : real.getNotificationChannelGroups()) {
-            String id = original(group.getId(), GROUP_BLACK, pkg, userId);
+            String id = original(group.getId(), GROUP_NAMESPACE, pkg, userId);
             if (id == null) continue;
             NotificationChannelGroup mapped = copy(group, NotificationChannelGroup.CREATOR);
             BRNotificationChannelGroup.get(mapped)._set_mId(id);
             List<NotificationChannel> channels = BRNotificationChannelGroup.get(mapped).mChannels();
             if (channels != null) {
                 List<NotificationChannel> originals = new ArrayList<>();
-                for (NotificationChannel channel : channels) if (original(channel.getId(), CHANNEL_BLACK, pkg, userId) != null) originals.add(toGuest(channel, pkg, userId));
+                for (NotificationChannel channel : channels) if (original(channel.getId(), CHANNEL_NAMESPACE, pkg, userId) != null) originals.add(toGuest(channel, pkg, userId));
                 channels.clear(); channels.addAll(originals);
             }
             result.add(mapped);
@@ -119,20 +119,20 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override public void createNotificationChannelGroup(NotificationChannelGroup group, int userId) {
         String pkg = caller(userId).getPackageName();
         NotificationChannelGroup mapped = copy(group, NotificationChannelGroup.CREATOR);
-        BRNotificationChannelGroup.get(mapped)._set_mId(scoped(group.getId(), GROUP_BLACK, pkg, userId));
+        BRNotificationChannelGroup.get(mapped)._set_mId(scoped(group.getId(), GROUP_NAMESPACE, pkg, userId));
         List<NotificationChannel> channels = BRNotificationChannelGroup.get(mapped).mChannels();
         if (channels != null) channels.clear();
         real.createNotificationChannelGroup(mapped);
         for (NotificationChannel channel : group.getChannels()) createNotificationChannel(channel, userId);
     }
     @Override public void deleteNotificationChannelGroup(String id, int userId) {
-        real.deleteNotificationChannelGroup(scoped(id, GROUP_BLACK, caller(userId).getPackageName(), userId));
+        real.deleteNotificationChannelGroup(scoped(id, GROUP_NAMESPACE, caller(userId).getPackageName(), userId));
     }
     @Override public void enqueueNotificationWithTag(int id, String tag, Notification notification, int userId) {
         String pkg = caller(userId).getPackageName();
         Notification mapped = notification.clone();
-        BRNotificationO.get(mapped)._set_mChannelId(scoped(notification.getChannelId(), CHANNEL_BLACK, pkg, userId));
-        BRNotificationO.get(mapped)._set_mGroupKey(scoped(notification.getGroup(), GROUP_BLACK, pkg, userId));
+        BRNotificationO.get(mapped)._set_mChannelId(scoped(notification.getChannelId(), CHANNEL_NAMESPACE, pkg, userId));
+        BRNotificationO.get(mapped)._set_mGroupKey(scoped(notification.getGroup(), GROUP_NAMESPACE, pkg, userId));
         real.notify(tag(tag, pkg, userId), id, mapped);
     }
     @Override public void cancelNotificationWithTag(int id, String tag, int userId) {
@@ -153,8 +153,8 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
             try { originalTag = encoded.equals("n") ? null : decode(encoded.substring(1)); }
             catch (IllegalArgumentException malformed) { continue; }
             Notification notification = active.getNotification().clone();
-            BRNotificationO.get(notification)._set_mChannelId(original(notification.getChannelId(), CHANNEL_BLACK, pkg, userId));
-            BRNotificationO.get(notification)._set_mGroupKey(original(notification.getGroup(), GROUP_BLACK, pkg, userId));
+            BRNotificationO.get(notification)._set_mChannelId(original(notification.getChannelId(), CHANNEL_NAMESPACE, pkg, userId));
+            BRNotificationO.get(notification)._set_mGroupKey(original(notification.getGroup(), GROUP_NAMESPACE, pkg, userId));
             result.add(new StatusBarNotification(pkg, pkg, active.getId(), originalTag, owner.buid, owner.pid,
                     0, notification, active.getUser(), active.getPostTime()));
         }
@@ -170,16 +170,16 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         if (userId < 0) return;
         for (StatusBarNotification active : real.getActiveNotifications()) {
             if (UserResourceNamespace.notificationTagBelongsToUser(active.getTag(), userId) ||
-                    (active.getTag() == null && UserResourceNamespace.belongsToUser(active.getNotification().getChannelId(), CHANNEL_BLACK, userId))) real.cancel(active.getTag(), active.getId());
+                    (active.getTag() == null && UserResourceNamespace.belongsToUser(active.getNotification().getChannelId(), CHANNEL_NAMESPACE, userId))) real.cancel(active.getTag(), active.getId());
         }
-        for (NotificationChannel channel : real.getNotificationChannels()) if (UserResourceNamespace.belongsToUser(channel.getId(), CHANNEL_BLACK, userId)) real.deleteNotificationChannel(channel.getId());
-        for (NotificationChannelGroup group : real.getNotificationChannelGroups()) if (UserResourceNamespace.belongsToUser(group.getId(), GROUP_BLACK, userId)) real.deleteNotificationChannelGroup(group.getId());
+        for (NotificationChannel channel : real.getNotificationChannels()) if (UserResourceNamespace.belongsToUser(channel.getId(), CHANNEL_NAMESPACE, userId)) real.deleteNotificationChannel(channel.getId());
+        for (NotificationChannelGroup group : real.getNotificationChannelGroups()) if (UserResourceNamespace.belongsToUser(group.getId(), GROUP_NAMESPACE, userId)) real.deleteNotificationChannelGroup(group.getId());
     }
     public void deletePackageNotification(String packageName, int userId) {
         String prefix = tagPrefix(packageName, userId);
         for (StatusBarNotification active : real.getActiveNotifications()) if (active.getTag() != null && active.getTag().startsWith(prefix)) real.cancel(active.getTag(), active.getId());
-        for (NotificationChannel channel : real.getNotificationChannels()) if (original(channel.getId(), CHANNEL_BLACK, packageName, userId) != null) real.deleteNotificationChannel(channel.getId());
-        for (NotificationChannelGroup group : real.getNotificationChannelGroups()) if (original(group.getId(), GROUP_BLACK, packageName, userId) != null) real.deleteNotificationChannelGroup(group.getId());
+        for (NotificationChannel channel : real.getNotificationChannels()) if (original(channel.getId(), CHANNEL_NAMESPACE, packageName, userId) != null) real.deleteNotificationChannel(channel.getId());
+        for (NotificationChannelGroup group : real.getNotificationChannelGroups()) if (original(group.getId(), GROUP_NAMESPACE, packageName, userId) != null) real.deleteNotificationChannelGroup(group.getId());
     }
     public static int getNotificationId(int userId, int id, String pkg) { return (pkg + userId + id).hashCode(); }
 }

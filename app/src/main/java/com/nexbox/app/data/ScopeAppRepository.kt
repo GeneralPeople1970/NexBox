@@ -14,7 +14,8 @@ data class ScopeApp(
     val packageName: String,
     val label: String,
     val versionName: String? = null,
-    val iconKey: AppIconKey? = null
+    val iconKey: AppIconKey? = null,
+    val isModule: Boolean = false
 )
 
 /** IO-only. A failed package-service read must not be mistaken for an empty scope. */
@@ -22,11 +23,12 @@ class ScopeAppRepository(private val context: Context = App.getContext()) {
     fun load(
         userId: Int,
         allowedPackages: Set<String>? = null,
-        excludedPackages: Set<String> = emptySet()
+        excludedPackages: Set<String> = emptySet(),
+        includeModules: Boolean = false
     ): List<ScopeApp> {
         val owner = CloneTarget(userId, checkNotNull(UserIdentityResolver.userIdentity(userId)) { "Scope user unavailable" })
         val revision = UsersRepository.changes.value
-        val apps = packages(userId, allowedPackages, excludedPackages).map { info ->
+        val apps = packages(userId, allowedPackages, excludedPackages, includeModules).map { info ->
             val application = checkNotNull(info.applicationInfo)
             ScopeApp(
                 packageName = info.packageName,
@@ -34,7 +36,8 @@ class ScopeAppRepository(private val context: Context = App.getContext()) {
                     .getOrNull()?.takeIf { it.isNotBlank() } ?: info.packageName,
                 versionName = info.versionName,
                 iconKey = AppIconLoader.key(application, owner, PackageInfoCompat.getLongVersionCode(info),
-                    info.lastUpdateTime)
+                    info.lastUpdateTime),
+                isModule = includeModules && isModule(application)
             )
         }.sortedWith(compareBy<ScopeApp> { it.label.lowercase() }.thenBy { it.packageName })
         check(UserIdentityResolver.userIdentity(userId) == owner.createTime && UsersRepository.changes.value == revision) {
@@ -51,11 +54,12 @@ class ScopeAppRepository(private val context: Context = App.getContext()) {
     private fun packages(
         userId: Int,
         allowedPackages: Set<String>? = null,
-        excludedPackages: Set<String> = emptySet()
+        excludedPackages: Set<String> = emptySet(),
+        includeModules: Boolean = false
     ): List<PackageInfo> = clonedPackages(userId).filter { info ->
         info.packageName !in excludedPackages &&
             (allowedPackages == null || info.packageName in allowedPackages) &&
-            !isModule(checkNotNull(info.applicationInfo))
+            (includeModules || !isModule(checkNotNull(info.applicationInfo)))
     }
 
     private fun clonedPackages(userId: Int): List<PackageInfo> {

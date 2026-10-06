@@ -1,7 +1,5 @@
-// IBPackageManagerService.aidl
 package com.nexbox.core.core.system.pm;
 
-// Declare any non-default types here with import statements
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.PackageInfo;
@@ -42,6 +40,10 @@ interface IBPackageManagerService {
     InstallResult installPackageAsUserIfMatches(String file, in InstallOption option, int userId,
         long expectedUserCreateTime, String expectedPackageName);
     InstallResult installExistingPackageAsUser(String packageName, int userId);
+    InstallResult installPackageUpdateAsUserIfMatches(String file, in InstallOption option, int userId,
+        long expectedUserCreateTime);
+    InstallResult installExistingPackageAsUserIfMatches(String packageName, int userId,
+        long expectedUserCreateTime);
     void uninstallPackageAsUser(String packageName, int userId);
     boolean uninstallPackageAsUserIfMatches(String packageName, int userId, long expectedUserCreateTime);
     void uninstallPackage(String packageName);
@@ -60,4 +62,10 @@ interface IBPackageManagerService {
     void setApplicationLocales(String packageName, String languageTags, int userId);
     void setOverrideLocaleConfig(String packageName, String languageTags, int userId);
     IBCloneInstallSession prepareCloneInstall(String source, in InstallOption option, IBinder owner);
+    Bundle syncHostPackages(String packageName);
+    Bundle getRawPackageInventory(int userId, long createTime);
+    Bundle installGmsIfInventory(int userId, long createTime, String expectedInventoryToken,
+        boolean requireTraceFree, String requestId);
+    Bundle uninstallGmsIfInventory(int userId, long createTime, String expectedInventoryToken,
+        in List<Bundle> expectedComponents, String requestId);
 }

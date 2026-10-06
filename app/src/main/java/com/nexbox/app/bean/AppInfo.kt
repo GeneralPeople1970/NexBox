@@ -9,7 +9,8 @@ data class AppInfo(
     val packageName: String,
     val sourceDir: String? = null,
     val isXpModule: Boolean = false,
-    val iconKey: AppIconKey? = null
+    val iconKey: AppIconKey? = null,
+    val sourceAvailable: Boolean = true
 ) {
     constructor(name: String, packageName: String, icon: Drawable?) : this(name, icon, packageName, null, false)
 }

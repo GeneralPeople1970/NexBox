@@ -1,139 +1,134 @@
 package com.nexbox.app.debug
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
+import com.nexbox.app.util.LogHistoryParser
+import com.nexbox.app.util.LogOrigin
+import com.nexbox.app.util.LogPrivacy
+import com.nexbox.app.util.LogQuery
+import com.nexbox.app.util.LogSettings
 import com.nexbox.app.util.NexLog
+import com.nexbox.app.util.QueryLogRecord
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal class DebugLogsCommands(private val context: Context) {
     fun logsGet(): JSONObject {
-        val settings = NexLog.settings.value
-        val entries = NexLog.snapshot()
-        val levelCounts = JSONObject()
-        NexLog.Level.entries.forEach { level ->
-            levelCounts.put(level.name, entries.count { it.level == level })
-        }
-        val levels = JSONArray().apply {
-            NexLog.Level.entries.forEach { level ->
-                put(JSONObject().put("name", level.name).put("label", level.label).put("priority", level.priority))
-            }
-        }
+        val capture = NexLog.capture()
+        val settings = capture.configuration.settings
+        val entries = capture.entries
+        val pipeline = NexLog.pipelineStatus()
         return JSONObject()
-            .put("recordingEnabled", settings.recordingEnabled)
-            .put("adbEnabled", settings.adbEnabled)
+            .put("recordingEnabled", settings.recordingEnabled).put("adbEnabled", settings.adbEnabled)
+            .put("detailedEnabled", settings.detailedEnabled).put("displayMinLevel", settings.minimumDisplayLevel.name)
+            .put("captureMinLevel", settings.minimumCaptureLevel.name)
             .put("debugEnabled", settings.recordingEnabled && settings.adbEnabled)
             .put("cliEnabled", settings.recordingEnabled && settings.adbEnabled)
             .put("captureEnabled", settings.recordingEnabled || settings.adbEnabled)
-            .put("entryCount", entries.size)
-            .put("maxEntries", 3000)
-            .put("levelCounts", levelCounts)
-            .put("levels", levels)
-            .put("storageError", NexLog.storageError.value ?: JSONObject.NULL)
+            .put("entryCount", entries.size).put("maxEntries", 3000)
+            .put("captureSession", pipeline.captureSession).put("epoch", capture.configuration.epoch)
+            .put("lastId", capture.lastId).put("pendingDiskEntries", pipeline.pendingWrites)
+            .put("droppedDiskEntries", pipeline.droppedWrites)
+            .put("clearRequestedEpoch", pipeline.clearRequestedEpoch ?: JSONObject.NULL)
+            .put("clearCompletedEpoch", pipeline.clearCompletedEpoch ?: JSONObject.NULL)
+            .put("clearFailedEpoch", pipeline.clearFailedEpoch ?: JSONObject.NULL)
+            .put("clearState", pipeline.clearState).put("clearPending", pipeline.clearState == "pending")
+            .put("levelCounts", JSONObject().apply { NexLog.Level.entries.forEach { level ->
+                put(level.name, entries.count { it.level == level })
+            } })
+            .put("levels", JSONArray().apply { NexLog.Level.entries.forEach { level ->
+                put(JSONObject().put("name", level.name).put("label", level.label).put("priority", level.priority))
+            } })
+            .put("storageError", NexLog.storageError.value?.let(LogPrivacy::clean) ?: JSONObject.NULL)
             .put("oldestTimeMillis", entries.minOfOrNull { it.timeMillis } ?: JSONObject.NULL)
             .put("newestTimeMillis", entries.maxOfOrNull { it.timeMillis } ?: JSONObject.NULL)
     }
 
     fun logsSet(payload: JSONObject): JSONObject {
-        val combinedKey = when {
-            payload.has("debugEnabled") -> "debugEnabled"
-            payload.has("cliEnabled") -> "cliEnabled"
-            else -> null
+        val debug = boolean(payload, "debugEnabled")
+        val cli = boolean(payload, "cliEnabled")
+        require(debug == null || cli == null || debug == cli) { "debugEnabled and cliEnabled disagree" }
+        val combined = debug ?: cli
+        val recording = boolean(payload, "recordingEnabled")
+        val adb = boolean(payload, "adbEnabled")
+        require(combined == null || ((recording == null || recording == combined) && (adb == null || adb == combined))) {
+            "Combined and individual logging settings disagree; use individual settings for separate destinations"
         }
-        if (combinedKey != null) {
-            val requested = payload.getBoolean(combinedKey)
-            check(NexLog.setDebugEnabled(requested) &&
-                NexLog.settings.value.recordingEnabled == requested &&
-                NexLog.settings.value.adbEnabled == requested) { "Could not update debug logging setting" }
-        }
-        if (payload.has("recordingEnabled")) {
-            val requested = payload.getBoolean("recordingEnabled")
-            check(NexLog.setRecordingEnabled(requested) &&
-                NexLog.settings.value.recordingEnabled == requested) { "Could not update recording setting" }
-        }
-        if (payload.has("adbEnabled")) {
-            val requested = payload.getBoolean("adbEnabled")
-            check(NexLog.setAdbEnabled(requested) &&
-                NexLog.settings.value.adbEnabled == requested) { "Could not update adb logging setting" }
-        }
-        return logsGet()
+        val detailed = boolean(payload, "detailedEnabled")
+        check(NexLog.setOptions(recording ?: combined, adb ?: combined, detailed)) { "Could not update logging settings" }
+        return logsGet().put("configurationUpdated", true).put("persistence", "asynchronous")
     }
 
     fun logsClear(): JSONObject {
         val before = NexLog.snapshot().size
         NexLog.i("DebugCLI", "action=clear-logs entries=$before")
-        check(NexLog.clear()) { "Could not clear diagnostic logs" }
-        return logsGet()
-            .put("clearedEntries", before)
-            .put("clearScheduled", true)
+        check(NexLog.clear()) { "Could not schedule diagnostic log clearing" }
+        return logsGet().apply {
+            put("clearedEntries", before).put("clearScheduled", true).put("memoryCleared", true)
+            put("success", getString("clearState") != "failed")
+            put("diskClearConfirmed", getString("clearState") == "completed")
+        }
     }
 
     fun logsList(payload: JSONObject): JSONObject {
-        val all = NexLog.snapshot()
-        val filtered = filterLogEntries(all, payload)
-        val limit = logLimit(payload)
-        val selected = if (payload.optBoolean("newestFirst", true)) {
-            filtered.sortedWith(compareByDescending<NexLog.Entry> { it.timeMillis }.thenByDescending { it.id })
-        } else {
-            filtered.sortedWith(compareBy<NexLog.Entry> { it.timeMillis }.thenBy { it.id })
-        }.take(limit)
-        return JSONObject()
-            .put("totalCount", all.size)
-            .put("matchedCount", filtered.size)
-            .put("returnedCount", selected.size)
-            .put("minLevel", payload.optString("minLevel").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
-            .put("level", payload.optString("level").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
-            .put("query", payload.optString("query").trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
-            .put("tag", payload.optString("tag").trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
-            .put("userId", if (payload.has("userId")) payload.getInt("userId") else JSONObject.NULL)
-            .put("createTime", if (payload.has("createTime")) payload.getLong("createTime") else JSONObject.NULL)
-            .put("packageName", payload.optString("packageName").trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
-            .put("process", payload.optString("process").trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
-            .put("thread", payload.optString("thread").trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
-            .put("session", payload.optString("session").trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
-            .put("context", payload.optString("context").trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
-            .put("entries", JSONArray().apply { selected.forEach { put(logEntryJson(it)) } })
+        val capture = NexLog.capture()
+        val session = NexLog.pipelineStatus().captureSession
+        val after = long(payload, "afterId")
+        if (payload.has("captureSession")) check(payload.getString("captureSession") == session) {
+            "Capture session changed; obtain a new log cursor"
+        }
+        if (after != null) {
+            require(payload.has("captureSession")) { "afterId requires captureSession from logs.get/list" }
+            require(after <= capture.lastId) { "afterId is newer than the current capture" }
+            require(!payload.optBoolean("newestFirst", false)) { "Cursor reads are oldest ID first" }
+        }
+        val filter = query(payload, capture.configuration.settings)
+        val matches = capture.entries.filter { (after == null || it.id > after) && filter.matches(it) }
+        val selected = if (after != null) matches.sortedBy { it.id }.take(limit(payload, 300, 3000)).map { QueryLogRecord.from(it) }
+            else order(matches.map { QueryLogRecord.from(it) }, payload.optBoolean("newestFirst", true))
+                .take(limit(payload, 300, 3000))
+        return JSONObject().put("totalCount", capture.entries.size).put("matchedCount", matches.size)
+            .put("effectiveMinLevel", filter.minimum?.name ?: "ALL")
+            .put("returnedCount", selected.size).put("captureSession", session).put("epoch", capture.configuration.epoch)
+            .put("nextAfterId", if (after == null) capture.lastId else selected.lastOrNull()?.id ?: capture.lastId)
+            .put("oldestAvailableId", capture.entries.firstOrNull()?.id ?: JSONObject.NULL)
+            .put("cursorTruncated", after != null && capture.lostEntriesAfter(after))
+            .put("entries", JSONArray().apply { selected.forEach { put(recordJson(it)) } })
     }
 
     fun logsHistory(payload: JSONObject): JSONObject {
-        val minimum = payload.optString("minLevel").trim().takeIf { it.isNotEmpty() }?.let(::parseLogLevelFilter)
-        val exact = payload.optString("level").trim().takeIf { it.isNotEmpty() }?.let(::parseLogLevelFilter)
-        val queryTerms = payload.optString("query").trim().take(160).split(Regex("\\s+"))
-            .filter { it.isNotEmpty() }.take(12)
-        val tag = payload.optString("tag").trim().takeIf { it.isNotEmpty() }
-        val requestedLimit = payload.optInt("limit", 1000)
-        require(requestedLimit in 1..10000) { "limit must be between 1 and 10000" }
-        val limit = requestedLimit
-        val history = NexLog.historyForDebug()
-        val lines = JSONArray()
-        var matched = 0
-        outer@ for (file in history) {
-            val fileLines = file.text.lines()
-            for (index in fileLines.indices) {
-                val line = fileLines[index]
-                if (line.isBlank()) continue
-                val level = NexLog.Level.entries.firstOrNull { line.contains(" ${it.label}/") }
-                if (minimum != null && (level == null || level.priority < minimum.priority)) continue
-                if (exact != null && level != exact) continue
-                if (tag != null && !line.contains("/$tag:", true) && !line.contains(" $tag/", true)) continue
-                if (!queryTerms.all { term -> line.contains(term, true) }) continue
-                matched++
-                if (lines.length() < limit) {
-                    lines.put(JSONObject().put("file", file.name).put("line", index + 1).put("text", line))
-                }
-                if (lines.length() >= limit && payload.optBoolean("stopAtLimit", false)) break@outer
-            }
-        }
-        return JSONObject().put("matchedCount", matched).put("returnedCount", lines.length())
-            .put("files", history.size).put("entries", lines)
+        val requestedLimit = limit(payload, 1000, 10000)
+        val filter = query(payload)
+        val files = NexLog.historyForDebug()
+        val records = order(files.flatMap(LogHistoryParser::parse), payload.optBoolean("newestFirst", true))
+        val stop = payload.optBoolean("stopAtLimit", false)
+        val matches = records.asSequence().filter(filter::matches)
+            .take(if (stop) requestedLimit + 1 else Int.MAX_VALUE).toList()
+        val selected = matches.take(requestedLimit)
+        return JSONObject().put("unit", "record").put("matchedCount", matches.size)
+            .put("effectiveMinLevel", filter.minimum?.name ?: "ALL")
+            .put("matchedCountExact", !stop || matches.size <= requestedLimit)
+            .put("returnedCount", selected.size).put("hasMore", matches.size > requestedLimit)
+            .put("files", files.size).put("sourceTruncated", files.any { it.truncated })
+            .put("entries", JSONArray().apply { selected.forEach { put(recordJson(it)) } })
     }
 
     fun logsExport(payload: JSONObject): JSONObject {
         val diagnostics = payload.optBoolean("diagnostics", false)
-        val snapshot = NexLog.snapshot()
-        val filtered = if (diagnostics) emptyList() else filterLogEntries(snapshot, payload)
+        require(!diagnostics || payload.keys().asSequence().all { it == "diagnostics" }) {
+            "Diagnostics exports contain full history and cannot be combined with snapshot filters"
+        }
+        val capture = NexLog.capture()
+        val filter = query(payload, capture.configuration.settings)
+        val snapshot = capture.entries
+        val matching = if (diagnostics) emptyList() else snapshot.filter(filter::matches)
+        val selectedIds = order(matching.map { QueryLogRecord.from(it) }, payload.optBoolean("newestFirst", true))
+            .take(limit(payload, 3000, 3000)).mapTo(hashSetOf()) { it.id }
+        val selected = matching.filter { it.id in selectedIds }
         val uri = if (diagnostics) NexLog.exportDiagnosticsForShare()
-        else NexLog.exportForShare(filtered, "CLI filtered logs")
+            else NexLog.exportForShare(selected, "CLI filtered logs")
         check(uri != null) { "Log export is unavailable" }
         val directory = requireNotNull(context.getExternalFilesDir(DebugCommandProvider.DEBUG_DIRECTORY)) {
             "External app storage is unavailable for log export"
@@ -143,95 +138,97 @@ internal class DebugLogsCommands(private val context: Context) {
             it.isFile && it.name.startsWith("logs-export-") &&
                 System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L
         }.forEach { it.delete() }
-        val extension = if (diagnostics) ".zip" else ".txt"
-        val output = File.createTempFile("logs-export-", extension, directory)
+        val output = File.createTempFile("logs-export-", if (diagnostics) ".zip" else ".txt", directory)
         try {
-            val input = context.contentResolver.openInputStream(uri)
-            checkNotNull(input) { "Could not read generated log export" }.use { stream ->
-                output.outputStream().use { out -> stream.copyTo(out) }
+            checkNotNull(context.contentResolver.openInputStream(uri)) { "Could not read generated log export" }.use { input ->
+                output.outputStream().use { input.copyTo(it) }
             }
         } catch (failure: Throwable) {
             output.delete()
             throw failure
         }
-        return JSONObject()
-            .put("kind", if (diagnostics) "diagnostics" else "snapshot")
-            .put("path", output.absolutePath)
-            .put("fileName", output.name)
-            .put("sizeBytes", output.length())
-            .put("diagnostics", diagnostics)
-            .put("matchedCount", if (diagnostics) JSONObject.NULL else filtered.size)
+        return JSONObject().put("kind", if (diagnostics) "diagnostics" else "snapshot")
+            .put("path", output.absolutePath).put("fileName", output.name).put("sizeBytes", output.length())
+            .put("diagnostics", diagnostics).put("matchedCount", if (diagnostics) JSONObject.NULL else matching.size)
+            .put("exportedCount", if (diagnostics) JSONObject.NULL else selected.size)
+            .put("effectiveMinLevel", if (diagnostics) JSONObject.NULL else filter.minimum?.name ?: "ALL")
+            .put("order", "chronological")
     }
 
-    private fun filterLogEntries(entries: List<NexLog.Entry>, payload: JSONObject): List<NexLog.Entry> {
-        val minimum = payload.optString("minLevel").trim().takeIf { it.isNotEmpty() }?.let(::parseLogLevelFilter)
-        val exact = payload.optString("level").trim().takeIf { it.isNotEmpty() }?.let(::parseLogLevelFilter)
-        val queryTerms = payload.optString("query").trim().take(160).split(Regex("\\s+"))
-            .filter { it.isNotEmpty() }.take(12)
-        val tag = payload.optString("tag").trim().takeIf { it.isNotEmpty() }
-        val process = payload.optString("process").trim().takeIf { it.isNotEmpty() }
-        val thread = payload.optString("thread").trim().takeIf { it.isNotEmpty() }
-        val session = payload.optString("session").trim().takeIf { it.isNotEmpty() }
-        val context = payload.optString("context").trim().takeIf { it.isNotEmpty() }
-        val packageName = payload.optString("packageName").trim().takeIf { it.isNotEmpty() }
-        val userId = if (payload.has("userId")) payload.getInt("userId") else null
-        val userContext = userId?.let { Regex("(?:^|\\s)userId=${Regex.escape(it.toString())}(?:\\s|$)") }
-        val createTime = if (payload.has("createTime")) payload.getLong("createTime") else null
-        val generationContext = createTime?.let { Regex("(?:^|\\s)generation=${Regex.escape(it.toString())}(?:\\s|$)") }
-        val since = if (payload.has("sinceMillis")) payload.getLong("sinceMillis") else null
-        val until = if (payload.has("untilMillis")) payload.getLong("untilMillis") else null
-        require(since == null || until == null || since <= until) { "sinceMillis must be <= untilMillis" }
-        return entries.filter { entry ->
-            (minimum == null || entry.level.priority >= minimum.priority) &&
-                (exact == null || entry.level == exact) &&
-                (tag == null || entry.tag.contains(tag, ignoreCase = true)) &&
-                (process == null || entry.origin?.process?.contains(process, true) == true) &&
-                (thread == null || entry.origin?.thread?.contains(thread, true) == true) &&
-                (session == null || entry.origin?.session?.contains(session, true) == true) &&
-                (context == null || entry.origin?.context?.contains(context, true) == true) &&
-                (packageName == null || entry.message.contains(packageName, true) ||
-                    entry.origin?.context?.contains(packageName, true) == true) &&
-                matchesRegex(userContext, entry.origin?.context) &&
-                matchesRegex(generationContext, entry.origin?.context) &&
-                (since == null || entry.timeMillis >= since) &&
-                (until == null || entry.timeMillis <= until) &&
-                queryTerms.all { term ->
-                    entry.tag.contains(term, true) || entry.message.contains(term, true) ||
-                        entry.origin?.let { origin ->
-                            origin.process.contains(term, true) || origin.thread.contains(term, true) ||
-                                origin.session.contains(term, true) || origin.context.contains(term, true)
-                        } == true
-                }
+    fun logsExits(payload: JSONObject): JSONObject {
+        val filter = query(payload, settings = null)
+        val manager = checkNotNull(context.getSystemService(ActivityManager::class.java)) { "Activity manager unavailable" }
+        val requestedLimit = limit(payload, 20, 64)
+        val exits = manager.getHistoricalProcessExitReasons(context.packageName, payload.optInt("pid", 0), 64)
+            .filter { exit -> filter.matches(QueryLogRecord(exit.timestamp, null, null, "",
+                LogOrigin(exit.timestamp, exit.processName, exit.pid, "", ""))) }.take(requestedLimit)
+        return JSONObject().put("scope", "host_uid").put("returnedCount", exits.size)
+            .put("entries", JSONArray().apply { exits.forEach { exit ->
+                put(JSONObject().put("timeMillis", exit.timestamp).put("process", exit.processName).put("pid", exit.pid)
+                    .put("reason", exit.reason).put("reasonName", when (exit.reason) {
+                        ApplicationExitInfo.REASON_CRASH -> "java_crash"
+                        ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
+                        ApplicationExitInfo.REASON_ANR -> "anr"
+                        ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
+                        ApplicationExitInfo.REASON_USER_REQUESTED -> "user_requested"
+                        ApplicationExitInfo.REASON_EXIT_SELF -> "exit_self"
+                        ApplicationExitInfo.REASON_SIGNALED -> "signaled"
+                        else -> "other"
+                    }).put("status", exit.status).put("importance", exit.importance)
+                    .put("pssKb", exit.pss).put("rssKb", exit.rss))
+            } })
+    }
+
+    private fun query(payload: JSONObject, settings: LogSettings? = NexLog.settings.value) = LogQuery(
+        minimum = string(payload, "minLevel")?.let(::parseLevel),
+        exact = string(payload, "level")?.let(::parseLevel), query = payload.optString("query"),
+        tag = string(payload, "tag"), process = string(payload, "process"), thread = string(payload, "thread"),
+        session = string(payload, "session"), context = string(payload, "context"),
+        packageName = string(payload, "packageName"),
+        userId = if (payload.has("userId")) payload.getInt("userId") else null,
+        generation = long(payload, "createTime"), since = long(payload, "sinceMillis"), until = long(payload, "untilMillis"),
+        pid = if (payload.has("pid")) payload.getInt("pid") else null, requestId = string(payload, "requestId")
+    ).let { if (settings == null) it else it.withSettings(settings) }
+
+    private fun order(records: List<QueryLogRecord>, newest: Boolean): List<QueryLogRecord> =
+        records.sortedWith { left, right ->
+            val time = when {
+                left.timeMillis == null -> if (right.timeMillis == null) 0 else 1
+                right.timeMillis == null -> -1
+                newest -> right.timeMillis.compareTo(left.timeMillis)
+                else -> left.timeMillis.compareTo(right.timeMillis)
+            }
+            if (time != 0) time else {
+                val leftId = left.id ?: left.line?.toLong() ?: 0L
+                val rightId = right.id ?: right.line?.toLong() ?: 0L
+                if (newest) rightId.compareTo(leftId) else leftId.compareTo(rightId)
+            }
+        }
+
+    private fun limit(payload: JSONObject, default: Int, maximum: Int): Int =
+        payload.optInt("limit", default).also { require(it in 1..maximum) { "limit must be between 1 and $maximum" } }
+
+    private fun string(payload: JSONObject, key: String): String? =
+        if (payload.isNull(key)) null else payload.getString(key).trim().takeIf { it.isNotEmpty() }
+    private fun boolean(payload: JSONObject, key: String): Boolean? = if (payload.has(key)) payload.getBoolean(key) else null
+    private fun long(payload: JSONObject, key: String): Long? = if (payload.has(key)) payload.getLong(key) else null
+    private fun parseLevel(value: String): NexLog.Level? {
+        if (value.equals("all", true) || value.equals("none", true)) return null
+        return requireNotNull(NexLog.Level.entries.firstOrNull { it.name.equals(value, true) || it.label.equals(value, true) }) {
+            "Unknown log level"
         }
     }
 
-    private fun logLimit(payload: JSONObject): Int {
-        val limit = payload.optInt("limit", 300)
-        require(limit in 1..3000) { "limit must be between 1 and 3000" }
-        return limit
-    }
-
-    private fun matchesRegex(regex: Regex?, value: String?): Boolean =
-        regex == null || (value != null && regex.containsMatchIn(value))
-
-    private fun parseLogLevel(value: String): NexLog.Level = NexLog.Level.entries.firstOrNull {
-        it.name.equals(value, ignoreCase = true) || it.label.equals(value, ignoreCase = true)
-    } ?: error("Unknown log level: $value")
-
-    private fun parseLogLevelFilter(value: String): NexLog.Level? = when {
-        value.equals("all", ignoreCase = true) || value.equals("none", ignoreCase = true) -> null
-        else -> parseLogLevel(value)
-    }
-
-    private fun logEntryJson(entry: NexLog.Entry): JSONObject = JSONObject()
-        .put("id", entry.id)
-        .put("timeMillis", entry.timeMillis)
-        .put("level", entry.level.name)
-        .put("priority", entry.level.priority)
-        .put("tag", entry.tag)
-        .put("message", entry.message)
+    private fun recordJson(entry: QueryLogRecord): JSONObject = JSONObject()
+        .put("id", entry.id ?: JSONObject.NULL).put("timeMillis", entry.timeMillis ?: JSONObject.NULL)
+        .put("level", entry.level?.name ?: JSONObject.NULL).put("priority", entry.level?.priority ?: JSONObject.NULL)
+        .put("tag", entry.tag ?: JSONObject.NULL).put("message", entry.message)
         .put("origin", entry.origin?.let {
             JSONObject().put("timeMillis", it.timeMillis).put("process", it.process).put("pid", it.pid)
                 .put("thread", it.thread).put("session", it.session).put("context", it.context)
-        } ?: JSONObject.NULL)
+        } ?: JSONObject.NULL).apply {
+            if (entry.file != null) {
+                put("file", entry.file).put("line", entry.line).put("text", entry.message).put("truncated", entry.truncated)
+            }
+        }
 }

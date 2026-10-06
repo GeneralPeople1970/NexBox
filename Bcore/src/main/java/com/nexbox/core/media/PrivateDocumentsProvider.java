@@ -64,6 +64,9 @@ public final class PrivateDocumentsProvider extends DocumentsProvider {
             int flags = mode.contains("w") || mode.contains("+") ? mode.contains("r") ? 3 : 2 : 1;
             File file = PrivateDocuments.authorized(id, flags);
             if (!file.isFile()) throw new FileNotFoundException();
+            if (NexBoxMediaStore.isSharedPath(file)) {
+                return NexBoxMediaStore.openSharedPath(file, ParcelFileDescriptor.parseMode(mode));
+            }
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode));
         } catch (Exception failure) { throw unavailable(failure); } }
     }

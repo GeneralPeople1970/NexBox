@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="nexbox_user_display_name">使用者 %d</string>
     <string name="app_icon">預設圖示</string>
     <string name="nexbox_core_channel_name">核心服務</string>
     <string name="nexbox_core_channel_description">維持 NexBox 服務執行</string>

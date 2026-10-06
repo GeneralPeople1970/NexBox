@@ -1,5 +1,6 @@
 package com.nexbox.core.fake.service;
 
+import android.os.IBinder;
 import android.os.IInterface;
 
 import java.lang.reflect.Method;
@@ -8,61 +9,48 @@ import black.android.os.BRServiceManager;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
-import com.nexbox.core.utils.Reflector;
 import com.nexbox.core.utils.Slog;
 
 
 public class ISensorPrivacyManagerProxy extends BinderInvocationStub {
     public static final String TAG = "SensorPrivacyProxy";
+    private final IBinder platformBinder;
+    private IInterface platformService;
 
     public ISensorPrivacyManagerProxy() {
-        super(BRServiceManager.get().getService("sensor_privacy"));
+        this(originalBinder());
+    }
+
+    private ISensorPrivacyManagerProxy(IBinder binder) {
+        super(binder);
+        platformBinder = binder;
+    }
+
+    private static IBinder originalBinder() {
+        IBinder binder = BRServiceManager.get().getService("sensor_privacy");
+        while (binder instanceof ISensorPrivacyManagerProxy) {
+            binder = ((ISensorPrivacyManagerProxy) binder).platformBinder;
+        }
+        return binder;
     }
 
     @Override
     protected Object getWho() {
-        try {
-            
-            Object stub = null;
-            
-            
-            try {
-                stub = Reflector.on("android.hardware.ISensorPrivacyManager$Stub")
-                        .call("asInterface", BRServiceManager.get().getService("sensor_privacy"));
-            } catch (Exception e1) {
-                Slog.d(TAG, "Failed Android 16+ path, trying alternative: " + e1.getMessage());
-                
-                
-                try {
-                    stub = Reflector.on("android.hardware.ISensorPrivacyManager")
-                            .call("asInterface", BRServiceManager.get().getService("sensor_privacy"));
-                } catch (Exception e2) {
-                    Slog.d(TAG, "Failed alternative path: " + e2.getMessage());
-                    
-                    
-                    try {
-                        Class<?> stubClass = Class.forName("android.hardware.ISensorPrivacyManager$Stub");
-                        Method asInterfaceMethod = stubClass.getMethod("asInterface", android.os.IBinder.class);
-                        stub = asInterfaceMethod.invoke(null, BRServiceManager.get().getService("sensor_privacy"));
-                    } catch (Exception e3) {
-                        Slog.e(TAG, "All reflection paths failed for ISensorPrivacyManager", e3);
-                        return null;
-                    }
-                }
-            }
-            
-            if (stub != null) {
-                Slog.d(TAG, "Successfully obtained ISensorPrivacyManager interface");
-                return (IInterface) stub;
-            } else {
-                Slog.e(TAG, "Reflection succeeded but returned null interface");
-                return null;
-            }
-            
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to get ISensorPrivacyManager interface", e);
+        if (platformBinder == null) {
+            Slog.w(TAG, "stage=unavailable reason=serviceMissing");
             return null;
         }
+        if (platformService == null) {
+            try {
+                platformService = (IInterface) Class.forName("android.hardware.ISensorPrivacyManager$Stub")
+                        .getMethod("asInterface", IBinder.class).invoke(null, platformBinder);
+                if (platformService == null) throw new IllegalStateException("Sensor privacy interface is null");
+                Slog.d(TAG, "stage=resolved interface=ISensorPrivacyManager");
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Sensor privacy interface is unavailable", failure);
+            }
+        }
+        return platformService;
     }
 
     @Override
@@ -125,5 +113,4 @@ public class ISensorPrivacyManagerProxy extends BinderInvocationStub {
         }
     }
 }
-
 

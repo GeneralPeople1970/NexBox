@@ -49,15 +49,18 @@ fun NexBoxCompactActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    destructive: Boolean = false,
     content: @Composable RowScope.() -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val dark = LocalNexBoxDarkTheme.current
-    val primary = compactControlColor()
+    val primary = if (destructive) MaterialTheme.colorScheme.surfaceContainerHighest else compactControlColor()
     val background = if (enabled) primary else primary.copy(alpha = if (dark) 0.2f else 0.12f)
-    val foreground = if (enabled) compactControlContentColor()
+    val foreground = if (enabled) {
+        if (destructive) MaterialTheme.colorScheme.error else compactControlContentColor()
+    }
         else LocalNexBoxExtendedColors.current.disabledContent
     val overlayAlpha = when {
         !enabled -> 0f
@@ -107,7 +110,7 @@ fun NexBoxCompactBadge(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun compactControlColor(): Color =
-    if (usesMiuix()) Color(0xFF3482FF) else MaterialTheme.colorScheme.primary
+    MaterialTheme.colorScheme.primary
 
 @Composable
 private fun compactControlContentColor(): Color =

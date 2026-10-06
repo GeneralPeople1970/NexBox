@@ -1,8 +1,10 @@
 package com.nexbox.core.fake.service;
 
 import android.content.Context;
+import android.os.Binder;
 import android.os.IBinder;
 import android.os.IInterface;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Map;
@@ -13,12 +15,16 @@ import black.android.os.BRServiceManager;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
+import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.TextInputDiagnostics;
+import com.nexbox.core.utils.TextInputDiagnostics.Component;
 
 /** Keep guest Context identities intact, and translate only calls crossing into system_server. */
 public final class IClipboardStub extends BinderInvocationStub {
     private static volatile IClipboardStub sInstalled;
     private static final Map<Object, Boolean> CACHED_MANAGERS = Collections.synchronizedMap(new WeakHashMap<>());
-    private final IInterface mClipboard;
+    private final IBinder mPlatformBinder;
+    private IInterface mClipboard;
 
     public IClipboardStub() {
         this(findOriginalBinder());
@@ -26,7 +32,7 @@ public final class IClipboardStub extends BinderInvocationStub {
 
     private IClipboardStub(IBinder binder) {
         super(binder);
-        mClipboard = BRIClipboardStub.get().asInterface(binder);
+        mPlatformBinder = binder;
     }
 
     private static IBinder findOriginalBinder() {
@@ -34,8 +40,7 @@ public final class IClipboardStub extends BinderInvocationStub {
         // HookManager can be initialized again. Do not make a second proxy delegate
         // to the first one instead of retaining the real Binder service.
         while (binder instanceof IClipboardStub) {
-            IInterface original = ((IClipboardStub) binder).mClipboard;
-            binder = original == null ? null : original.asBinder();
+            binder = ((IClipboardStub) binder).mPlatformBinder;
         }
         return binder;
     }
@@ -43,6 +48,10 @@ public final class IClipboardStub extends BinderInvocationStub {
     @Override
     protected Object getWho() {
         // Retain the real service. A re-injection must not wrap our own cached Binder again.
+        if (mClipboard == null) {
+            mClipboard = BRIClipboardStub.getWithException().asInterface(mPlatformBinder);
+            if (mClipboard == null) throw new IllegalStateException("Clipboard service is unavailable");
+        }
         return mClipboard;
     }
 
@@ -60,6 +69,7 @@ public final class IClipboardStub extends BinderInvocationStub {
         }
         fixContext(NexBoxCore.getContext());
         fixContext(BActivityThread.getApplication());
+        Slog.dLazy(TextInputDiagnostics.TAG, () -> "component=CLIPBOARD stage=installed route=SYSTEM");
     }
 
     public static void fixContext(Context context) {
@@ -73,7 +83,10 @@ public final class IClipboardStub extends BinderInvocationStub {
 
     private void replaceManagerService(Object manager) {
         if (BRClipboardManager.get(manager)._check_mService() != null) {
-            BRClipboardManager.get(manager)._set_mService((IInterface) getProxyInvocation());
+            BRClipboardManager.getWithException(manager)._set_mService((IInterface) getProxyInvocation());
+            if (BRClipboardManager.getWithException(manager).mService() != getProxyInvocation()) {
+                throw new IllegalStateException("Clipboard manager still holds an unadapted service");
+            }
         }
     }
 
@@ -93,11 +106,33 @@ public final class IClipboardStub extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        if (NexBoxCore.get().isGuestProcess() && BActivityThread.getAppConfig() != null) {
-            ClipboardCallPolicy.rewrite(method, args, NexBoxCore.getHostPkg(), NexBoxCore.getHostUserId());
-        }
+        // Keep a real, parcelable Binder identity; the Java cache adapter is not an OS Binder.
+        if ("asBinder".equals(method.getName())) return mPlatformBinder;
+        if (!NexBoxCore.get().isGuestProcess() || BActivityThread.getAppConfig() == null
+                || method.getDeclaringClass() == Object.class) return invokePlatform(method, args);
         // Keep Android's clipboard data, listener delivery, focus checks and permission
         // failures. No empty-clipboard fallback or swallowed SecurityException.
-        return super.invoke(proxy, method, args);
+        Object[] mapped = args == null ? null : args.clone();
+        boolean identityMapped = ClipboardCallPolicy.rewrite(method, mapped,
+                NexBoxCore.getHostPkg(), NexBoxCore.getHostUserId());
+        String contract = Slog.isLoggable(TextInputDiagnostics.TAG, android.util.Log.ERROR)
+                ? "signature=" + TextInputDiagnostics.signature(method)
+                        + " identity=" + (identityMapped ? "HOST" : "UNCHANGED") : "";
+        return TextInputDiagnostics.call(Component.CLIPBOARD, method.getName(), contract, () -> {
+            long identity = Binder.clearCallingIdentity();
+            try {
+                return invokePlatform(method, mapped);
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        });
+    }
+
+    private Object invokePlatform(Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(mClipboard, args);
+        } catch (InvocationTargetException failure) {
+            throw failure.getCause() == null ? failure : failure.getCause();
+        }
     }
 }

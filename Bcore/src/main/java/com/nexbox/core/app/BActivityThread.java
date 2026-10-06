@@ -82,6 +82,7 @@ import com.nexbox.core.fake.service.HCallbackProxy;
 import com.nexbox.core.entity.pm.InstalledModule;
 import com.nexbox.core.fake.frameworks.BXposedManager;
 import com.nexbox.core.utils.Reflector;
+import com.nexbox.core.utils.ActivityIntentLog;
 import com.nexbox.core.utils.SafeContextWrapper;
 import com.nexbox.core.utils.GlobalContextWrapper;
 import com.nexbox.core.utils.Slog;
@@ -192,7 +193,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             }
             if (mAppConfig != null && (!mAppConfig.packageName.equals(appConfig.packageName)
                     || !mAppConfig.processName.equals(appConfig.processName)
-                    || mAppConfig.userId != appConfig.userId || mAppConfig.bpid != appConfig.bpid
+                    || mAppConfig.userId != appConfig.userId || mAppConfig.userGeneration != appConfig.userGeneration || mAppConfig.bpid != appConfig.bpid
                     || mAppConfig.buid != appConfig.buid || mAppConfig.uid != appConfig.uid
                     || !mAppConfig.token.equals(appConfig.token))) {
                 throw new IllegalStateException("Cannot replace a running guest's identity");
@@ -202,7 +203,8 @@ public class BActivityThread extends IBActivityThread.Stub {
             mCoreConnection.bind(appConfig.token);
             if (mAppConfig != null) return;
             this.mAppConfig = appConfig;
-            RuntimeLog.setProcessContext("userId=" + appConfig.userId + " guestPackage=" + appConfig.packageName + " guestProcess=" + appConfig.processName);
+            RuntimeLog.setProcessContext("userId=" + appConfig.userId + " generation=" + appConfig.userGeneration
+                    + " guestPackage=" + appConfig.packageName + " guestProcess=" + appConfig.processName);
             Slog.i(TAG, "stage=processBound " + RuntimeLog.getProcessContext());
         }
     }
@@ -1498,27 +1500,50 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     @Override
     public void handleNewIntent(final IBinder token, final Intent intent) {
-        mH.post(() -> {
-            intent.setExtrasClassLoader(mInitialApplication.getClassLoader());
-            com.nexbox.core.utils.IntentSanitizer.restoreSanitizedClassExtras(intent, mInitialApplication.getClassLoader());
-            com.nexbox.core.core.system.accounts.AccountAuthenticatorTransport.prepareActivityIntent(intent);
-            Intent newIntent;
-            newIntent = BRReferrerIntent.get()._new(intent, NexBoxCore.getHostPkg());
-            Object mainThread = NexBoxCore.mainThread();
-            if (BRActivityThread.get(NexBoxCore.mainThread())._check_performNewIntents(null, null) != null) {
-                BRActivityThread.get(mainThread).performNewIntents(
-                        token,
-                        Collections.singletonList(newIntent)
-                );
-            } else if (BRActivityThreadNMR1.get(mainThread)._check_performNewIntents(null, null, false) != null) {
-                BRActivityThreadNMR1.get(mainThread).performNewIntents(
-                        token,
-                        Collections.singletonList(newIntent),
-                        true);
-            } else if (BRActivityThreadQ.get(mainThread)._check_handleNewIntent(null, null) != null) {
-                BRActivityThreadQ.get(mainThread).handleNewIntent(token, Collections.singletonList(newIntent));
+        if (token == null || intent == null) throw new IllegalArgumentException("Missing new-intent target or payload");
+        AppConfig config = getAppConfig();
+        if (config == null) throw new IllegalStateException("New-intent process is not bound");
+        Intent request = new Intent(intent);
+        if (!mH.post(() -> {
+            try {
+                request.setExtrasClassLoader(mInitialApplication.getClassLoader());
+                com.nexbox.core.utils.IntentSanitizer.restoreSanitizedClassExtras(request, mInitialApplication.getClassLoader());
+                com.nexbox.core.core.system.accounts.AccountAuthenticatorTransport.prepareActivityIntent(request);
+                ActivityIntentLog.log("newIntentReceived", request, config.userId, config.userGeneration,
+                        true, "package=" + config.packageName);
+                Intent newIntent = BRReferrerIntent.getWithException()._new(request, NexBoxCore.getHostPkg());
+                if (newIntent == null) throw new IllegalStateException("Unable to create referrer intent");
+                Object mainThread = NexBoxCore.mainThread();
+                String entry;
+                if (BRActivityThread.get(mainThread)._check_handleNewIntent(null, null) != null) {
+                    Object record = BRActivityThread.getWithException(mainThread).getActivityClient(token);
+                    if (record == null) {
+                        ActivityIntentLog.failure("newIntentDropped", config.userId, config.userGeneration,
+                                "activityMissing");
+                        return;
+                    }
+                    entry = "activityRecord";
+                    BRActivityThread.getWithException(mainThread).handleNewIntent(record, Collections.singletonList(newIntent));
+                } else if (BRActivityThreadQ.get(mainThread)._check_handleNewIntent(null, null) != null) {
+                    entry = "binder";
+                    BRActivityThreadQ.getWithException(mainThread).handleNewIntent(token, Collections.singletonList(newIntent));
+                } else if (BRActivityThreadNMR1.get(mainThread)._check_performNewIntents(null, null, false) != null) {
+                    entry = "performWithResume";
+                    BRActivityThreadNMR1.getWithException(mainThread).performNewIntents(token, Collections.singletonList(newIntent), true);
+                } else if (BRActivityThread.get(mainThread)._check_performNewIntents(null, null) != null) {
+                    entry = "perform";
+                    BRActivityThread.getWithException(mainThread).performNewIntents(token, Collections.singletonList(newIntent));
+                } else {
+                    throw new IllegalStateException("No supported framework new-intent entry point");
+                }
+                ActivityIntentLog.log("newIntentFrameworkReturned", request, config.userId, config.userGeneration,
+                        false, "package=" + config.packageName + " entry=" + entry);
+            } catch (RuntimeException | Error failure) {
+                ActivityIntentLog.failure("newIntentFailed", config.userId, config.userGeneration,
+                        failure.getClass().getSimpleName());
+                throw failure;
             }
-        });
+        })) throw new IllegalStateException("New-intent main queue is unavailable");
     }
 
     @Override

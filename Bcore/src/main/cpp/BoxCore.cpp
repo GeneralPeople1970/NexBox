@@ -12,7 +12,6 @@
 #include <Hook/FileSystemHook.h>
 #include <Hook/BinderHook.h>
 #include <Hook/DexFileHook.h>
-#include "Utils/HexDump.h"
 #include "Utils/VirtualSpoof.h"
 #include "hidden_api.h"
 #include <atomic>
@@ -21,9 +20,15 @@
 #include <cstring>
 #include <cerrno>
 #include <exception>
+#include <chrono>
+#include <condition_variable>
 #include <fcntl.h>
+#include <mutex>
+#include <pthread.h>
+#include <signal.h>
 #include <string>
 #include <sys/syscall.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static std::atomic<bool> logging_enabled{false};
@@ -137,6 +142,101 @@ static void publishMediaFile(JNIEnv *env, jclass, jstring temporaryPath, jstring
     }
 }
 
+struct MediaLeaseSignals {
+    std::mutex mutex;
+    std::condition_variable changed;
+    pid_t tid = 0;
+    int error = 0;
+    bool ready = false;
+};
+static MediaLeaseSignals mediaLeaseSignals;
+static std::once_flag mediaLeaseSignalStart;
+
+static void *receiveMediaLeaseSignals(void *) {
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGIO);
+    int error = pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+    {
+        std::lock_guard<std::mutex> guard(mediaLeaseSignals.mutex);
+        mediaLeaseSignals.error = error;
+        mediaLeaseSignals.tid = error == 0 ? gettid() : 0;
+        mediaLeaseSignals.ready = true;
+    }
+    mediaLeaseSignals.changed.notify_all();
+    if (error != 0) return nullptr;
+    // One process-lifetime receiver; never changes Java/ART signal handlers or another thread's mask.
+    int received;
+    while ((error = sigwait(&signals, &received)) == 0) { }
+    std::lock_guard<std::mutex> guard(mediaLeaseSignals.mutex);
+    mediaLeaseSignals.error = error;
+    mediaLeaseSignals.tid = 0;
+    return nullptr;
+}
+
+static int mediaLeaseSignalReceiver() {
+    std::call_once(mediaLeaseSignalStart, [] {
+        pthread_attr_t attributes;
+        int error = pthread_attr_init(&attributes);
+        if (error == 0) {
+            error = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+            pthread_t thread;
+            if (error == 0) error = pthread_create(&thread, &attributes, receiveMediaLeaseSignals, nullptr);
+            pthread_attr_destroy(&attributes);
+        }
+        if (error != 0) {
+            std::lock_guard<std::mutex> guard(mediaLeaseSignals.mutex);
+            mediaLeaseSignals.error = error;
+            mediaLeaseSignals.ready = true;
+        }
+    });
+    std::unique_lock<std::mutex> guard(mediaLeaseSignals.mutex);
+    if (!mediaLeaseSignals.changed.wait_for(guard, std::chrono::seconds(2), [] { return mediaLeaseSignals.ready; })) return -ETIMEDOUT;
+    return mediaLeaseSignals.error == 0 ? mediaLeaseSignals.tid : -mediaLeaseSignals.error;
+}
+
+// File leases detect descriptors/mappings that have escaped a Provider's close callback,
+// including descriptors inherited or passed to another process. No advisory-lock fallback.
+static jint acquireMediaFileLease(JNIEnv *env, jclass, jstring path) {
+    if (path == nullptr) return -EINVAL;
+    const char *chars = env->GetStringUTFChars(path, nullptr);
+    if (chars == nullptr) return -ENOMEM;
+    int fd = open(chars, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int error = fd < 0 ? errno : 0;
+    env->ReleaseStringUTFChars(path, chars);
+    if (fd < 0) return -error;
+    struct stat status{};
+    if (fstat(fd, &status) != 0) error = errno;
+    else if (!S_ISREG(status.st_mode) || status.st_nlink != 1) error = EOPNOTSUPP;
+#if defined(F_SETLEASE) && defined(F_GETLEASE) && defined(F_SETOWN_EX) && defined(F_GETOWN_EX)
+    int receiver = -EOPNOTSUPP;
+    try { if (error == 0) receiver = mediaLeaseSignalReceiver(); }
+    catch (...) { if (error == 0) error = EOPNOTSUPP; }
+    if (error == 0 && receiver <= 0) error = receiver < 0 ? -receiver : EOPNOTSUPP;
+    struct f_owner_ex owner{F_OWNER_TID, receiver};
+    // A nonzero owner must precede F_SETLEASE: lease_setup otherwise chooses the calling process,
+    // and SIGIO's default disposition could terminate it before a subsequent F_SETOWN can run.
+    if (error == 0 && fcntl(fd, F_SETOWN_EX, &owner) < 0) error = errno;
+    if (error == 0 && fcntl(fd, F_SETLEASE, F_WRLCK) < 0) error = errno;
+    struct f_owner_ex actual{};
+    if (error == 0 && fcntl(fd, F_GETOWN_EX, &actual) < 0) error = errno;
+    if (error == 0 && (actual.type != F_OWNER_TID || actual.pid != receiver)) error = EOPNOTSUPP;
+    if (error == 0 && fcntl(fd, F_GETLEASE) != F_WRLCK) error = EAGAIN;
+#else
+    if (error == 0) error = EOPNOTSUPP;
+#endif
+    if (error != 0) { close(fd); return -error; }
+    return fd;
+}
+
+static jboolean isMediaFileLeaseHeld(JNIEnv *, jclass, jint fd) {
+#if defined(F_GETLEASE)
+    return fd >= 0 && fcntl(fd, F_GETLEASE) == F_WRLCK;
+#else
+    return JNI_FALSE;
+#endif
+}
+
 struct {
     JavaVM *vm;
     jclass NativeCoreClass;
@@ -191,14 +291,15 @@ JavaVM *BoxCore::getJavaVM() {
     return VMEnv.vm;
 }
 
-void nativeHook(JNIEnv *env) {
+bool nativeHook(JNIEnv *env) {
     BaseHook::init(env);
     UnixFileSystemHook::init(env);
-    FileSystemHook::init();
+    if (!FileSystemHook::init()) return false;
     VMClassLoaderHook::init(env);
 
     BinderHook::init(env);
     DexFileHook::init(env);
+    return !env->ExceptionCheck();
 }
 
 void hideXposed(JNIEnv *env, jclass clazz) {
@@ -247,7 +348,13 @@ void addIORule(JNIEnv *env, jclass clazz, jstring target_path,
 void enableIO(JNIEnv *env, jclass clazz) {
     ALOGD("set enableIO");
     IO::init(env);
-    nativeHook(env);
+    if (!nativeHook(env) && !env->ExceptionCheck()) {
+        jclass error = env->FindClass("java/lang/IllegalStateException");
+        if (error != nullptr) {
+            env->ThrowNew(error, "Native filesystem hooks unavailable; see FileSystemHook diagnostics");
+            env->DeleteLocalRef(error);
+        }
+    }
 }
 
 bool disableHiddenApi(JNIEnv *env, jclass clazz) {
@@ -322,6 +429,8 @@ static JNINativeMethod gMethods[] = {
         {"setLoggingEnabled", "(Z)V", (void *) setLoggingEnabled},
         {"diagnosticLogProbe", "(Ljava/lang/String;)V", (void *) diagnosticLogProbe},
         {"publishMediaFile", "(Ljava/lang/String;Ljava/lang/String;)V", (void *) publishMediaFile},
+        {"acquireMediaFileLease", "(Ljava/lang/String;)I", (void *) acquireMediaFileLease},
+        {"isMediaFileLeaseHeld", "(I)Z", (void *) isMediaFileLeaseHeld},
         {"disableHiddenApi", "()Z",                               (void *) disableHiddenApi},
         {"disableResourceLoading", "()Z",                         (void *) disableResourceLoading},
         {"hideXposed", "()V",                                     (void *) hideXposed},

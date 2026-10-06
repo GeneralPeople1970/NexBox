@@ -19,7 +19,7 @@
 
 ## Planned
 
-- Full GMS support
+- Google services
 
 ## License & credits
 

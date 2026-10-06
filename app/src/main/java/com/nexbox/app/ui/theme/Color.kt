@@ -3,16 +3,11 @@ package com.nexbox.app.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * NexBox 配色调色板。
- *
- * 本文件是 Compose 侧的唯一色源，必须与 `res/values/colors.xml` +
- * `res/values-night/colors.xml`（XML 侧镜像）保持同步修改。
- *
- * 覆盖完整的 Material 3 角色集：缺失角色会静默回退到 Material 库默认色，
- * 导致界面混入两套视觉语言——这正是此前 `surfaceContainerHigh` 看起来不对的原因。
+ * MD3 的 Compose 色源，与 values/colors.xml 和 values-night/colors.xml 同步。
+ * 必须覆盖完整 Material 3 角色集，避免缺失角色回退到库默认色。
  */
 
-// ---------- Light ----------
+// Light
 val NexBoxLightPrimary = Color(0xFF0061A4)
 val NexBoxLightOnPrimary = Color(0xFFFFFFFF)
 val NexBoxLightPrimaryContainer = Color(0xFFD1E4FF)
@@ -56,7 +51,7 @@ val NexBoxLightSurfaceContainer = Color(0xFFECEEF4)
 val NexBoxLightSurfaceContainerHigh = Color(0xFFE6E8EE)
 val NexBoxLightSurfaceContainerHighest = Color(0xFFE1E2E8)
 
-// ---------- Dark ----------
+// Dark
 val NexBoxDarkPrimary = Color(0xFF9ECAFF)
 val NexBoxDarkOnPrimary = Color(0xFF003258)
 val NexBoxDarkPrimaryContainer = Color(0xFF00497D)

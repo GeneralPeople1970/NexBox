@@ -128,9 +128,6 @@ def collect(apk_root: Path, output_dir: Path, mapping: Path) -> None:
     commit = environment("GITHUB_SHA")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Invalid source commit")
-    requested_tests = environment("RUN_TESTS")
-    if requested_tests not in {"true", "false"}:
-        raise ValueError("Invalid test selection")
     mapping_name = f"NexBox-{version}-mapping-release.txt"
     info = {
         "schema_version": 1, "version": version, "version_code": codes.pop(),
@@ -139,7 +136,7 @@ def collect(apk_root: Path, output_dir: Path, mapping: Path) -> None:
         "run_url": f"{environment('GITHUB_SERVER_URL')}/{environment('GITHUB_REPOSITORY')}/actions/runs/{run_id}",
         "build_types": list(BUILD_TYPES), "architectures": sorted(ARCHITECTURES),
         "signing": "temporary-debug-key", "certificate_sha256": certificate,
-        "tests": "passed" if requested_tests == "true" else "not-run", "device_tests": "not-run",
+        "tests": "not-run", "device_tests": "not-run",
         "apks": sorted(apk_names(version)), "mapping": mapping_name,
     }
     if output_dir.exists() and any(output_dir.iterdir()):

@@ -10,10 +10,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.nexbox.app.R
 
 /**
- * 底栏的两个主标签页。
- *
- * [APPS] 的路由段仍是 `apps`（二级路由 `apps/picker/{userId}` 依赖它），但呈现给用户的
- * 是「主页」。路由标识与展示名不必一致，改展示名不应连带改路由。
+ * 主页沿用 `apps` 路由以兼容子页面；修改展示名不改变路由标识。
  */
 enum class NavDestination(
     val route: String,
@@ -25,13 +22,7 @@ enum class NavDestination(
     SETTINGS("settings", R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings)
 }
 
-/**
- * 由 NavController 上注册的路由模式解析当前高亮的主标签页。
- *
- * 取代此前 `currentRoute.startsWith("settings")` 的字符串前缀硬编码。新增二级页面时
- * 只要挂在对应主标签页的路由前缀下就会自动高亮；忘了挂前缀也会被
- * `NavDestinationTest` 立刻发现，而不是静默丢失高亮。
- */
+/** 子路由继承对应主标签的高亮。 */
 fun selectedDestination(route: String?): NavDestination =
     NavDestination.entries.firstOrNull { destination ->
         route != null && (route == destination.route || route.startsWith("${destination.route}/"))
@@ -41,11 +32,7 @@ fun selectedDestination(route: String?): NavDestination =
 fun primaryNavigationVisible(route: String?): Boolean = NavDestination.entries.any { it.route == route }
 
 /**
- * 二级页面路由。
- *
- * 需要针对某个分身生效的页面（虚拟定位、设备伪装、相册、应用选择器）都把
- * userId 编进路径，而不是依赖屏幕内 `= 0` 的默认参数——否则在选中第二个
- * 分身时修改配置会静默写到 0 号分身上。
+ * 分身专属页面在路径中携带 userId，不能隐式回退到 0 号分身；共享相册不绑定用户。
  */
 object SubRoutes {
 
@@ -74,7 +61,6 @@ object SubRoutes {
     const val XP_MODULES = "settings/xp_modules/{userId}"
     fun xpModules(userId: Int) = "settings/xp_modules/$userId"
 
-    /** About is the only settings category with a separate page. */
     const val SETTINGS_ABOUT = "settings/about"
 
     /** 运行环境（隐藏 Root / 应用冷冻）二级页，入口在「沙盒」分组里。 */
@@ -90,11 +76,7 @@ object SubRoutes {
 }
 
 /**
- * 采样不可靠的路由：原生 MapView / 视频 SurfaceView 无法作为玻璃背景源。
- *
- * 这些页面维持同一套布局与配色，只关闭玻璃采样。判断必须同时覆盖页面内容与导航外壳——
- * 导航栏是 `content()` 的兄弟节点，仅靠页面内的 CompositionLocal 覆盖不到它，所以规则
- * 放在路由表里，由外壳统一应用一次。
+ * 原生视图无法可靠采样。导航栏与 content 是兄弟节点，因此由外壳统一关闭玻璃采样。
  */
 private val GLASS_UNFRIENDLY_ROUTES = setOf(SubRoutes.FAKE_LOCATION, SubRoutes.FAKE_LOCATION_APP)
 

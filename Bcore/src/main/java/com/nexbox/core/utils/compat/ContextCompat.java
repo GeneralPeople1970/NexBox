@@ -15,6 +15,7 @@ import black.android.content.BRContentResolver;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.fake.service.IClipboardStub;
+import com.nexbox.core.fake.service.SystemTextServicesHook;
 import com.nexbox.core.utils.Slog;
 
 
@@ -139,6 +140,7 @@ public class ContextCompat {
                 Slog.w(TAG, "Failed to fix attribution source state: " + e.getMessage(), e);
             }
             IClipboardStub.fixContext(context);
+            SystemTextServicesHook.fixContext(context);
         } catch (Exception e) {
             Slog.e(TAG, "Error in ContextCompat.fix: " + e.getMessage(), e);
             Slog.e("ContextCompat", "Container operation failed", e);

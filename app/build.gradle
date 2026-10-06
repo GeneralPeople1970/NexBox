@@ -66,6 +66,8 @@ android {
 
     buildTypes {
         debug {
+            minifyEnabled false
+            shrinkResources = false
             // Install diagnostic instrumentation beside a release-signed host, preserving its data.
             if (providers.gradleProperty('nexboxLogTest').orNull == 'true') {
                 applicationIdSuffix '.logtest'
@@ -120,6 +122,13 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().withBuildType('debug')) { variant ->
+        // Compress DEX without changing code or debug information; ART extracts it on installation.
+        variant.packaging.dex.useLegacyPackaging.set(true)
+    }
+}
+
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     doFirst {
         if (useTestSigning) {
@@ -149,17 +158,19 @@ dependencies {
     implementation platform(libs.compose.bom)
     implementation libs.compose.ui
     implementation libs.compose.ui.graphics
-    implementation libs.compose.ui.tooling.preview
     implementation libs.compose.animation
     implementation libs.compose.foundation
     implementation libs.compose.runtime.livedata
     implementation libs.compose.material3
-    implementation libs.compose.material.icons.extended
+    implementation libs.compose.material.icons.core
     implementation libs.miuix
     // Dialogs use the same continuous-corner primitive directly; Miuix exposes it only at runtime.
     implementation libs.shapes
     implementation libs.backdrop
-    debugImplementation libs.compose.ui.tooling
+    if (providers.gradleProperty('nexboxComposeTooling').orElse('false').get().toBoolean()) {
+        debugImplementation libs.compose.ui.tooling
+        debugImplementation libs.compose.ui.tooling.preview
+    }
 
     implementation libs.navigation.compose
 

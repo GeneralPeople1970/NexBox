@@ -41,7 +41,7 @@ class AppPickerPreferences internal constructor(private val preferences: SharedP
         }
     }
 
-    fun update(change: (AppPickerOptions) -> AppPickerOptions) = synchronized(preferences) {
+    fun update(change: (AppPickerOptions) -> AppPickerOptions): Boolean = synchronized(preferences) {
         val next = change(read() ?: mutableOptions.value)
         try {
             preferences.edit().putString("${PREFIX}sort", next.sort.name)
@@ -50,11 +50,12 @@ class AppPickerPreferences internal constructor(private val preferences: SharedP
                 .putBoolean("${PREFIX}system_apps", next.showSystemApps).apply()
             mutableOptions.value = next
             NexLog.i("AppPicker", "action=saveOptions options=$next")
+            true
         } catch (error: RuntimeException) {
             NexLog.e("AppPicker", "action=saveOptions rejected=true", error)
             mutableSaveErrors.tryEmit(Unit)
+            false
         }
-        Unit
     }
 
     private fun read(): AppPickerOptions? = runCatching { decode(preferences.all) }

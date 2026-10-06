@@ -1,6 +1,7 @@
 package com.nexbox.core.fake.frameworks;
 
 import android.os.DeadObjectException;
+import android.os.Bundle;
 import android.os.RemoteException;
 
 import java.util.Collections;
@@ -18,6 +19,22 @@ public class BUserManager extends CoreServiceManager<IBUserManagerService> {
 
     public static BUserManager get() {
         return sUserManager;
+    }
+
+    public Bundle deleteUserIfInventory(int userId, long createTime, String token,
+                                        boolean onlyIfEmpty, String requestId) throws RemoteException {
+        return requireContractService().deleteUserIfInventory(userId, createTime, token, onlyIfEmpty, requestId);
+    }
+
+    public Bundle resetGmsIfInventory(int userId, long createTime, String token,
+                                      List<Bundle> components, String requestId) throws RemoteException {
+        return requireContractService().resetGmsIfInventory(userId, createTime, token, components, requestId);
+    }
+
+    private IBUserManagerService requireContractService() {
+        IBUserManagerService service = getService();
+        if (service == null) throw new IllegalStateException("User service unavailable");
+        return service;
     }
 
     @Override

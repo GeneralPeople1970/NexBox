@@ -62,9 +62,11 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     private static final BUserManagerService sUserManager = BUserManagerService.get();
     private final List<PackageMonitor> mPackageMonitors = new ArrayList<>();
     private final ApplicationLocaleStore mLocaleStore = new ApplicationLocaleStore();
+    private final java.util.concurrent.Executor mHostSyncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     final Map<String, BPackageSettings> mPackages = mSettings.mPackages;
     final Object mInstallLock = new Object();
+    private final InventorySnapshotStore mInventory = new InventorySnapshotStore();
 
     /** Lock order: lifecycle/install -> user -> packages. */
     public Object getLifecycleLock() { return mInstallLock; }
@@ -137,6 +139,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         IntentFilter filter = new IntentFilter();
         filter.addAction("android.intent.action.PACKAGE_ADDED");
         filter.addAction("android.intent.action.PACKAGE_REMOVED");
+        filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
         filter.addDataScheme("package");
         NexBoxCore.getContext()
                 .registerReceiver(mPackageChangedHandler, filter);
@@ -146,13 +149,91 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         @Override
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
-            if (!TextUtils.isEmpty(action)) {
-                if ("android.intent.action.PACKAGE_ADDED".equals(action) || "android.intent.action.PACKAGE_REMOVED".equals(action)) {
-                    synchronized (mInstallLock) { mSettings.scanPackage(); }
-                }
-            }
+            if (!Intent.ACTION_PACKAGE_ADDED.equals(action) && !Intent.ACTION_PACKAGE_REMOVED.equals(action)
+                    && !Intent.ACTION_PACKAGE_REPLACED.equals(action)) return;
+            if (Intent.ACTION_PACKAGE_REMOVED.equals(action) && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+            String packageName = intent.getData() == null ? null : intent.getData().getSchemeSpecificPart();
+            if (TextUtils.isEmpty(packageName)) return;
+            // Parsing a large split set must not block BroadcastReceiver's main thread.
+            mHostSyncExecutor.execute(() -> {
+                try { syncHostPackagesInternal(packageName); }
+                catch (RuntimeException error) { Slog.w(TAG, "action=syncHostSource stage=broadcast failed", error); }
+            });
         }
     };
+
+    @Override
+    public Bundle syncHostPackages(String packageName) {
+        XposedCallerGuard.enforceHostManager();
+        return syncHostPackagesInternal(packageName);
+    }
+
+    private Bundle syncHostPackagesInternal(String packageName) {
+        Bundle result = new Bundle();
+        ArrayList<Bundle> entries = new ArrayList<>();
+        int updated = 0;
+        int failed = 0;
+        synchronized (mInstallLock) {
+            requireLifecycleMetadataReadable();
+            List<BPackageSettings> snapshot;
+            synchronized (mPackages) { snapshot = new ArrayList<>(mPackages.values()); }
+                for (BPackageSettings previous : snapshot) {
+                    if (!previous.installOption.isFlag(InstallOption.FLAG_SYSTEM)
+                            || (packageName != null && !packageName.equals(previous.pkg.packageName))) continue;
+                    Bundle entry = new Bundle();
+                    entry.putString("packageName", previous.pkg.packageName);
+                    try {
+                        BPackageSettings next = HostPackageSync.prepare(previous);
+                        if (next == null) entry.putString("status", "unchanged");
+                        else {
+                            mInventory.invalidate(previous.pkg.packageName);
+                            // Process startup acquires the process lock before package queries.
+                            BProcessManagerService.get().killAllByPackageName(previous.pkg.packageName);
+                            synchronized (mPackages) {
+                                try {
+                                    mComponentResolver.removeAllComponents(previous.pkg);
+                                    mComponentResolver.addAllComponents(next.pkg);
+                                    if (!next.save()) throw new IOException("Could not persist synchronized host package");
+                                    mPackages.put(next.pkg.packageName, next);
+                                } catch (Throwable failure) {
+                                    mComponentResolver.removeAllComponents(next.pkg);
+                                    mComponentResolver.addAllComponents(previous.pkg);
+                                    throw failure;
+                                }
+                            }
+                            for (Integer userId : next.getUserIds()) {
+                                if (next.getInstalled(userId)) {
+                                    try { onPackageInstalled(next.pkg.packageName, userId); }
+                                    catch (Throwable error) { Slog.w(TAG, "Host update observer failed after commit", error); }
+                                }
+                            }
+                            entry.putString("status", "updated");
+                            entry.putLong("versionCode", next.pkg.getLongVersionCode());
+                            updated++;
+                        }
+                        entry.putBoolean("sourceAvailable", true);
+                    } catch (Throwable error) {
+                        failed++;
+                        entry.putString("status", error instanceof PackageManager.NameNotFoundException
+                                || error instanceof PackageCodeAvailability.SourceUnavailableException ? "unavailable" : "failed");
+                        entry.putString("reason", error.getClass().getSimpleName());
+                        entry.putBoolean("sourceAvailable", PackageCodeAvailability.isAvailable(previous.pkg.applicationInfo));
+                        Slog.w(TAG, "action=syncHostSource stage=rejected package=" + previous.pkg.packageName
+                                + " data=retained", error);
+                    }
+                    if (!"unchanged".equals(entry.getString("status"))) {
+                        Slog.i(TAG, "action=syncHostSource package=" + previous.pkg.packageName
+                                + " status=" + entry.getString("status") + " sourceAvailable=" + entry.getBoolean("sourceAvailable"));
+                    }
+                    entries.add(entry);
+            }
+        }
+        result.putParcelableArrayList("packages", entries);
+        result.putInt("updated", updated);
+        result.putInt("failed", failed);
+        result.putBoolean("success", failed == 0);
+        return result;
+    }
 
     @Override
     public ApplicationInfo getApplicationInfo(String packageName, int flags, int userId) {
@@ -619,6 +700,37 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         }
     }
 
+    /** Host module imports allow updates, unlike the duplicate-rejecting clone session. */
+    @Override
+    public InstallResult installPackageUpdateAsUserIfMatches(String file, InstallOption option, int userId,
+                                                             long expectedUserCreateTime) {
+        XposedCallerGuard.enforceHostManager();
+        synchronized (mInstallLock) {
+            if (!matchesExistingUser(userId, expectedUserCreateTime)) {
+                return new InstallResult().installError("User generation changed");
+            }
+            InstallResult result = installPackageAsUserLocked(file, option, userId);
+            Slog.i(TAG, "action=guardedPackageUpdate userId=" + userId + " generation=" + expectedUserCreateTime
+                    + " success=" + result.success + " package=" + result.packageName);
+            return result.success ? result.installSuccess(result.packageName, userId, expectedUserCreateTime) : result;
+        }
+    }
+
+    @Override
+    public InstallResult installExistingPackageAsUserIfMatches(String packageName, int userId,
+                                                               long expectedUserCreateTime) {
+        XposedCallerGuard.enforceHostManager();
+        synchronized (mInstallLock) {
+            if (!matchesExistingUser(userId, expectedUserCreateTime)) {
+                return new InstallResult().installError("User generation changed");
+            }
+            InstallResult result = installExistingPackageAsUser(packageName, userId);
+            Slog.i(TAG, "action=guardedExistingInstall userId=" + userId + " generation=" + expectedUserCreateTime
+                    + " package=" + packageName + " success=" + result.success);
+            return result.success ? result.installSuccess(packageName, userId, expectedUserCreateTime) : result;
+        }
+    }
+
     @Override
     public InstallResult installPackageAsUserIfMatches(String file, InstallOption option, int userId,
                                                       long expectedUserCreateTime, String expectedPackageName) {
@@ -708,6 +820,132 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         mSettings.requireLifecycleMetadataReadable();
     }
 
+    @Override
+    public Bundle getRawPackageInventory(int userId, long createTime) {
+        XposedCallerGuard.enforceHostManager();
+        synchronized (mInstallLock) {
+            try {
+                Map<String, String> entries = rawInventoryLocked(userId, createTime);
+                Bundle result = new Bundle();
+                result.putBoolean("success", true);
+                result.putInt("userId", userId);
+                result.putLong("createTime", createTime);
+                result.putBoolean("complete", true);
+                result.putString("inventoryToken", mInventory.issue(userId, createTime, entries,
+                        android.os.SystemClock.elapsedRealtime()));
+                result.putLong("expiresAfterMillis", InventorySnapshotStore.RETENTION_MILLIS);
+                result.putParcelableArrayList("packages", inventoryEntries(entries));
+                return result;
+            } catch (com.nexbox.core.utils.MutationReceipt.Rejected failure) {
+                Bundle result = new Bundle();
+                result.putBoolean("success", false);
+                result.putBoolean("complete", false);
+                result.putString("errorCode", failure.code);
+                return result;
+            }
+        }
+    }
+
+    /** Recompute within the actual mutation's lifecycle section, never at the host UI boundary. */
+    public Map<String, String> requireInventoryLocked(int userId, long createTime, String token) {
+        Map<String, String> entries = rawInventoryLocked(userId, createTime);
+        mInventory.require(token, userId, createTime, entries, android.os.SystemClock.elapsedRealtime());
+        return entries;
+    }
+
+    Map<String, String> rawInventoryLocked(int userId, long createTime) {
+        if (!Thread.holdsLock(mInstallLock)) throw new IllegalStateException("Inventory requires lifecycle lock");
+        try {
+            if (!matchesExistingUser(userId, createTime)) {
+                throw new com.nexbox.core.utils.MutationReceipt.Rejected("stale_user");
+            }
+            requireLifecycleMetadataReadable();
+            RawInventoryCollector result = new RawInventoryCollector();
+            synchronized (mPackages) {
+                for (Map.Entry<String, BPackageSettings> entry : mPackages.entrySet()) {
+                    String name = entry.getKey();
+                    BPackageSettings settings = entry.getValue();
+                    if (settings == null || settings.pkg == null) {
+                        throw new com.nexbox.core.utils.MutationReceipt.Rejected("invalid_inventory_identity");
+                    }
+                    result.identity(name, settings.pkg.packageName);
+                    if (settings.userState == null || settings.userState.containsKey(null)
+                            || settings.userState.containsValue(null) || settings.installOption == null || settings.appId <= 0) {
+                        throw new com.nexbox.core.utils.MutationReceipt.Rejected("inventory_unreadable");
+                    }
+                    if (!settings.getInstalled(userId)) continue;
+                    String version = mInventory.version(userId, createTime, name, settings, settings.pkg,
+                            settings.userState.get(userId), inventoryCodeRevision(settings.pkg));
+                    result.installed(name, version);
+                }
+            }
+            return result.snapshot();
+        } catch (com.nexbox.core.utils.MutationReceipt.Rejected rejected) {
+            throw rejected;
+        } catch (RuntimeException failure) {
+            throw new com.nexbox.core.utils.MutationReceipt.Rejected("inventory_unreadable");
+        }
+    }
+
+    private String inventoryCodeRevision(BPackage pkg) {
+        StringBuilder state = new StringBuilder().append(pkg.getLongVersionCode());
+        ArrayList<String> paths = new ArrayList<>();
+        paths.add(pkg.baseCodePath);
+        if (pkg.applicationInfo != null) {
+            paths.add(pkg.applicationInfo.sourceDir);
+            if (pkg.applicationInfo.splitSourceDirs != null) {
+                Collections.addAll(paths, pkg.applicationInfo.splitSourceDirs);
+            }
+        }
+        for (String path : paths) {
+            state.append('|').append(path);
+            if (path == null) continue; // Raw identity survives an unavailable PackageInfo projection.
+            try {
+                android.system.StructStat stat = android.system.Os.stat(path);
+                state.append(':').append(stat.st_dev).append(':').append(stat.st_ino)
+                        .append(':').append(stat.st_size).append(':').append(stat.st_mtim.tv_sec)
+                        .append(':').append(stat.st_mtim.tv_nsec).append(':').append(stat.st_ctim.tv_sec)
+                        .append(':').append(stat.st_ctim.tv_nsec);
+            } catch (android.system.ErrnoException failure) {
+                if (failure.errno != android.system.OsConstants.ENOENT) {
+                    throw new com.nexbox.core.utils.MutationReceipt.Rejected("inventory_unreadable");
+                }
+                state.append(":absent");
+            }
+        }
+        return state.toString();
+    }
+
+    public static ArrayList<Bundle> inventoryEntries(Map<String, String> entries) {
+        ArrayList<Bundle> result = new ArrayList<>();
+        for (Map.Entry<String, String> entry : entries.entrySet()) {
+            Bundle value = new Bundle();
+            value.putString("packageName", entry.getKey());
+            value.putString("installationVersion", entry.getValue());
+            result.add(value);
+        }
+        return result;
+    }
+
+    @Override
+    public Bundle installGmsIfInventory(int userId, long createTime, String token,
+                                        boolean requireTraceFree, String requestId) {
+        XposedCallerGuard.enforceHostManager();
+        return new ConditionalGmsLifecycle(this).install(userId, createTime, token, requireTraceFree, requestId);
+    }
+
+    @Override
+    public Bundle uninstallGmsIfInventory(int userId, long createTime, String token,
+                                          List<Bundle> expectedComponents, String requestId) {
+        XposedCallerGuard.enforceHostManager();
+        return new ConditionalGmsLifecycle(this).remove(userId, createTime, token, expectedComponents, requestId, false);
+    }
+
+    public Bundle resetGmsIfInventory(int userId, long createTime, String token,
+                                      List<Bundle> expectedComponents, String requestId) {
+        return new ConditionalGmsLifecycle(this).remove(userId, createTime, token, expectedComponents, requestId, true);
+    }
+
     private boolean isPackageInstalledRaw(String packageName, int userId) {
         synchronized (mPackages) {
             BPackageSettings settings = mPackages.get(packageName);
@@ -737,6 +975,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                     return result.installError("Package has not been imported into NexBox");
                 }
                 if (ps.getInstalled(userId)) return result.installSuccess(packageName);
+                mInventory.invalidate(packageName);
                 int status = new CreateUserExecutor().exec(ps, ps.installOption, userId);
                 if (status != 0) return result.installError("Could not create virtual user data");
                 ps.setInstalled(true, userId);
@@ -835,6 +1074,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         }
         // Process initialization also queries package state: do not kill while holding
         // mPackages, which would invert package/process lock order.
+        mInventory.invalidate(packageName);
         GuestPackageInstallerService.get().removeOwnerSessions(userId, packageName);
         com.nexbox.core.core.system.am.VirtualPendingIntents.removeOwner(userId, packageName);
         com.nexbox.core.media.PrivateDocuments.removeOwner(userId, packageName);
@@ -867,6 +1107,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 BPackageSettings ps = mPackages.get(packageName);
                 if (ps == null)
                     return;
+                mInventory.invalidate(packageName);
                 BProcessManagerService.get().killAllByPackageName(packageName);
                     for (Integer userId : ps.getUserIds()) {
                         int i = BPackageInstallerService.get().uninstallPackageAsUser(ps, true, userId);
@@ -905,6 +1146,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             settings = mPackages.get(packageName);
             if (settings == null || !settings.getInstalled(userId) || !sUserManager.exists(userId)) return false;
         }
+        mInventory.invalidate(packageName);
         GuestPackageInstallerService.get().removeOwnerSessions(userId, packageName);
         com.nexbox.core.core.system.am.VirtualPendingIntents.removeOwner(userId, packageName);
         com.nexbox.core.media.PrivateDocuments.removeOwner(userId, packageName);
@@ -957,6 +1199,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             // Also remove orphan/disabled records before reusing an absent numeric id.
             // The display-facing isInstalled/exists checks intentionally do not apply here.
             for (String name : names) uninstallPackageForUserLocked(name, userId, true);
+            mInventory.forgetUser(userId);
         }
     }
 
@@ -1040,6 +1283,31 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
     private InstallResult installPackageAsUserLocked(String file, InstallOption option, int userId,
                                                      String expectedPackageName) {
         return installPackageAsUserLocked(file, option, userId, expectedPackageName, null);
+    }
+
+    /** Conditional user deletion shares the ordinary package removal implementation. */
+    public void deleteUserWithReceipt(int userId, com.nexbox.core.utils.MutationReceipt receipt) {
+        if (!Thread.holdsLock(mInstallLock)) throw new IllegalStateException("Deletion requires lifecycle lock");
+        requireLifecycleMetadataReadable();
+        receipt.begin("close_installer_sessions");
+        GuestPackageInstallerService.get().removeOwnerSessions(userId, null);
+        receipt.confirmed("installerSessionsClosed");
+        List<String> names;
+        synchronized (mPackages) { names = new ArrayList<>(mPackages.keySet()); }
+        for (String name : names) {
+            synchronized (mPackages) {
+                BPackageSettings settings = mPackages.get(name);
+                if (settings == null || !settings.userState.containsKey(userId)) continue;
+            }
+            receipt.begin("remove_user_package");
+            if (!uninstallPackageForUserLocked(name, userId, true)) {
+                throw new IllegalStateException("Package removal was not confirmed");
+            }
+            Bundle entry = new Bundle();
+            entry.putString("packageName", name);
+            receipt.confirmed("packageRemoved", entry);
+        }
+        mInventory.forgetUser(userId);
     }
 
     private InstallResult installPackageAsUserLocked(String file, InstallOption option, int userId,
@@ -1175,6 +1443,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 }
             }
             if (preparedSource != null) preparedSource.checkActive();
+            mInventory.invalidate(aPackage.packageName);
             BPackageSettings bPackageSettings = mSettings.getPackageLPw(aPackage.packageName, aPackage, option);
 
             
@@ -1251,6 +1520,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             if (requiredVersion != -1 && PackageUpdateStore.version(previous.pkg.baseCodePath) != requiredVersion) {
                 throw new IllegalArgumentException("Installed package version changed since the update was requested");
             }
+            mInventory.invalidate(packageName);
             BPackageSettings next = PackageUpdateStore.prepare(previous, cluster);
             boolean persisted = false;
             // Never hold the package map across the process lock. Process startup

@@ -7,7 +7,7 @@
 
 class FileSystemHook {
 public:
-    static void init();
+    static bool init();
 };
 
 #endif 

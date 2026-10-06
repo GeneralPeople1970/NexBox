@@ -1,7 +1,7 @@
 package com.nexbox.app.data
 
 import android.os.DeadObjectException
-import com.nexbox.app.R
+import android.os.Bundle
 import com.nexbox.app.app.App
 import com.nexbox.app.app.AppManager
 import com.nexbox.app.app.AppFreezeManager
@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import com.nexbox.core.fake.frameworks.BUserManager
 import com.nexbox.core.core.system.user.BUserInfo
+import com.nexbox.core.core.system.user.UserDisplayNames
 
 /** Host mutations share one boundary; the core validates generation and emptiness atomically. */
 object UsersRepository {
@@ -21,11 +22,11 @@ object UsersRepository {
 
     /** Every screen uses the persisted group name, not a separate remark or a tab index. */
     fun displayName(user: BUserInfo): String =
-        user.name?.takeIf { it.isNotBlank() } ?: App.getContext().getString(R.string.user_prefix, user.id)
+        UserDisplayNames.displayName(App.getContext(), user)
 
     /** Binder read: call on IO when the caller does not already have the user snapshot. */
     fun displayName(userId: Int): String = service().getUserInfo(userId)?.let(::displayName)
-        ?: App.getContext().getString(R.string.user_prefix, userId)
+        ?: UserDisplayNames.defaultName(App.getContext(), userId)
 
     fun notifyChanged() { mutableChanges.update { it + 1L } }
 
@@ -64,11 +65,24 @@ object UsersRepository {
         invalidate = { BUserManager.get().clearServiceCache() }
     )
 
-    fun rename(user: BUserInfo, name: String) = synchronized(mutationLock) {
-      NexLog.trace("Users", "rename", "userId=${user.id} generation=${user.createTime} nameLength=${name.length}") {
-        check(service().renameUser(user.id, user.createTime, name)) { "User changed or rename failed" }
-        notifyChanged()
-      }
+    fun rename(user: BUserInfo, name: String): UserRenameResult = synchronized(mutationLock) {
+        val normalizedName = name.trim()
+        require(normalizedName.isNotEmpty() && normalizedName.length <= 32) { "Name must contain 1..32 characters" }
+        NexLog.trace("Users", "rename", "userId=${user.id} generation=${user.createTime} nameLength=${normalizedName.length}") { operation ->
+            val reply = checkNotNull(service().renameUserWithResult(user.id, user.createTime, normalizedName)) {
+                "User rename result unavailable"
+            }
+            val result = UserRenameResult.fromBundle(reply, user, normalizedName)
+            check(result.saved) { "User changed or rename failed: ${result.error ?: "unknown"}" }
+            notifyChanged()
+            operation.finish(result.refreshConfirmed,
+                "nameSaved=true changed=${result.changed} refreshStatus=${result.refreshStatus}" +
+                    " updatedTasks=${result.updatedTasks} unchangedTasks=${result.unchangedTasks}" +
+                    " removedTasks=${result.removedTasks} remainingTasks=${result.remainingTasks}" +
+                    " unverifiedTasks=${result.unverifiedTasks} stopRequested=${result.stopRequested}" +
+                    " stopConfirmed=${result.stopConfirmed} requiresRelaunch=${result.requiresRelaunch}")
+            result
+        }
     }
 
     fun delete(user: BUserInfo) = synchronized(mutationLock) {
@@ -91,6 +105,27 @@ object UsersRepository {
             }
         }
       }
+    }
+
+    fun deleteIfInventory(userId: Int, createTime: Long, token: String, onlyIfEmpty: Boolean,
+                          requestId: String): Bundle = synchronized(mutationLock) {
+        val result = conditionalCoreCall(requestId) {
+            BUserManager.get().deleteUserIfInventory(userId, createTime, token, onlyIfEmpty, requestId)
+        }
+        if (result.getBoolean("deleted")) {
+            try {
+                clearHostState(userId, createTime)
+                result.putBoolean("hostStateCleared", true)
+            } catch (failure: Exception) {
+                result.putBoolean("success", false)
+                result.putString("stage", "clear_host_state")
+                result.putString("mutationState", "unknown")
+                result.putString("errorCode", "operation_unconfirmed")
+                result.putString("causeCode", "host_cleanup_unconfirmed")
+            }
+        }
+        if (result.getString("mutationState") != "none") notifyChanged()
+        result
     }
 
     fun pruneEmptyUser(target: CloneTarget) = synchronized(mutationLock) {

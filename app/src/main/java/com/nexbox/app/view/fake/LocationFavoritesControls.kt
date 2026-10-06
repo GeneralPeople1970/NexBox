@@ -52,6 +52,7 @@ import com.nexbox.app.ui.components.ModalBottomSheet
 import com.nexbox.app.ui.components.OutlinedTextField
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
+import com.nexbox.app.ui.components.DestructiveButton
 import com.nexbox.app.ui.theme.NexBoxSpacing
 import com.nexbox.app.util.NexLog
 import kotlinx.coroutines.CancellationException
@@ -241,9 +242,9 @@ internal fun rememberLocationFavorites(
                 if (saveFailed) Text(stringResource(R.string.location_favorite_save_failed), color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { TextButton(enabled = ready, onClick = {
-            if (loading || loadFailed || saving) return@TextButton
-            val id = editId ?: return@TextButton
+        confirmButton = { DestructiveButton(enabled = ready, onClick = {
+            if (loading || loadFailed || saving) return@DestructiveButton
+            val id = editId ?: return@DestructiveButton
             saving = true
             saveFailed = false
             scope.launch {

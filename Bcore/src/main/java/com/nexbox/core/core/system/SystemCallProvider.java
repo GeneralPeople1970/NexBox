@@ -10,6 +10,7 @@ import android.os.IBinder;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.nexbox.core.utils.NexBoxIpcKeys;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.utils.compat.BundleCompat;
 
@@ -51,11 +52,11 @@ public class SystemCallProvider extends ContentProvider {
                 if (!mSystemReady) return null;
                 Bundle bundle = new Bundle();
                 if (extras != null) {
-                    String name = extras.getString("_B_|_server_name_");
+                    String name = extras.getString(NexBoxIpcKeys.SYSTEM_SERVICE_NAME);
                     Slog.d(TAG, "Requesting service: " + name);
                     IBinder service = ServiceManager.getService(name);
                     if (service != null) {
-                        BundleCompat.putBinder(bundle, "_B_|_server_", service);
+                        BundleCompat.putBinder(bundle, NexBoxIpcKeys.SYSTEM_SERVICE_BINDER, service);
                         Slog.d(TAG, "Service " + name + " provided successfully");
                     } else {
                         Slog.w(TAG, "Service " + name + " not found");

@@ -4,12 +4,16 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import com.nexbox.app.util.NexLog
 import com.nexbox.core.media.NexBoxMediaContract
 import com.nexbox.core.media.NexBoxMediaEntry
 import com.nexbox.core.media.NexBoxMediaStore
+import com.nexbox.core.media.VerifiedPng
+import com.nexbox.core.fake.frameworks.BStorageManager
+import com.nexbox.core.utils.MutationReceipt
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -25,6 +29,106 @@ import kotlinx.coroutines.withContext
 
 /** Host media access shared by gallery presentation, imports and the Debug command surface. */
 internal object SharedMediaRepository {
+    fun importVerified(content: String, length: Long, sha256: String, mime: String, requestId: String): Bundle =
+        conditionalCoreCall(requestId) {
+            BStorageManager.get().importVerifiedMedia(content, length, sha256, mime, requestId)
+        }
+
+    fun deleteIfVersion(id: Long, version: String, owner: String, sha256: String, requestId: String): Bundle =
+        conditionalCoreCall(requestId) { BStorageManager.get().deleteMediaIfVersion(id, version, owner, sha256, requestId) }
+
+    suspend fun exportIfVersion(context: Context, id: Long, version: String, owner: String, sha256: String,
+                                requestId: String): Bundle = withContext(Dispatchers.IO) {
+        val snapshot = conditionalCoreCall(requestId) {
+            BStorageManager.get().getMediaExportSnapshot(id, version, owner, sha256, requestId)
+        }
+        val resolver = context.applicationContext.contentResolver
+        publishVerifiedSnapshot(snapshot, id, version, owner, sha256, requestId, object : VerifiedMediaDestination {
+            override fun create(name: String?): Uri? = resolver.insert(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/NexBox")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                })
+            override fun write(target: Uri, bytes: ByteArray) {
+                resolver.openOutputStream(target, "w").use { output ->
+                    if (output == null) throw IOException("Destination stream unavailable")
+                    output.write(bytes)
+                }
+            }
+            override fun publish(target: Uri): Boolean = resolver.update(target,
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1
+            override fun rollback(target: Uri): Boolean = resolver.delete(target, null, null) == 1
+        })
+    }
+
+    internal suspend fun publishVerifiedSnapshot(snapshot: Bundle, id: Long, version: String, owner: String,
+                                                  sha256: String, requestId: String, writer: VerifiedMediaDestination): Bundle = withContext(Dispatchers.IO) {
+        val bytes = snapshot.getByteArray("snapshotBytes")
+        snapshot.remove("snapshotBytes")
+        if (!snapshot.getBoolean("success")) return@withContext snapshot
+        val receipt = MutationReceipt(requestId)
+        receipt.data.putLong("mediaId", id)
+        receipt.data.putBoolean("destinationCreated", false)
+        receipt.data.putBoolean("published", false)
+        receipt.data.putBoolean("rollbackAttempted", false)
+        receipt.data.putBoolean("rollbackConfirmed", false)
+        var destination: Uri? = null
+        try {
+            if (bytes == null || bytes.size !in 1..VerifiedPng.MAX_BYTES
+                || !VerifiedPng.digest(bytes).equals(sha256, true) || !snapshot.getBoolean("snapshotMatched")
+                || snapshot.getString("version") != version || snapshot.getString("ownerToken") != owner
+                || snapshot.getLong("mediaId") != id || snapshot.getString("mimeType") != "image/png") {
+                return@withContext receipt.failure("invalid_snapshot_receipt")
+            }
+            currentCoroutineContext().ensureActive()
+            receipt.data.putBoolean("snapshotMatched", true)
+            receipt.data.putString("contentSha256", VerifiedPng.digest(bytes))
+            receipt.data.putLong("sizeBytes", bytes.size.toLong())
+            receipt.begin("create_destination")
+            receipt.data.putString("destinationCreated", null)
+            destination = writer.create(snapshot.getString("displayName"))
+                ?: throw IOException("Destination creation was not confirmed")
+            val target = requireNotNull(destination)
+            receipt.data.putString("destination", target.toString())
+            receipt.data.putBoolean("destinationCreated", true)
+            receipt.confirmed("destinationCreated", Bundle().apply { putString("uri", target.toString()) })
+            receipt.begin("write_destination")
+            writer.write(target, bytes)
+            receipt.confirmed("destinationBytesWritten")
+            currentCoroutineContext().ensureActive()
+            receipt.begin("publish_destination")
+            receipt.data.putString("published", null)
+            if (!writer.publish(target)) {
+                throw IOException("Destination publication was not confirmed")
+            }
+            receipt.data.putBoolean("published", true)
+            receipt.confirmed("destinationPublished")
+            receipt.success()
+        } catch (failure: Exception) {
+            destination?.let { target ->
+                withContext(NonCancellable) {
+                    receipt.data.putBoolean("rollbackAttempted", true)
+                    receipt.begin("rollback_destination")
+                    try {
+                        if (writer.rollback(target)) {
+                            receipt.data.putBoolean("rollbackConfirmed", true)
+                            receipt.confirmed("destinationRolledBack")
+                        }
+                    } catch (unconfirmed: Exception) { /* Keep the destination and unknown rollback in the receipt. */ }
+                }
+            }
+            receipt.failure("external_write_unconfirmed")
+        } finally {
+            NexLog.i("Gallery") {
+                "requestId=$requestId stage=${receipt.data.getString("stage")}" +
+                    " mutationState=${receipt.data.getString("mutationState")} success=${receipt.data.getBoolean("success")}" +
+                    " reason=" + receipt.data.getString("errorCode")
+            }
+        }
+    }
+
     // Synchronous calls keep the caller's dispatch/cancellation policy and the core's ordering/pending semantics.
     fun listMediaEntries(): List<NexBoxMediaEntry> =
         NexBoxMediaStore.listMediaEntries(NexBoxMediaContract.SHARED_USER_ID)
@@ -156,6 +260,13 @@ internal object SharedMediaRepository {
             throw failure
         }
     }
+}
+
+internal interface VerifiedMediaDestination {
+    fun create(name: String?): Uri?
+    fun write(target: Uri, bytes: ByteArray)
+    fun publish(target: Uri): Boolean
+    fun rollback(target: Uri): Boolean
 }
 
 /** Notify Android's blocking provider/thumbnail API as soon as its owning request is cancelled. */

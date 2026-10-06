@@ -3,10 +3,6 @@ name: Build and publish APKs
 on:
   workflow_dispatch:
     inputs:
-      run_tests:
-        description: 'Run JVM and release-tooling tests before building (no device tests)'
-        type: boolean
-        default: false
       publish_test_release:
         description: 'Publish all three Release APKs together as a test pre-release'
         type: boolean
@@ -25,8 +21,6 @@ jobs:
     name: Build Release for both ARM ABIs
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      RUN_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests && 'true' || 'false' }}
     outputs:
       version: ${{ steps.bundle.outputs.version }}
       artifact_name: ${{ steps.bundle.outputs.artifact_name }}
@@ -77,17 +71,6 @@ jobs:
             'ndk;29.0.14206865' \
             'cmake;3.31.6'
 
-      - name: Run release-tooling tests
-        if: env.RUN_TESTS == 'true'
-        run: python3 -m unittest discover -s .github/tests -v
-
-      - name: Run JVM tests
-        if: env.RUN_TESTS == 'true'
-        run: |
-          bash ./gradlew --no-daemon --stacktrace --console=plain --max-workers=2 \
-            -PnexboxAbis=armeabi-v7a,arm64-v8a -PnexboxTestSigning=true \
-            :app:testDebugUnitTest :Bcore:testDebugUnitTest :xposed-runtime:testDebugUnitTest
-
       - name: Build all three Release APKs using the same temporary test key
         run: |
           bash ./gradlew --no-daemon --stacktrace --console=plain --max-workers=2 \
@@ -130,7 +113,7 @@ jobs:
             printf '### NexBox Release\n\n'
             printf 'Three Release APKs: arm64-v8a, armeabi-v7a and universal. No Debug APKs are built or published.\n\n'
             printf 'All use the same temporary Debug signing key; Release still enables optimization and obfuscation.\n\n'
-            printf 'Tests requested: `%s`. No device tests are run.\n' "$RUN_TESTS"
+            printf 'Tests: `not-run`. This workflow does not run JVM, release-tooling or device tests.\n'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the complete APK bundle
@@ -142,19 +125,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-
-      - name: Upload requested test results
-        if: always() && env.RUN_TESTS == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: NexBox-tests-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            app/build/test-results/testDebugUnitTest/
-            Bcore/build/test-results/testDebugUnitTest/
-            xposed-runtime/build/test-results/testDebugUnitTest/
-          archive: true
-          if-no-files-found: warn
-          retention-days: 7
 
   publish:
     name: Publish all Release APKs to one test release

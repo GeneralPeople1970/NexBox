@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
+import com.nexbox.app.ui.icons.filled.Download
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import com.nexbox.app.R
 import com.nexbox.app.ui.components.FilledTonalButton
+import com.nexbox.app.ui.components.DestructiveButton
 import com.nexbox.app.ui.components.Icon
 import com.nexbox.app.ui.components.Text
 import com.nexbox.app.ui.components.TextButton
@@ -52,6 +53,7 @@ private fun GalleryMediaAction(
         Icon(icon, null, Modifier.padding(end = NexBoxSpacing.sm), tint = tint)
         Text(label, color = if (destructive && enabled) tint else Color.Unspecified)
     }
-    if (usesMiuix()) FilledTonalButton(onClick, modifier, enabled, content)
+    if (destructive) DestructiveButton(onClick, modifier, enabled, content)
+    else if (usesMiuix()) FilledTonalButton(onClick, modifier, enabled, content)
     else TextButton(onClick, modifier, enabled, content)
 }

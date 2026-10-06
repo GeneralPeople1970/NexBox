@@ -2,12 +2,12 @@ package com.nexbox.app.view.setting
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.Extension
+import com.nexbox.app.ui.icons.filled.CloudSync
+import com.nexbox.app.ui.icons.filled.Extension
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PhotoLibrary
+import com.nexbox.app.ui.icons.filled.Memory
+import com.nexbox.app.ui.icons.filled.PhoneAndroid
+import com.nexbox.app.ui.icons.filled.PhotoLibrary
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.nexbox.app.R

@@ -1,8 +1,7 @@
-// IBUserManagerService.aidl
 package com.nexbox.core.core.system.user;
 
-// Declare any non-default types here with import statements
 import com.nexbox.core.core.system.user.BUserInfo;
+import android.os.Bundle;
 import java.util.List;
 
 
@@ -19,4 +18,9 @@ interface IBUserManagerService {
     int getNextAvailableUserId();
     // A host-only, generation-bearing display snapshot; this never prunes users.
     List<BUserInfo> getCloneGroups();
+    Bundle renameUserWithResult(int userId, long createTime, String name);
+    Bundle deleteUserIfInventory(int userId, long createTime, String expectedInventoryToken,
+        boolean onlyIfEmpty, String requestId);
+    Bundle resetGmsIfInventory(int userId, long createTime, String expectedInventoryToken,
+        in List<Bundle> expectedComponents, String requestId);
 }

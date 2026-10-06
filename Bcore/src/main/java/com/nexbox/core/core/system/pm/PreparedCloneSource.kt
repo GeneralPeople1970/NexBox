@@ -31,7 +31,7 @@ class PreparedCloneSource private constructor(
     private val activeCheck: () -> Unit
 ) : AutoCloseable {
     private val expectedPaths = versions.map { it.path }.toSet()
-    private val cluster = if (parseSource != baseApk) parseSource.toPath() else null
+    private val cluster = if (!fromSystem && parseSource != baseApk) parseSource.toPath() else null
     private val clusterIdentity = cluster?.let {
         Files.readAttributes(it, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).also { attributes ->
             if (!attributes.isDirectory) throw IOException("The prepared APK set is not a directory")
@@ -174,7 +174,8 @@ class PreparedCloneSource private constructor(
                 // then recheck it at commit in addition to Android's signature verification.
                 val versions = files.map { checkActive(); FileVersion(it, !fromSystem, checkActive) }
                 checkActive()
-                val prepared = PreparedCloneSource(base, parseSource, packageName, fromSystem,
+                val completeSource = if (fromSystem && files.size > 1) base.parentFile else parseSource
+                val prepared = PreparedCloneSource(base, completeSource, packageName, fromSystem,
                     bundle?.splitCount ?: (files.size - 1), root, versions, checkActive)
                 accepted = true
                 return prepared

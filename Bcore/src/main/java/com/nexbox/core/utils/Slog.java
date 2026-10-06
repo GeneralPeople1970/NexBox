@@ -14,7 +14,7 @@ public final class Slog {
     }
 
     public static boolean isLoggable(String tag, int level) {
-        try { return RuntimeLog.isEnabled(); }
+        try { return RuntimeLog.isEnabled(level); }
         catch (RuntimeException | LinkageError unavailable) { return false; }
     }
 
@@ -28,7 +28,7 @@ public final class Slog {
 
     private static int writeLazy(int priority, String tag, Supplier<String> message) {
         try {
-            return RuntimeLog.isEnabled() ? RuntimeLog.write(priority, tag, message.get(), null) : 0;
+            return RuntimeLog.isEnabled(priority) ? RuntimeLog.write(priority, tag, message.get(), null) : 0;
         } catch (RuntimeException | LinkageError unavailable) {
             // Diagnostic expressions and an unavailable sink must not change an intercepted call.
             return 0;

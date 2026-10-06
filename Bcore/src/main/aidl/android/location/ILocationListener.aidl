@@ -1,4 +1,3 @@
-// ILocationListener.aidl
 package android.location;
 
 import android.location.Location;

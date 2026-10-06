@@ -10,7 +10,7 @@ public final class ReflectionClass {
     private ReflectionClass() { }
 
     public static void print(String name) {
-        if (!RuntimeLog.isEnabled()) return;
+        if (!RuntimeLog.isEnabled(android.util.Log.DEBUG)) return;
         try {
             Class<?> type = Class.forName(name);
             StringBuilder text = new StringBuilder(type.toGenericString()).append(" {\n");
@@ -28,7 +28,7 @@ public final class ReflectionClass {
     }
 
     public static void printExtendsChain(Class<?> type) {
-        if (!RuntimeLog.isEnabled()) return;
+        if (!RuntimeLog.isEnabled(android.util.Log.DEBUG)) return;
         StringBuilder text = new StringBuilder("Extends chain:");
         for (Class<?> current = type; current != null; current = current.getSuperclass()) {
             text.append(' ').append(current.getTypeName());

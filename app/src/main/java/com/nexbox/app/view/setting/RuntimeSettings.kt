@@ -3,9 +3,9 @@ package com.nexbox.app.view.setting
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AcUnit
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.SimCard
+import com.nexbox.app.ui.icons.filled.AcUnit
+import com.nexbox.app.ui.icons.filled.Security
+import com.nexbox.app.ui.icons.filled.SimCard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect

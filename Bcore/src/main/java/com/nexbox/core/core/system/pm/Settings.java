@@ -1,7 +1,5 @@
 package com.nexbox.core.core.system.pm;
 
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
 import android.content.pm.PackageParser;
 import android.os.Parcel;
 import android.os.Process;
@@ -19,14 +17,11 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
-import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.env.BEnvironment;
 import com.nexbox.core.core.env.MetadataParcel;
-import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.entity.pm.InstallOption;
 import com.nexbox.core.utils.BzFileUtils;
 import com.nexbox.core.utils.Slog;
-import com.nexbox.core.utils.compat.PackageParserCompat;
 
 
  class Settings {
@@ -271,19 +266,27 @@ import com.nexbox.core.utils.compat.PackageParserCompat;
                 MetadataParcel.preserveOriginal(packageConf, bPackageSettingsBytes);
             }
             bPackageSettings.pkg.mExtras = bPackageSettings;
+            boolean preserveStoredMetadata = false;
             if (bPackageSettings.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
-                PackageInfo packageInfo = NexBoxCore.getPackageManager().getPackageInfo(packageName, PackageManager.GET_META_DATA);
-                String currPackageSourcePath = packageInfo.applicationInfo.sourceDir;
-                if (!currPackageSourcePath.equals(bPackageSettings.pkg.baseCodePath)) {
-
-                    BProcessManagerService.get().killAllByPackageName(bPackageSettings.pkg.packageName);
-                    bPackageSettings.pkg = reInstallBySystem(packageInfo, bPackageSettings.installOption);
-                    bPackageSettings.pkg.mExtras = bPackageSettings;
+                try {
+                    BPackageSettings refreshed = HostPackageSync.prepare(bPackageSettings);
+                    if (refreshed != null) {
+                        if (!refreshed.save()) throw new IOException("Could not persist synchronized host source");
+                        bPackageSettings = refreshed;
+                        Slog.i(TAG, "action=syncHostSource stage=committed package=" + packageName
+                                + " version=" + refreshed.pkg.getLongVersionCode() + " identity=preserved data=retained");
+                    }
+                } catch (Throwable unavailable) {
+                    preserveStoredMetadata = true;
+                    Slog.w(TAG, "action=syncHostSource stage=rejected package=" + packageName
+                            + " metadata=readable data=retained", unavailable);
                 }
             } else {
                 bPackageSettings.pkg.applicationInfo = PackageManagerCompat.generateApplicationInfo(bPackageSettings.pkg, 0, BPackageUserState.create(), 0);
             }
-            if (!bPackageSettings.save()) Slog.w(TAG, "Could not update package metadata; recovery copy retained");
+            if (!preserveStoredMetadata && !bPackageSettings.save()) {
+                Slog.w(TAG, "Could not update package metadata; recovery copy retained");
+            }
             mPackages.put(bPackageSettings.pkg.packageName, bPackageSettings);
             mUnreadablePackages.remove(packageName);
             synchronized (mAppIds) {
@@ -307,33 +310,9 @@ import com.nexbox.core.utils.compat.PackageParserCompat;
         }
     }
 
-    private BPackage reInstallBySystem(PackageInfo systemPackageInfo, InstallOption option) throws Exception {
-        Slog.d(TAG, "reInstallBySystem: " + systemPackageInfo.packageName);
-        PackageParser.Package aPackage = parserApk(systemPackageInfo.applicationInfo.sourceDir);
-        if (aPackage == null) {
-            throw new RuntimeException("parser apk error.");
-        }
-        aPackage.applicationInfo = NexBoxCore.getPackageManager().getPackageInfo(aPackage.packageName, 0).applicationInfo;
-        BPackage parsed = new BPackage(aPackage);
-        parsed.installOption = option;
-        // Re-reading an updated host APK must not allocate a new UID or user state.
-        return parsed;
-    }
-
     public void removePackage(String packageName) {
         mPackages.remove(packageName);
         mUnreadablePackages.remove(packageName);
     }
 
-    private PackageParser.Package parserApk(String file) {
-        try {
-            PackageParser parser = PackageParserCompat.createParser(new File(file));
-            PackageParser.Package aPackage = PackageParserCompat.parsePackage(parser, new File(file), 0);
-            PackageParserCompat.collectCertificates(parser, aPackage, 0);
-            return aPackage;
-        } catch (Throwable t) {
-            Slog.e("Settings", "Container operation failed", t);
-        }
-        return null;
-    }
 }

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="nexbox_user_display_name">User %d</string>
     <string name="nexbox_service_process" translatable="false">:nexbox_core</string>
     <string name="app_icon">default icon</string>
     <string name="nexbox_core_channel_name">Core services</string>

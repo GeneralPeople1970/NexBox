@@ -13,6 +13,7 @@ import com.nexbox.core.NexBoxCore
 import com.nexbox.core.core.system.xposed.XposedModulePolicy
 import com.nexbox.core.entity.pm.ModuleLoadState
 import com.nexbox.core.entity.pm.XposedRuntimeStatus
+import com.nexbox.core.entity.pm.InstallOption
 import com.nexbox.core.xposed.ModuleMetadata
 import java.io.File
 import java.io.IOException
@@ -35,13 +36,17 @@ interface XpModuleDataSource {
     fun restartTargets(userId: Int, targets: Set<String>)
 }
 
+class ModulePostInstallException(val owner: CloneTarget, val packageName: String, cause: Exception) :
+    IllegalStateException("Module package was installed, but post-install validation failed", cause)
+
 /** Activation is owned by Bcore. Call blocking methods on Dispatchers.IO. */
 class XpModuleRepository(private val context: Context = App.getContext()) : XpModuleDataSource {
     data class TargetApp(
         val packageName: String,
         val label: String,
         val versionName: String? = null,
-        val iconKey: AppIconKey? = null
+        val iconKey: AppIconKey? = null,
+        val isModule: Boolean = false
     )
     data class Snapshot(
         val modules: List<XpModuleBean>,
@@ -63,7 +68,7 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         check(status.state != "service_unavailable" && status.state != "configuration_error") {
             status.message ?: "The module list is unavailable."
         }
-        val legacy = manager.pendingLegacySelections.toSet()
+        val legacy = checkNotNull(checkNotNull(manager.service).pendingLegacySelections) { "Module legacy selections unavailable" }.toSet()
         val result = users.associate { user ->
             user.id to loadSnapshot(CloneTarget(user.id, user.createTime), includeTargets, status, legacy, revision)
         }
@@ -72,10 +77,13 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         return result
     }
 
-    override fun load(userId: Int): Snapshot {
-        val owner = CloneTarget(userId, checkNotNull(UserIdentityResolver.userIdentity(userId)) { "Module user unavailable" })
+    override fun load(userId: Int): Snapshot = load(UserIdentityResolver.captureTarget(userId))
+
+    fun load(owner: CloneTarget): Snapshot {
+        val userId = owner.userId
+        UserIdentityResolver.validateTarget(owner)
         val snapshot = loadSnapshot(owner, true, manager.runtimeStatus,
-            manager.pendingLegacySelections.toSet(), UsersRepository.changes.value)
+            checkNotNull(checkNotNull(manager.service).pendingLegacySelections) { "Module legacy selections unavailable" }.toSet(), UsersRepository.changes.value)
         check(UserIdentityResolver.userIdentity(userId) == owner.createTime) { "Module user changed while loading" }
         return snapshot
     }
@@ -83,12 +91,13 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
     private fun loadSnapshot(owner: CloneTarget, includeTargets: Boolean, status: XposedRuntimeStatus,
                              legacy: Set<String>, revision: Long): Snapshot {
         val userId = owner.userId
-        return NexLog.trace(TAG, "loadModules", "userId=$userId") { operation ->
+        return NexLog.trace(TAG, "loadModules", "userId=$userId generation=${owner.createTime}") { operation ->
             require(userId >= 0 && owner.createTime > 0L)
             check(status.state != "service_unavailable" && status.state != "configuration_error") {
                 status.message ?: "The module list is unavailable."
             }
-            val modules = manager.getInstalledModules(userId).map { module ->
+            val service = checkNotNull(manager.service) { "Module service unavailable" }
+            val modules = checkNotNull(service.getInstalledModules(userId)) { "Module list unavailable" }.map { module ->
                 val info = module.applicationInfo
                 XpModuleBean(
                     packageName = module.packageName,
@@ -110,12 +119,12 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                     iconKey = info?.let { AppIconLoader.key(it, owner, module.versionCode) }
                 )
             }.sortedBy { it.name.lowercase() }
-            val modulePackages = modules.mapTo(hashSetOf()) { it.packageName }
-            val targets = if (includeTargets) ScopeAppRepository(context).load(userId, excludedPackages = modulePackages)
-                .map { app -> TargetApp(app.packageName, app.label, versionName = app.versionName, iconKey = app.iconKey) }
+            val targets = if (includeTargets) ScopeAppRepository(context).load(userId, includeModules = true)
+                .map { app -> TargetApp(app.packageName, app.label, versionName = app.versionName,
+                    iconKey = app.iconKey, isModule = app.isModule) }
                 else emptyList()
             check(UsersRepository.changes.value == revision) { "Module applications changed while loading" }
-            return@trace Snapshot(modules, targets, if (includeTargets) manager.getModuleStates(userId) else emptyList(),
+            return@trace Snapshot(modules, targets, if (includeTargets) checkNotNull(service.getModuleStates(userId)) { "Module reports unavailable" } else emptyList(),
                 status, legacy)
         }
     }
@@ -159,19 +168,27 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         }
     }
 
-    override fun save(userId: Int, modulePackage: String, enabled: Boolean, targets: Set<String>) {
-        NexLog.trace(TAG, "saveModuleScope", "userId=$userId module=$modulePackage enabled=$enabled targetCount=${targets.size}") { operation ->
+    override fun save(userId: Int, modulePackage: String, enabled: Boolean, targets: Set<String>) =
+        save(UserIdentityResolver.captureTarget(userId), modulePackage, enabled, targets)
+
+    fun save(owner: CloneTarget, modulePackage: String, enabled: Boolean, targets: Set<String>) {
+        val userId = owner.userId
+        UserIdentityResolver.validateTarget(owner)
+        NexLog.trace(TAG, "saveModuleScope", "userId=$userId generation=${owner.createTime} module=$modulePackage enabled=$enabled targetCount=${targets.size}") { operation ->
             require(!enabled || targets.isNotEmpty()) { "Choose at least one target application." }
             NexLog.i(TAG, "setModuleConfig u$userId $modulePackage enabled=$enabled scope=${targets.sorted()}")
-            check(manager.setModuleConfig(userId, modulePackage, enabled, targets.sorted())) {
+            check(manager.setModuleConfig(userId, modulePackage, enabled, targets.sorted(), owner.createTime)) {
                 "The module configuration could not be saved. Refresh and try again."
             }
         }
     }
 
     /** Copy all APKs, rather than retaining references to host installation paths. */
-    override fun importHost(packageName: String, userId: Int): String {
-        return NexLog.trace(TAG, "importHostModule", "userId=$userId package=$packageName") { operation ->
+    override fun importHost(packageName: String, userId: Int): String = importHost(packageName, UserIdentityResolver.captureTarget(userId))
+
+    fun importHost(packageName: String, owner: CloneTarget): String {
+        UserIdentityResolver.validateTarget(owner)
+        return NexLog.trace(TAG, "importHostModule", "userId=${owner.userId} generation=${owner.createTime} package=$packageName") { operation ->
             val info = pm.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
             require(declaresModule(info)) { "Not an Xposed module." }
             val base = File(info.sourceDir)
@@ -191,15 +208,18 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                         }
                     }
                 }
-                return@trace install(snapshot, userId)
+                return@trace install(snapshot, owner)
             } finally {
                 snapshot.delete()
             }
         }
     }
 
-    override fun importApk(uri: Uri, userId: Int): String {
-        return NexLog.trace(TAG, "importModuleDocument", "userId=$userId source=content-provider") { operation ->
+    override fun importApk(uri: Uri, userId: Int): String = importApk(uri, UserIdentityResolver.captureTarget(userId))
+
+    fun importApk(uri: Uri, owner: CloneTarget): String {
+        UserIdentityResolver.validateTarget(owner)
+        return NexLog.trace(TAG, "importModuleDocument", "userId=${owner.userId} generation=${owner.createTime} source=document") { operation ->
             val staged = File.createTempFile("xp-import-", ".apk", context.cacheDir)
             var bundle: File? = null
             try {
@@ -243,7 +263,7 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                         staged.inputStream().use { input -> it.outputStream().use { output -> input.copyTo(output) } }
                     }
                 }
-                return@trace install(source, userId)
+                return@trace install(source, owner)
             } finally {
                 staged.delete()
                 bundle?.delete()
@@ -251,23 +271,45 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         }
     }
 
-    override fun installExisting(packageName: String, userId: Int) {
-        NexLog.trace(TAG, "installExistingModule", "userId=$userId package=$packageName") { operation ->
-            val result = NexBoxCore.get().installExistingPackageAsUser(packageName, userId)
-            check(result.success) { result.msg ?: "Could not install this module in the profile." }
+    override fun installExisting(packageName: String, userId: Int) = installExisting(packageName, UserIdentityResolver.captureTarget(userId))
+
+    fun installExisting(packageName: String, owner: CloneTarget) {
+        UserIdentityResolver.validateTarget(owner)
+        NexLog.trace(TAG, "installExistingModule", "userId=${owner.userId} generation=${owner.createTime} package=$packageName") { operation ->
+            val moduleService = checkNotNull(manager.service) { "Module service unavailable" }
+            check(UsersRepository.users().any { user ->
+                checkNotNull(moduleService.getInstalledModules(user.id)) { "Module list unavailable" }.any { it.packageName == packageName }
+            }) { "The package is not an imported Xposed module" }
+            val result = checkNotNull(NexBoxCore.getBPackageManager().service)
+                .installExistingPackageAsUserIfMatches(packageName, owner.userId, owner.createTime)
+            check(result.success && result.userId == owner.userId && result.userCreateTime == owner.createTime && result.packageName == packageName) {
+                result.msg ?: "Could not install this module in the profile."
+            }
+            UserIdentityResolver.validateTarget(owner)
+            UsersRepository.notifyChanged()
         }
     }
 
-    private fun install(file: File, userId: Int): String {
-        return NexLog.trace(TAG, "installModule", "userId=$userId") { operation ->
-            val result = NexBoxCore.get().installPackageAsUser(file, userId)
+    private fun install(file: File, owner: CloneTarget): String {
+        val userId = owner.userId
+        UserIdentityResolver.validateTarget(owner)
+        return NexLog.trace(TAG, "installModule", "userId=$userId generation=${owner.createTime}") { operation ->
+            val result = checkNotNull(NexBoxCore.getBPackageManager().service)
+                .installPackageUpdateAsUserIfMatches(file.absolutePath, InstallOption.installByStorage(), userId, owner.createTime)
             NexLog.i(TAG, "install u$userId ${result.packageName} success=${result.success} msg=${result.msg}")
-            check(result.success) { result.msg ?: "Module installation failed." }
-            val installed = manager.getInstalledModules(userId).firstOrNull { it.packageName == result.packageName }
-                ?: throw IOException("The installed APK is not an Xposed module.")
+            check(result.success && result.userId == userId && result.userCreateTime == owner.createTime) { result.msg ?: "Module installation failed." }
+            UserIdentityResolver.validateTarget(owner)
+            UsersRepository.notifyChanged()
+            val installed = try {
+                val module = checkNotNull(checkNotNull(manager.service).getInstalledModules(userId)).firstOrNull { it.packageName == result.packageName }
+                    ?: throw IOException("The installed APK is not an Xposed module.")
+                check(module.supported) { module.error ?: "This module is unsupported." }
+                module
+            } catch (failure: Exception) {
+                throw ModulePostInstallException(owner, result.packageName, failure)
+            }
             NexLog.i(TAG, "inspected ${installed.packageName} minApi=${installed.minXposedVersion} " +
                     "supported=${installed.supported} error=${installed.error}")
-            check(installed.supported) { installed.error ?: "This module is unsupported." }
             return@trace installed.packageName
         }
     }
@@ -331,12 +373,22 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         }
     }
 
-    override fun restartTargets(userId: Int, targets: Set<String>) {
-        NexLog.trace(TAG, "stopModuleTargets", "userId=$userId targetCount=${targets.size}") { operation ->
-            targets.forEach {
-                NexBoxCore.get().stopPackage(it, userId)
-                operation.step("stopped", "package=$it")
-            }
+    override fun restartTargets(userId: Int, targets: Set<String>) = stopTargets(UserIdentityResolver.captureTarget(userId), targets)
+
+    fun stopTargets(owner: CloneTarget, targets: Set<String>) {
+        UserIdentityResolver.validateTarget(owner)
+        NexLog.trace(TAG, "stopModuleTargets", "userId=${owner.userId} generation=${owner.createTime} targetCount=${targets.size}") { operation ->
+            require(targets.isNotEmpty()) { "Choose at least one target application" }
+            val snapshot = load(owner)
+            val eligible = snapshot.targets.filter { app ->
+                !app.isModule || snapshot.modules.any { module ->
+                    module.staticScope && app.packageName in module.recommendedScope
+                }
+            }.mapTo(hashSetOf()) { it.packageName }
+            require(eligible.containsAll(targets)) { "A stop target is unavailable or is outside declared static module scopes" }
+            check(checkNotNull(NexBoxCore.getBPackageManager().service)
+                .stopPackagesIfMatches(targets.sorted(), owner.userId, owner.createTime)) { "Module target stops were not confirmed" }
+            operation.finish(detail = "stopBatchConfirmed=true launched=false")
         }
     }
 

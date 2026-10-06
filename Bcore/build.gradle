@@ -20,6 +20,13 @@ android {
         ndk {
             abiFilters.addAll(rootProject.ext.nexboxAbis)
         }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static',
+                        '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
+                targets 'nexbox'
+            }
+        }
     }
 
     buildTypes {
@@ -30,8 +37,9 @@ android {
     }
 
     externalNativeBuild {
-        ndkBuild {
-            path 'src/main/cpp/Android.mk'
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version = '3.31.6'
         }
     }
 
@@ -102,8 +110,6 @@ dependencies {
     implementation 'io.github.libxposed:interface:102.0.0'
     kapt(project(":compiler"))
     implementation 'androidx.appcompat:appcompat:1.2.0'
-
-    implementation 'com.moandjiezana.toml:toml4j:0.7.2'
 
     implementation 'com.github.tiann:FreeReflection:3.2.2'
 }

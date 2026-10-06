@@ -18,6 +18,7 @@ import android.os.Message;
 import android.os.RemoteException;
 
 import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
@@ -37,6 +38,7 @@ import com.nexbox.core.proxy.ProxyActivity;
 import com.nexbox.core.proxy.ProxyManifest;
 import com.nexbox.core.proxy.record.ProxyActivityRecord;
 import com.nexbox.core.utils.ComponentUtils;
+import com.nexbox.core.utils.ActivityIntentLog;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.utils.compat.ActivityManagerCompat;
 
@@ -113,8 +115,11 @@ public class ActivityStack {
         if (resolveInfo == null || resolveInfo.activityInfo == null) {
             return ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
         }
-        Slog.d(TAG, "startActivityLocked : " + resolveInfo.activityInfo);
         ActivityInfo activityInfo = resolveInfo.activityInfo;
+        ComponentName targetComponent = ComponentUtils.toComponentName(activityInfo);
+        ActivityIntentLog.log("resolved", intent, userId, expectedGeneration, false,
+                "package=" + activityInfo.packageName + " launchMode=" + activityInfo.launchMode
+                        + " requestCode=" + requestCode);
         if (preparedProcess != null || expectedGeneration > 0L) {
             BActivityManagerService.requirePreparedProcess(preparedProcess, activityInfo, userId, expectedGeneration);
         }
@@ -170,16 +175,21 @@ public class ActivityStack {
         }
 
         boolean launcherRequest = requestCode < 0 && Intent.ACTION_MAIN.equals(intent.getAction())
-                && intent.hasCategory(Intent.CATEGORY_LAUNCHER);
+                && intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+                && intent.getData() == null && intent.getType() == null && intent.getClipData() == null
+                && intent.getSelector() == null && intent.getExtras() == null;
         boolean startTaskToFront = launcherRequest && !notStartToFront
                 && ComponentUtils.intentFilterEquals(taskRecord.rootIntent, intent)
                 && taskRecord.rootIntent.getFlags() == intent.getFlags();
 
-        if (startTaskToFront)
+        if (startTaskToFront) {
+            ActivityIntentLog.log("taskToFront", intent, userId, taskRecord.userGeneration, false,
+                    "package=" + activityInfo.packageName + " taskId=" + taskRecord.id);
             return 0;
+        }
 
         ActivityRecord topActivityRecord = taskRecord.getTopActivityRecord();
-        ActivityRecord targetActivityRecord = findActivityRecordByComponentName(userId, ComponentUtils.toComponentName(activityInfo));
+        ActivityRecord targetActivityRecord = findActivityRecordByComponentName(userId, targetComponent);
         ActivityRecord newIntentRecord = null;
         boolean ignore = false;
 
@@ -193,7 +203,8 @@ public class ActivityStack {
                             next.finished = true;
                             Slog.d(TAG, "makerFinish: " + next.component.toString());
                         } else {
-                            if (singleTop) {
+                            if (singleTop || activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK
+                                    || activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE) {
                                 newIntentRecord = targetActivityRecord;
                             } else {
                                 
@@ -207,7 +218,8 @@ public class ActivityStack {
         }
 
         if (singleTop && !clearTop) {
-            if (ComponentUtils.intentFilterEquals(topActivityRecord.intent, intent)) {
+            // A changed URI/action is the payload to onNewIntent, not a different activity.
+            if (topActivityRecord != null && targetComponent.equals(topActivityRecord.component)) {
                 newIntentRecord = topActivityRecord;
             } else {
                 synchronized (mLaunchingActivities) {
@@ -222,7 +234,7 @@ public class ActivityStack {
         }
 
         if (activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK && !clearTop) {
-            if (ComponentUtils.intentFilterEquals(topActivityRecord.intent, intent)) {
+            if (topActivityRecord != null && targetComponent.equals(topActivityRecord.component)) {
                 newIntentRecord = topActivityRecord;
             } else {
                 ActivityRecord record = findActivityRecordByComponentName(userId, ComponentUtils.toComponentName(activityInfo));
@@ -254,6 +266,9 @@ public class ActivityStack {
                 activity.finished = true;
             }
             finishAllActivity(userId);
+            // CLEAR_TASK must create a fresh instance, never deliver to a record just finished.
+            return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags,
+                    preparedProcess, expectedGeneration);
         }
         
 
@@ -262,6 +277,8 @@ public class ActivityStack {
             deliverNewIntentLocked(newIntentRecord, intent, expectedGeneration);
             return 0;
         } else if (ignore) {
+            ActivityIntentLog.log("launcherAlreadyPending", intent, userId, taskRecord.userGeneration, false,
+                    "package=" + activityInfo.packageName);
             return 0;
         }
 
@@ -280,7 +297,12 @@ public class ActivityStack {
                     activityRecord.userId, expectedGeneration);
         }
         try {
+            ActivityIntentLog.log("newIntentRequested", intent, activityRecord.userId,
+                    activityRecord.userGeneration, false, "package=" + activityRecord.info.packageName
+                            + " taskId=" + (activityRecord.task == null ? -1 : activityRecord.task.id));
             activityRecord.processRecord.bActivityThread.handleNewIntent(activityRecord.token, intent);
+            ActivityIntentLog.log("newIntentQueued", intent, activityRecord.userId,
+                    activityRecord.userGeneration, false, "package=" + activityRecord.info.packageName);
         } catch (RemoteException e) {
             throw new IllegalStateException("Activity process died before intent delivery", e);
         }
@@ -293,7 +315,6 @@ public class ActivityStack {
 
     private Intent startActivityProcess(int userId, Intent intent, ActivityInfo info, ActivityRecord record,
                                         ProcessRecord preparedProcess, long expectedGeneration) {
-        ProxyActivityRecord stubRecord = new ProxyActivityRecord(userId, info, intent, record);
         ProcessRecord targetApp;
         if (preparedProcess != null || expectedGeneration > 0L) {
             BActivityManagerService.requirePreparedProcess(preparedProcess, info, userId, expectedGeneration);
@@ -305,7 +326,12 @@ public class ActivityStack {
         if (targetApp == null) {
             throw new RuntimeException("Unable to create process, name:" + info.name);
         }
-        return getStartStubActivityIntentInner(intent, targetApp.bpid, userId, stubRecord, info);
+        record.userGeneration = targetApp.userGeneration;
+        ProxyActivityRecord stubRecord = new ProxyActivityRecord(userId, info, intent, record,
+                targetApp.userGeneration, record.activityIdentity);
+        Intent shadow = getStartStubActivityIntentInner(intent, targetApp.bpid, userId, stubRecord, info);
+        record.proxyComponent = shadow.getComponent();
+        return shadow;
     }
 
     private int startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo
@@ -318,6 +344,8 @@ public class ActivityStack {
         shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         shadow.addFlags(launchMode);
 
+        ActivityIntentLog.log("newInstanceRequested", intent, userId, record.userGeneration, false,
+                "package=" + activityInfo.packageName + " task=new");
         NexBoxCore.getContext().startActivity(shadow);
         return 0;
     }
@@ -346,6 +374,8 @@ public class ActivityStack {
         if (resultTo == null) {
             shadow.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
+        ActivityIntentLog.log("newInstanceRequested", intent, userId, selfRecord.userGeneration, false,
+                "package=" + activityInfo.packageName + " taskId=" + (sourceRecord.task == null ? -1 : sourceRecord.task.id));
         return realStartActivityLocked(sourceRecord.processRecord.appThread, shadow, resolvedType, resultTo, resultWho, requestCode, flags, options);
     }
 
@@ -411,7 +441,8 @@ public class ActivityStack {
         }
         // Guest extras may contain its own Parcelable classes. Keep the opaque Bundle here;
         // class-extra sanitization happens in the originating guest before the core IPC.
-        ProxyActivityRecord.saveStub(shadow, intent, target.mActivityInfo, target.mActivityRecord, target.mUserId);
+        ProxyActivityRecord.saveStub(shadow, intent, target.mActivityInfo, target.mActivityRecord,
+                target.mUserId, target.mUserGeneration, target.mActivityIdentity);
         return shadow;
     }
 
@@ -459,7 +490,7 @@ public class ActivityStack {
         for (TaskRecord next : mTasks.values()) {
             if (userId == next.userId) {
                 for (ActivityRecord activity : next.activities) {
-                    if (activity.component.equals(componentName)) {
+                    if (!activity.finished && activity.component.equals(componentName)) {
                         record = activity;
                         break;
                     }
@@ -520,8 +551,16 @@ public class ActivityStack {
         synchronized (mTasks) {
             synchronizeTasks();
             TaskRecord taskRecord = mTasks.get(taskId);
+            if (taskRecord != null && (taskRecord.userId != record.userId
+                    || taskRecord.userGeneration != processRecord.userGeneration)) {
+                throw new SecurityException("Task belongs to another user generation");
+            }
             if (taskRecord == null) {
                 taskRecord = new TaskRecord(taskId, record.userId, ComponentUtils.getTaskAffinity(record.info));
+                taskRecord.userGeneration = processRecord.userGeneration;
+                taskRecord.activityIdentity = record.activityIdentity;
+                taskRecord.packageName = record.info.packageName;
+                taskRecord.proxyComponent = record.proxyComponent;
                 taskRecord.rootIntent = record.intent;
                 mTasks.put(taskId, taskRecord);
             }
@@ -617,15 +656,37 @@ public class ActivityStack {
     @SuppressWarnings("deprecation")
     private void synchronizeTasks() {
         List<ActivityManager.RecentTaskInfo> recentTasks = mAms.getRecentTasks(100, 0);
+        if (recentTasks == null) throw new IllegalStateException("System task list unavailable");
         Map<Integer, TaskRecord> newTacks = new LinkedHashMap<>();
         for (int i = recentTasks.size() - 1; i >= 0; i--) {
             ActivityManager.RecentTaskInfo next = recentTasks.get(i);
-            TaskRecord taskRecord = mTasks.get(next.id);
-            if (taskRecord == null)
-                continue;
-            newTacks.put(next.id, taskRecord);
+            TaskRecord taskRecord = mTasks.get(next.taskId);
+            if (taskRecord == null) continue;
+            newTacks.put(next.taskId, taskRecord);
         }
         mTasks.clear();
         mTasks.putAll(newTacks);
+    }
+
+    List<RecentTaskLabels.TaskOwner> snapshotTasksForRefresh(int userId, long generation) {
+        synchronized (mTasks) {
+            List<RecentTaskLabels.TaskOwner> result = new ArrayList<>();
+            for (TaskRecord record : mTasks.values()) {
+                if (record.userId == userId && record.userGeneration == generation) {
+                    result.add(new RecentTaskLabels.TaskOwner(record));
+                }
+            }
+            return result;
+        }
+    }
+
+    void forgetRemovedTask(int taskId, long generation, String identity) {
+        synchronized (mTasks) {
+            TaskRecord current = mTasks.get(taskId);
+            if (current != null && current.userGeneration == generation
+                    && java.util.Objects.equals(current.activityIdentity, identity)) {
+                mTasks.remove(taskId);
+            }
+        }
     }
 }

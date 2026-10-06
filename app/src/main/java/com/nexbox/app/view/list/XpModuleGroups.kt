@@ -2,6 +2,7 @@ package com.nexbox.app.view.list
 
 import com.nexbox.app.bean.XpModuleBean
 import com.nexbox.app.data.XpModuleRepository
+import com.nexbox.core.core.system.xposed.XposedModulePolicy
 
 internal data class XpModuleGroup(val module: XpModuleBean, val profiles: Map<Int, XpModuleBean>)
 
@@ -21,6 +22,6 @@ internal fun moduleScopeTargets(
     module: XpModuleBean,
     knownModulePackages: Set<String>
 ): List<XpModuleRepository.TargetApp> = snapshot.targets.filter { app ->
-    app.packageName != module.packageName && app.packageName !in knownModulePackages &&
-        (!module.staticScope || app.packageName in module.recommendedScope)
+    XposedModulePolicy.allowsTarget(module.packageName, app.packageName,
+        app.isModule || app.packageName in knownModulePackages, module.staticScope, module.recommendedScope)
 }

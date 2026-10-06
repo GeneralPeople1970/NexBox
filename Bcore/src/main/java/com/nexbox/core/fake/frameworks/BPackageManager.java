@@ -37,6 +37,27 @@ public class BPackageManager extends CoreServiceManager<IBPackageManagerService>
     public static BPackageManager get() {
         return sPackageManager;
     }
+
+    /** No fallback projection and no mutation replay after a lost Binder response. */
+    public Bundle getRawPackageInventory(int userId, long createTime) throws RemoteException {
+        return requireContractService().getRawPackageInventory(userId, createTime);
+    }
+
+    public Bundle installGmsIfInventory(int userId, long createTime, String token,
+                                        boolean traceFree, String requestId) throws RemoteException {
+        return requireContractService().installGmsIfInventory(userId, createTime, token, traceFree, requestId);
+    }
+
+    public Bundle uninstallGmsIfInventory(int userId, long createTime, String token,
+                                          List<Bundle> components, String requestId) throws RemoteException {
+        return requireContractService().uninstallGmsIfInventory(userId, createTime, token, components, requestId);
+    }
+
+    private IBPackageManagerService requireContractService() {
+        IBPackageManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Package service unavailable");
+        return service;
+    }
     
     
     public void resetTransactionThrottler() {

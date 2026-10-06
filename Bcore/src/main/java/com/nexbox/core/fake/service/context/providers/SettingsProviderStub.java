@@ -14,6 +14,27 @@ import com.nexbox.core.fake.device.DeviceSpoofManager;
 /** Hooks the actual IContentProvider path used by Settings.Secure, including direct queries. */
 public final class SettingsProviderStub extends SystemProviderStub {
     @Override
+    protected String describeFailureContext(Method method, Object[] args) {
+        if (!"call".equals(method.getName()) || args == null
+                || args.length != method.getParameterTypes().length) return "";
+        int request = ProviderCallIdentity.layout(method).callMethod;
+        if (request < 0 || request + 1 >= args.length || !(args[request] instanceof String)) return "";
+        String operation = (String) args[request];
+        if (!operation.matches("(?:GET|PUT|DELETE|RESET|LIST)_(?:secure|system|global|config)")) {
+            return " settingsOperation=other";
+        }
+        // The RPC argument is a setting name only for individual reads/writes/deletes.
+        // Do not inspect the extras Bundle: it carries values, tags and other private data.
+        if (operation.startsWith("RESET_") || operation.startsWith("LIST_")) {
+            return " settingsOperation=" + operation;
+        }
+        String key = args[request + 1] instanceof String ? (String) args[request + 1] : null;
+        String name = key == null ? "none"
+                : key.matches("[a-z][a-z0-9_.]{0,95}") ? key : "<redacted>";
+        return " settingsOperation=" + operation + " settingKey=" + name;
+    }
+
+    @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if (!DeviceSpoofManager.isCurrentProcessEnabled()) return super.invoke(proxy, method, args);
         if ("call".equals(method.getName()) && args != null && args.length >= 3) {

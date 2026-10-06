@@ -20,6 +20,7 @@ import com.nexbox.app.util.LogPrivacy
 import com.nexbox.app.util.NexLog
 import com.nexbox.app.util.getString
 import com.nexbox.core.NexBoxCore
+import com.nexbox.core.core.system.pm.PackageCodeAvailability
 import com.nexbox.core.fake.frameworks.BUserManager
 import com.nexbox.core.utils.AbiUtils
 import kotlinx.coroutines.CancellationException
@@ -286,7 +287,25 @@ class AppsRepository {
             "Virtual application list unavailable"
         }
         val next = linkedMapOf<String, CachedVmApp>()
-        for (pkg in validPackageEntries(packages) { it.packageName }) {
+        // AppList$userId is the persisted clone-install order. PackageManager's
+        // backing map is not an ordering contract, so using its result directly
+        // can make a freshly cloned app appear at the top on a refresh. Keep the
+        // stored order (oldest first) and put entries missing from legacy
+        // preferences at the end with a deterministic package-name tie-breaker.
+        val persistedOrder = AppManager.mRemarkSharedPreferences
+            .getString("AppList${owner.userId}", "")
+            .orEmpty()
+            .split(',')
+            .asSequence()
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+            .withIndex()
+            .associate { it.value to it.index }
+        val orderedPackages = validPackageEntries(packages) { it.packageName }
+            .sortedWith(compareBy<PackageInfo> { persistedOrder[it.packageName] ?: Int.MAX_VALUE }
+                .thenBy { it.packageName })
+        for (pkg in orderedPackages) {
             currentCoroutineContext().ensureActive()
             val application = pkg.applicationInfo ?: continue
             try {
@@ -298,8 +317,11 @@ class AppsRepository {
                     hostKey != null && hostKey.sources == key.sources && hostKey.versionCode == key.versionCode &&
                         hostKey.configuration == key.configuration
                 }
-                val preview = cached ?: AppInfo(host?.name ?: safeLoadAppLabel(application),
-                    null, pkg.packageName, application.sourceDir.orEmpty(), iconKey = key)
+                // A removed host APK must remain manageable; source state can change
+                // independently of the cached label/icon metadata.
+                val preview = (cached ?: AppInfo(host?.name ?: safeLoadAppLabel(application),
+                    null, pkg.packageName, application.sourceDir.orEmpty(), iconKey = key))
+                    .copy(sourceAvailable = PackageCodeAvailability.isAvailable(application))
                 next[pkg.packageName] = CachedVmApp(application, preview)
             } catch (error: Exception) {
                 NexLog.w(tag, "action=readVirtualApp package=${pkg.packageName}", error)
@@ -312,6 +334,34 @@ class AppsRepository {
             vmSnapshot = VmSnapshot(owner, changeVersion, next)
         }
         return next.values.map { it.preview }
+    }
+
+    /** One shared-code refresh per foreground refresh; it never rewrites user ownership. */
+    fun syncHostSources(): android.os.Bundle {
+        val service = checkNotNull(NexBoxCore.getBPackageManager().service) { "Package service unavailable" }
+        return checkNotNull(service.syncHostPackages(null)).also { result ->
+            NexLog.i("Install", "action=syncHostSources updated=${result.getInt("updated")} failed=${result.getInt("failed")}")
+        }
+    }
+
+    /** Read all groups without disturbing the selected group's icon/metadata cache. */
+    suspend fun getMissingSourceApps(owners: List<CloneTarget>): Map<CloneTarget, List<AppInfo>> {
+        val service = checkNotNull(NexBoxCore.getBPackageManager().service) { "Package service unavailable" }
+        val result = linkedMapOf<CloneTarget, List<AppInfo>>()
+        for (owner in owners) {
+            currentCoroutineContext().ensureActive()
+            UserIdentityResolver.validateTarget(owner)
+            val packages = checkNotNull(service.getInstalledPackages(0, owner.userId)) { "Virtual application list unavailable" }
+            val missing = validPackageEntries(packages) { it.packageName }.mapNotNull { pkg ->
+                val application = pkg.applicationInfo ?: return@mapNotNull null
+                if (PackageCodeAvailability.isAvailable(application)) null
+                else AppInfo(safeLoadAppLabel(application), null, pkg.packageName, application.sourceDir.orEmpty(),
+                    sourceAvailable = false)
+            }
+            UserIdentityResolver.validateTarget(owner)
+            if (missing.isNotEmpty()) result[owner] = missing
+        }
+        return result
     }
 
     /**

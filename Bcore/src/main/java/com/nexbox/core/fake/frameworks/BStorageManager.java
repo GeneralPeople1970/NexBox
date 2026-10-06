@@ -3,6 +3,7 @@ package com.nexbox.core.fake.frameworks;
 import com.nexbox.core.utils.Slog;
 
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.RemoteException;
 import android.os.storage.StorageVolume;
 
@@ -15,6 +16,24 @@ public class BStorageManager extends CoreServiceManager<IBStorageManagerService>
 
     public static BStorageManager get() {
         return sStorageManager;
+    }
+
+    public Bundle importVerifiedMedia(String content, long length, String sha256, String mime, String requestId) throws RemoteException {
+        return requireContractService().importVerifiedMedia(content, length, sha256, mime, requestId);
+    }
+
+    public Bundle deleteMediaIfVersion(long id, String version, String owner, String sha256, String requestId) throws RemoteException {
+        return requireContractService().deleteMediaIfVersion(id, version, owner, sha256, requestId);
+    }
+
+    public Bundle getMediaExportSnapshot(long id, String version, String owner, String sha256, String requestId) throws RemoteException {
+        return requireContractService().getMediaExportSnapshot(id, version, owner, sha256, requestId);
+    }
+
+    private IBStorageManagerService requireContractService() {
+        IBStorageManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Storage service unavailable");
+        return service;
     }
 
     @Override

@@ -56,6 +56,11 @@ AGENTS.md
 CLAUDE.md
 /xposed-runtime/src/main/cpp/third_party/README.md
 
+# 测试源码仅保留本地；运行配置和依赖继续维护。
+/*/src/test/
+/*/src/androidTest/
+/.github/tests/
+
 # 临时验收文件应写到 build/；根目录的临时副本同样不上传。
 /test-artifacts/
 /test-results/
@@ -83,3 +88,4 @@ CLAUDE.md
 /xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/cmake/DownloadGTest.cmake
 /xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/cmake/helpers.cmake
 /xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/cmake/phmap.cmake
+/xposed-runtime/src/main/cpp/third_party/lsplant/external/dex_builder/external/parallel_hashmap/benchmark/martinus/Vagrantfile

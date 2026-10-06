@@ -3,6 +3,7 @@ package com.nexbox.core.core.system.user;
 import com.nexbox.core.utils.Slog;
 
 import android.os.Parcel;
+import android.os.Bundle;
 import com.nexbox.core.core.GmsCore;
 import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.core.system.accounts.BAccountManagerService;
@@ -38,6 +39,7 @@ import com.nexbox.core.core.system.xposed.BXposedManagerService;
 import com.nexbox.core.core.system.xposed.XposedCallerGuard;
 import com.nexbox.core.utils.CloseUtils;
 import com.nexbox.core.utils.BzFileUtils;
+import com.nexbox.core.utils.MutationReceipt;
 
 
 public class BUserManagerService extends IBUserManagerService.Stub implements ISystemService {
@@ -46,6 +48,7 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
     private final AtomicLong mGmsResetSequence = new AtomicLong();
     public final HashMap<Integer, BUserInfo> mUsers = new HashMap<>();
     public final Object mUserLock = new Object();
+    private final Object mRenameLock = new Object();
     // Persisted after the user list so ids cannot reuse an identity after clock rollback/restart.
     private long mLastCreateTime;
     private volatile IllegalStateException mUserLoadError;
@@ -176,19 +179,69 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public boolean renameUser(int userId, long createTime, String name) {
+        return renameUserWithResult(userId, createTime, name).getBoolean("saved");
+    }
+
+    @Override
+    public Bundle renameUserWithResult(int userId, long createTime, String name) {
+        XposedCallerGuard.enforceHostManager();
         ensureUserRegistryReadable();
+        Bundle result = new Bundle();
+        result.putInt("userId", userId);
+        result.putLong("createTime", createTime);
+        result.putBoolean("saved", false);
+        result.putBoolean("changed", false);
+        result.putBoolean("refreshConfirmed", false);
+        result.putString("refreshStatus", "not-run");
+        result.putInt("updatedTasks", 0);
+        result.putInt("unchangedTasks", 0);
+        result.putInt("removedTasks", 0);
+        result.putInt("remainingTasks", -1);
+        result.putInt("unverifiedTasks", -1);
+        result.putBoolean("stopRequested", false);
+        result.putBoolean("stopConfirmed", false);
+        result.putBoolean("requiresRelaunch", false);
         String trimmed = name == null ? "" : name.trim();
-        if (userId < 0 || createTime <= 0 || trimmed.isEmpty() || trimmed.length() > 32) return false;
-        synchronized (mUserLock) {
-            synchronized (mUsers) {
-                BUserInfo user = mUsers.get(userId);
-                if (user == null || user.createTime != createTime) return false;
-                String old = user.name;
-                user.name = trimmed;
-                if (saveUserInfoLocked()) return true;
-                user.name = old;
-                return false;
+        if (userId < 0 || createTime <= 0 || trimmed.isEmpty() || trimmed.length() > 32) {
+            result.putString("error", "invalid-request");
+            return result;
+        }
+        synchronized (mRenameLock) {
+            BUserInfo renamed;
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                synchronized (mUserLock) {
+                    synchronized (mUsers) {
+                        BUserInfo user = mUsers.get(userId);
+                        if (user == null || user.createTime != createTime) {
+                            result.putString("error", "stale-user");
+                            return result;
+                        }
+                        String old = user.name;
+                        boolean changed = !trimmed.equals(old);
+                        if (changed) {
+                            user.name = trimmed;
+                            if (!saveUserInfoLocked()) {
+                                user.name = old;
+                                result.putString("error", "save-failed");
+                                return result;
+                            }
+                        }
+                        renamed = snapshot(user);
+                        result.putBoolean("saved", true);
+                        result.putBoolean("changed", changed);
+                    }
+                }
             }
+            // Never acquire a stack while holding the lifecycle lock: launches take the opposite order.
+            // The rename-only lock prevents an older request overwriting a newer name in system recents.
+            BActivityManagerService.get().refreshUserTaskLabels(renamed, result);
+            Slog.i(TAG, "action=renameUser userId=" + userId + " generation=" + createTime
+                    + " saved=true changed=" + result.getBoolean("changed")
+                    + " refresh=" + result.getString("refreshStatus")
+                    + " updated=" + result.getInt("updatedTasks")
+                    + " removed=" + result.getInt("removedTasks")
+                    + " unverified=" + result.getInt("unverifiedTasks"));
+            return result;
         }
     }
 
@@ -229,6 +282,60 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
                     && (!BPackageManagerService.get().getInstalledGmsPackagesForUser(userId).isEmpty()
                     || BAccountManagerService.get().hasGoogleAccountsForUser(userId, userCreateTime));
         }
+    }
+
+    @Override
+    public Bundle deleteUserIfInventory(int userId, long createTime, String token,
+                                        boolean onlyIfEmpty, String requestId) {
+        XposedCallerGuard.enforceHostManager();
+        MutationReceipt receipt = new MutationReceipt(requestId);
+        receipt.data.putInt("userId", userId);
+        receipt.data.putLong("createTime", createTime);
+        receipt.data.putBoolean("deleted", false);
+        BPackageManagerService packages = BPackageManagerService.get();
+        synchronized (packages.getLifecycleLock()) {
+            try {
+                packages.requireInventoryLocked(userId, createTime, token);
+                synchronized (mUserLock) {
+                    BUserInfo previous = getUserInfo(userId);
+                    if (onlyIfEmpty && (packages.hasAnyInstalledPackage(userId) || hasUserFiles(userId))) {
+                        return receipt.failure("user_not_empty");
+                    }
+                    packages.deleteUserWithReceipt(userId, receipt);
+                    receipt.begin("clear_environment");
+                    clearEnvironment(userId);
+                    receipt.confirmed("environmentCleared");
+                    receipt.begin("persist_user_removal");
+                    synchronized (mUsers) {
+                        mUsers.remove(userId);
+                        if (!saveUserInfoLocked()) {
+                            mUsers.put(userId, previous);
+                            return receipt.failure("user_removal_unconfirmed");
+                        }
+                    }
+                    receipt.confirmed("userRemoved");
+                    receipt.data.putBoolean("deleted", true);
+                    receipt.data.putBoolean("saved", true);
+                    return receipt.success();
+                }
+            } catch (MutationReceipt.Rejected failure) {
+                return receipt.failure(failure.code);
+            } catch (Exception failure) {
+                return receipt.failure("state_unavailable");
+            } finally {
+                Slog.i(TAG, "action=conditionalDelete requestId=" + requestId + " userId=" + userId
+                        + " generation=" + createTime + " stage=" + receipt.data.getString("stage")
+                        + " mutationState=" + receipt.data.getString("mutationState")
+                        + " success=" + receipt.data.getBoolean("success"));
+            }
+        }
+    }
+
+    @Override
+    public Bundle resetGmsIfInventory(int userId, long createTime, String token,
+                                      List<Bundle> expectedComponents, String requestId) {
+        XposedCallerGuard.enforceHostManager();
+        return BPackageManagerService.get().resetGmsIfInventory(userId, createTime, token, expectedComponents, requestId);
     }
 
     @Override

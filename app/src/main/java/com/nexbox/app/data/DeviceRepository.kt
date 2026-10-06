@@ -108,6 +108,8 @@ internal object DeviceRepository {
     fun getProfile(userId: Int, created: Long): DeviceSpoofProfile = DeviceSpoofManager.getProfile(userId, created)
     fun getAppProfile(packageName: String, userId: Int, created: Long): DeviceSpoofProfile =
         DeviceSpoofManager.getAppProfile(packageName, userId, created)
+    fun hasAppProfile(packageName: String, userId: Int, created: Long): Boolean =
+        DeviceSpoofManager.hasAppProfile(packageName, userId, created)
     fun getDefaultProfile(userId: Int): DeviceSpoofProfile = DeviceSpoofManager.getDefaultProfile(userId)
     fun getScopePackages(userId: Int, created: Long): Set<String>? = DeviceSpoofManager.getScopePackages(userId, created)
     fun saveUserProfile(userId: Int, created: Long, profile: DeviceSpoofProfile) =

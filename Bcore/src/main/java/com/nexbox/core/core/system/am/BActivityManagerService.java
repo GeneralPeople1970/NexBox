@@ -26,6 +26,8 @@ import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.core.system.ISystemService;
 import com.nexbox.core.core.system.ProcessRecord;
+import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.entity.UnbindRecord;
@@ -47,6 +49,16 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     public void removeUser(int userId) {
         synchronized (mUserSpace) { mUserSpace.remove(userId); }
+    }
+
+    /** Called in-process after the guarded name save, without holding the lifecycle lock. */
+    public void refreshUserTaskLabels(BUserInfo user, Bundle result) {
+        ActivityStack stack;
+        synchronized (mUserSpace) {
+            UserSpace space = mUserSpace.get(user.id);
+            stack = space == null ? null : space.mStack;
+        }
+        RecentTaskLabels.refresh(user, stack, result);
     }
 
     public static BActivityManagerService get() {
@@ -90,7 +102,10 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         } catch (DeadObjectException failure) {
             if (google) {
                 BProcessManagerService.get().onGoogleBinderDied(processRecord);
-                Slog.w(TAG, "stage=googleProviderUnavailable reason=dead_client provider=" + providerInfo.name);
+                Slog.w(TAG, "stage=googleProviderUnavailable reason=dead_client provider=" + providerInfo.name
+                        + " package=" + processRecord.getPackageName() + " userId=" + processRecord.userId
+                        + " generation=" + processRecord.userGeneration + " targetProcess=" + processRecord.processName
+                        + " targetPid=" + processRecord.pid);
                 return null;
             }
             Slog.e(TAG, "Provider client died", failure);
@@ -147,10 +162,17 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     public void onActivityCreated(int taskId, IBinder token, IBinder activityRecord) throws RemoteException {
         int callingPid = Binder.getCallingPid();
         ProcessRecord process = BProcessManagerService.get().findProcessByPid(callingPid);
-        if (process == null) {
-            return;
+        BUserInfo user = process == null ? null : BUserManagerService.get().getUserInfo(process.userId);
+        if (process == null || user == null || user.createTime != process.userGeneration
+                || !(activityRecord instanceof ActivityRecord) || token == null || taskId < 0) {
+            throw new SecurityException("Activity task owner is unavailable");
         }
         ActivityRecord record = (ActivityRecord) activityRecord;
+        if (record.userId != process.userId || record.userGeneration != process.userGeneration
+                || record.info == null || BProcessManagerService.get().findProcessRecord(
+                        record.info.packageName, record.info.processName, record.userId) != process) {
+            throw new SecurityException("Activity task belongs to another process generation");
+        }
         UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
         synchronized (userSpace.mStack) {
             userSpace.mStack.onActivityCreated(process, taskId, token, record);

@@ -186,6 +186,10 @@ public final class NexBoxMediaStore {
     }
 
     public static ParcelFileDescriptor openFile(int userId, Uri uri, String mode) throws IOException {
+        return SharedMediaDatabase.withStoreLock(() -> openFileLocked(userId, uri, mode));
+    }
+
+    private static ParcelFileDescriptor openFileLocked(int userId, Uri uri, String mode) throws IOException {
         NexBoxMediaEntry entry = getEntryForUri(userId, uri);
         if (entry == null) {
             throw new IOException("Media entry not found");
@@ -196,6 +200,7 @@ public final class NexBoxMediaStore {
         }
         int flags = ParcelFileDescriptor.parseMode(mode);
         if ((flags & ParcelFileDescriptor.MODE_WRITE_ONLY) == 0) return ParcelFileDescriptor.open(file, flags);
+        MediaConditions.exposeWriter(SharedMediaDatabase.getDatabaseLocked(), file);
         return ParcelFileDescriptor.open(file, flags, writerHandler(), error -> {
             if (error != null) Slog.w(TAG, "Media write closed with an error", error);
             try {
@@ -210,6 +215,34 @@ public final class NexBoxMediaStore {
             } catch (Exception failure) {
                 Slog.e(TAG, "Could not index completed media write", failure);
             }
+        });
+    }
+
+    /** FileProvider and the document bridge must share descriptor-issuance and namespace exclusion. */
+    public static boolean isSharedPath(File file) throws IOException {
+        String path = file.getCanonicalPath();
+        String root = SharedMediaPaths.getSharedMediaRoot().getCanonicalPath();
+        return path.equals(root) || path.startsWith(root + File.separator);
+    }
+
+    public static ParcelFileDescriptor openSharedPath(File file, int flags) throws IOException {
+        return SharedMediaDatabase.withStoreLock(() -> {
+            File checked = SharedMediaPaths.requireSharedFile(file);
+            if ((flags & ParcelFileDescriptor.MODE_WRITE_ONLY) != 0) {
+                MediaConditions.exposeWriter(SharedMediaDatabase.getDatabaseLocked(), checked);
+            }
+            return ParcelFileDescriptor.open(checked, flags);
+        });
+    }
+
+    public static int deleteSharedPath(File file) throws IOException {
+        return SharedMediaDatabase.withStoreLock(() -> {
+            File checked = SharedMediaPaths.requireSharedFile(file);
+            if (!checked.delete()) return 0;
+            SharedMediaDatabase.getDatabaseLocked().delete(NexBoxMediaContract.TABLE_MEDIA,
+                    NexBoxMediaContract.COL_CANONICAL_PATH + "=?", new String[]{checked.getCanonicalPath()});
+            notifyChanged();
+            return 1;
         });
     }
 

@@ -2,6 +2,7 @@ package com.nexbox.core.core.system.os;
 
 import android.net.Uri;
 import android.os.Process;
+import android.os.Bundle;
 import android.os.RemoteException;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
@@ -18,6 +19,8 @@ import com.nexbox.core.core.system.ISystemService;
 import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.fake.provider.FileProvider;
 import com.nexbox.core.proxy.ProxyManifest;
+import com.nexbox.core.core.system.xposed.XposedCallerGuard;
+import com.nexbox.core.media.ConditionalMedia;
 
 
 public class BStorageManagerService extends IBStorageManagerService.Stub implements ISystemService {
@@ -28,6 +31,24 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
     }
 
     public BStorageManagerService() {
+    }
+
+    @Override
+    public Bundle importVerifiedMedia(String content, long length, String sha256, String mime, String requestId) {
+        XposedCallerGuard.enforceHostManager();
+        return ConditionalMedia.importVerified(content, length, sha256, mime, requestId);
+    }
+
+    @Override
+    public Bundle deleteMediaIfVersion(long mediaId, String version, String owner, String sha256, String requestId) {
+        XposedCallerGuard.enforceHostManager();
+        return ConditionalMedia.deleteIfVersion(mediaId, version, owner, sha256, requestId);
+    }
+
+    @Override
+    public Bundle getMediaExportSnapshot(long mediaId, String version, String owner, String sha256, String requestId) {
+        XposedCallerGuard.enforceHostManager();
+        return ConditionalMedia.exportSnapshot(mediaId, version, owner, sha256, requestId);
     }
 
     @Override

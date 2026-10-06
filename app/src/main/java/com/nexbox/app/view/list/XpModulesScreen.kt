@@ -223,7 +223,8 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
                     }) { padding ->
                         val scopeProfiles = remember(selected, profiles, modulePackages) {
                             if (selected == null) emptyMap() else profiles.filterValues { snapshot ->
-                                snapshot.targets.any { it.packageName !in modulePackages }
+                                snapshot.targets.any { !it.isModule && it.packageName !in modulePackages } ||
+                                    moduleScopeTargets(snapshot, selected.module, modulePackages).isNotEmpty()
                             }
                         }
                         val scopeApps = remember(selected, scopeProfiles, modulePackages) {

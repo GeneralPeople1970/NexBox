@@ -1714,7 +1714,6 @@ public final class XposedHelpers {
 	}
 
 	//#################################################################################################
-	// TODO helpers for view traversing
 	/*To make it easier, I will try and implement some more helpers:
 	- add view before/after existing view (I already mentioned that I think)
 	- get index of view in its parent

@@ -144,13 +144,41 @@ public class BPackage implements Parcelable {
     }
 
     public long getLongVersionCode() {
+        Long version = resolveLongVersionCode();
+        // A retained clone stays listable even if an old platform omitted the full
+        // version and its source has disappeared. This fallback is display-only.
+        return version == null ? Integer.toUnsignedLong(mVersionCode) : version;
+    }
+
+    long requireLongVersionCode() {
+        Long version = resolveLongVersionCode();
+        if (version == null) throw new IllegalStateException("Stored package version cannot be verified");
+        return version;
+    }
+
+    private Long resolveLongVersionCode() {
         Long version = mLongVersionCode;
         if (version != null) return version;
         synchronized (this) {
             if (mLongVersionCode == null) {
+                // ApplicationInfo already persists the complete value in its platform
+                // Parcel. Recover it without changing the package.conf layout or
+                // depending on the old /data/app directory surviving a host update.
+                if (applicationInfo != null && packageName.equals(applicationInfo.packageName)) {
+                    try {
+                        long stored = ApplicationInfo.class.getField("longVersionCode").getLong(applicationInfo);
+                        if ((int) stored == mVersionCode) mLongVersionCode = stored;
+                    } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                        // Older or restricted platform metadata may require the APK fallback.
+                    }
+                }
+                if (mLongVersionCode != null) return mLongVersionCode;
+                if (baseCodePath == null || !new java.io.File(baseCodePath).isFile()) {
+                    return null;
+                }
                 android.content.pm.PackageInfo info = com.nexbox.core.NexBoxCore.getPackageManager()
                         .getPackageArchiveInfo(baseCodePath, 0);
-                if (info == null || !packageName.equals(info.packageName)) {
+                if (info == null || !packageName.equals(info.packageName) || info.versionCode != mVersionCode) {
                     throw new IllegalStateException("Cannot read the installed package version");
                 }
                 mLongVersionCode = info.getLongVersionCode();

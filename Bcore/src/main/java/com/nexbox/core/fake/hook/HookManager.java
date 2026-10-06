@@ -95,6 +95,7 @@ import com.nexbox.core.utils.Slog;
 import com.nexbox.core.fake.service.ISettingsProviderProxy;
 import com.nexbox.core.fake.service.FeatureFlagUtilsProxy;
 import com.nexbox.core.fake.service.StatsManagerAvailabilityHook;
+import com.nexbox.core.fake.service.SystemTextServicesHook;
 import com.nexbox.core.fake.service.ISafetyCenterManagerProxy;
 
 
@@ -114,6 +115,7 @@ public class HookManager {
         if (NexBoxCore.get().isGuestProcess() || NexBoxCore.get().isServerProcess()) {
             if (NexBoxCore.get().isGuestProcess()) {
                 addInjector(new StatsManagerAvailabilityHook());
+                addInjector(new SystemTextServicesHook());
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
                     addInjector(new IBlobStoreManagerProxy());
                 }

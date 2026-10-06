@@ -6,9 +6,17 @@ import java.lang.reflect.Method;
 final class ClipboardCallPolicy {
     private ClipboardCallPolicy() { }
 
-    static void rewrite(Method method, Object[] args, String hostPackage, int hostUserId) {
-        if (args == null || hostPackage == null || hostPackage.isEmpty()) return;
+    static boolean rewrite(Method method, Object[] args, String hostPackage, int hostUserId) {
+        if (args == null || hostPackage == null || hostPackage.isEmpty() || hostUserId < 0) return false;
+        Class<?>[] types = method.getParameterTypes();
+        if (types.length != args.length) return false;
         switch (method.getName()) {
+            case "getUserPrimaryClip":
+                // MIUI uses a separate Binder read for a user-initiated paste. It must keep
+                // that API's permission/interaction semantics, with the same transport
+                // identity as getPrimaryClip; never retry it through the ordinary read.
+                if (!isUserPrimaryClipSignature(types)) return false;
+                break;
             case "setPrimaryClip":
             case "setPrimaryClipAsPackage":
             case "clearPrimaryClip":
@@ -21,9 +29,8 @@ final class ClipboardCallPolicy {
             case "getPrimaryClipSource":
                 break;
             default:
-                return; // Never reinterpret an unknown/vendor method's arbitrary strings or IDs.
+                return false; // Never reinterpret an unknown/vendor method's arbitrary strings or IDs.
         }
-        Class<?>[] types = method.getParameterTypes();
         int packageIndex = -1;
         for (int i = 0; i < types.length && i < args.length; i++) {
             if (types[i] == String.class) {
@@ -32,7 +39,7 @@ final class ClipboardCallPolicy {
             }
         }
         // Old remove-listener calls have only the listener Binder, and no calling identity.
-        if (packageIndex < 0) return;
+        if (packageIndex < 0) return false;
         args[packageIndex] = hostPackage;
 
         // Android 12+ adds attributionTag immediately after callingPackage. Guest tags are
@@ -48,5 +55,14 @@ final class ClipboardCallPolicy {
         if (afterPackage < types.length && afterPackage < args.length && types[afterPackage] == int.class) {
             args[afterPackage] = hostUserId;
         }
+        return true;
+    }
+
+    private static boolean isUserPrimaryClipSignature(Class<?>[] types) {
+        if (types.length < 2 || types[0] != String.class) return false;
+        int userIndex = types[1] == String.class ? 2 : 1;
+        return userIndex < types.length && types[userIndex] == int.class
+                && (types.length == userIndex + 1
+                || (types.length == userIndex + 2 && types[userIndex + 1] == int.class));
     }
 }

@@ -39,6 +39,7 @@ import com.nexbox.core.utils.HackAppUtils;
 import com.nexbox.core.utils.compat.ActivityCompat;
 import com.nexbox.core.utils.compat.ActivityManagerCompat;
 import com.nexbox.core.utils.compat.ContextCompat;
+import com.nexbox.core.utils.compat.TaskDescriptionCompat;
 
 public final class AppInstrumentation extends BaseInstrumentationDelegate implements IInjectHook {
 
@@ -431,6 +432,12 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
         checkActivity(activity);
         super.callActivityOnCreate(activity, icicle);
+    }
+
+    @Override
+    public void callActivityOnResume(Activity activity) {
+        super.callActivityOnResume(activity);
+        TaskDescriptionCompat.update(activity, false);
     }
 
     @Override

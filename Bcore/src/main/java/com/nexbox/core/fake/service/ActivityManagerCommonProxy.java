@@ -23,7 +23,9 @@ import com.nexbox.core.core.env.SamsungHealthCompat;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
 import com.nexbox.core.fake.provider.FileProviderHandler;
+import com.nexbox.core.proxy.record.ProxyActivityRecord;
 import com.nexbox.core.utils.ComponentUtils;
+import com.nexbox.core.utils.ActivityIntentLog;
 import com.nexbox.core.utils.MethodParameterUtils;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.utils.compat.StartActivityCompat;
@@ -69,10 +71,12 @@ public class ActivityManagerCommonProxy {
             ClassLoader guestLoader = BActivityThread.getApplication() == null
                     ? Thread.currentThread().getContextClassLoader() : BActivityThread.getApplication().getClassLoader();
             intent.setExtrasClassLoader(guestLoader);
-            Slog.d(TAG, "action=startActivity component=" + intent.getComponent() + " user=" + BActivityThread.getUserId());
+            com.nexbox.core.entity.AppConfig caller = BActivityThread.getAppConfig();
+            ActivityIntentLog.log("startRequested", intent, BActivityThread.getUserId(),
+                    caller == null ? 0L : caller.userGeneration, true, "method=" + method.getName());
             
             
-            if (intent.getParcelableExtra("_B_|_target_") != null) {
+            if (ProxyActivityRecord.hasTarget(intent)) {
                 ComponentName component = intent.getComponent();
                 boolean transport = false;
                 if (component != null && NexBoxCore.getHostPkg().equals(component.getPackageName())) {
@@ -212,6 +216,8 @@ public class ActivityManagerCommonProxy {
                     // IPackageManagerProxy), so this request is never attempted.
 
                     launchOpenHostActivityInOwnTaskIfNeeded(intent, args);
+                    ActivityIntentLog.log("hostDispatch", intent, BActivityThread.getUserId(),
+                            caller == null ? 0L : caller.userGeneration, false, "");
                     return method.invoke(who, args);
                 }
             }
@@ -219,10 +225,13 @@ public class ActivityManagerCommonProxy {
 
             com.nexbox.core.utils.IntentSanitizer.sanitizeClassExtrasForIpc(intent);
             intent.setComponent(new ComponentName(resolveInfo.activityInfo.packageName, resolveInfo.activityInfo.name));
+            ActivityIntentLog.log("virtualDispatch", intent, BActivityThread.getUserId(),
+                    caller == null ? 0L : caller.userGeneration, false,
+                    "package=" + resolveInfo.activityInfo.packageName);
             com.nexbox.core.core.system.am.IBActivityManagerService activities = NexBoxCore.getBActivityManager().getService();
             if (activities == null) throw new IllegalStateException("Virtual activity service is unavailable");
             return activities.startActivityAms(BActivityThread.getUserId(),
-                    StartActivityCompat.getIntent(args),
+                    intent,
                     StartActivityCompat.getResolvedType(args),
                     StartActivityCompat.getResultTo(args),
                     StartActivityCompat.getResultWho(args),

@@ -3,9 +3,13 @@
     <string name="user_manage">Manage group</string>
     <string name="user_name">Group name</string>
     <string name="user_rename">Rename</string>
-    <string name="user_delete">Delete group</string>
+    <string name="user_delete">Delete</string>
     <string name="user_delete_warning">Delete %1$s? Apps, accounts and settings in this group will be permanently deleted. The shared gallery is kept.</string>
     <string name="user_action_failed">Operation failed</string>
+    <string name="user_rename_saved">Name saved: %1$s</string>
+    <string name="user_rename_refresh_pending">Task name refresh is not fully confirmed. If old names remain, reopen the affected apps from NexBox.</string>
+    <string name="user_rename_refresh_pending_stopped">Some apps may have stopped. Task name refresh is not fully confirmed; reopen the affected apps from NexBox.</string>
+    <string name="user_rename_relaunch">Reopen the affected apps from NexBox when needed.</string>
     <string name="clone_self_not_allowed">NexBox cannot clone itself</string>
     <string name="app_clear_failed">Could not clear app data</string>
     <string name="apk_clone_source_failed">Cannot read this package. Check that it is complete and compatible with this device.</string>

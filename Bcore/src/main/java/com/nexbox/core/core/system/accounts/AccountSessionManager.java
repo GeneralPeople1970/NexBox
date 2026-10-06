@@ -32,6 +32,7 @@ import com.nexbox.core.core.system.accounts.AccountAuthenticatorRegistry.Authent
 import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.core.system.user.BUserManagerService;
+import com.nexbox.core.utils.NexBoxIpcKeys;
 import com.nexbox.core.utils.Slog;
 
 /** Owns authenticator Binder sessions, callback channels, deadlines and deferred credentials. */
@@ -649,7 +650,7 @@ final class AccountSessionManager {
             ComponentName componentName = new ComponentName(authenticatorInfo.serviceInfo.packageName, authenticatorInfo.serviceInfo.name);
             intent.setComponent(componentName);
 
-            intent.putExtra("_B_|_UserId", mAccounts.userId);
+            intent.putExtra(NexBoxIpcKeys.ACCOUNT_USER_ID, mAccounts.userId);
 
             if (Slog.isLoggable(TAG, Log.VERBOSE)) {
                 Slog.v(TAG, "performing bindService to " + componentName);

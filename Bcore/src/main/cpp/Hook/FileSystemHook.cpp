@@ -7,6 +7,8 @@
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdint>
+#include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <mutex>
@@ -240,32 +242,141 @@ int mapped_rmdir(const char *path) { return route(path, -1, [&](const char *p) {
 std::array<InstalledHook, 32> hooks{};
 size_t hookCount = 0;
 int missingCount = 0, failedCount = 0;
+int forwardedCount = 0;
+bool ready = false;
+
+#if defined(__aarch64__)
+// The bundled Dobby uses a 16-byte literal branch when libc and the detour are
+// more than 4 GiB apart. A short symbol must not consume its neighbour's entry.
+constexpr size_t arm64PatchBytes = 16;
+
+bool readLibrary(const xdl_info_t &info, uintptr_t address, void *result, size_t size,
+                 ElfW(Word) permissions) {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+    if (address < base) return false;
+    const uintptr_t offset = address - base;
+    for (size_t index = 0; index < info.dlpi_phnum; ++index) {
+        const auto &segment = info.dlpi_phdr[index];
+        if (segment.p_type != PT_LOAD || (segment.p_flags & permissions) != permissions
+                || offset < segment.p_vaddr) continue;
+        const uintptr_t within = offset - segment.p_vaddr;
+        if (within > segment.p_memsz || size > segment.p_memsz - within) continue;
+        memcpy(result, reinterpret_cast<const void *>(address), size);
+        return true;
+    }
+    return false;
+}
+
+bool branchesTo(const xdl_info_t &info, uintptr_t destination, uintptr_t expected) {
+    if (destination == expected) return true;
+    // Accept only a resolved AArch64 PLT entry in this libc, not an assumed
+    // callee based on a package, ROM name, or the wrapper's symbol name alone.
+    uint32_t plt[4];
+    if (!readLibrary(info, destination, plt, sizeof(plt), PF_R | PF_X)) return false;
+    if (plt[0] == 0xd503245f || plt[0] == 0xd503249f) { // Optional BTI c / j.
+        destination += sizeof(uint32_t);
+        if (!readLibrary(info, destination, plt, sizeof(plt), PF_R | PF_X)) return false;
+    }
+    if ((plt[0] & 0x9f00001f) != 0x90000010 // adrp x16, page
+            || (plt[1] & 0xffc003ff) != 0xf9400211 // ldr x17, [x16, offset]
+            || (plt[2] & 0xffc003ff) != 0x91000210 // add x16, x16, offset
+            || plt[3] != 0xd61f0220) return false; // br x17
+    const uintptr_t slotOffset = ((plt[1] >> 10) & 0xfff) * sizeof(uintptr_t);
+    if (slotOffset != ((plt[2] >> 10) & 0xfff)) return false;
+    int64_t pageDelta = ((plt[0] >> 29) & 3) | (((plt[0] >> 5) & 0x7ffff) << 2);
+    if ((pageDelta & (1 << 20)) != 0) pageDelta -= (1 << 21);
+    const uintptr_t slot = (destination & ~uintptr_t{0xfff}) + pageDelta * 4096 + slotOffset;
+    uintptr_t resolved = 0;
+    return readLibrary(info, slot, &resolved, sizeof(resolved), PF_R) && resolved == expected;
+}
+
+bool coveredRenameAt(void *library, void *address, size_t symbolSize) {
+    if (symbolSize != 8 && symbolSize != 12) return false;
+    void *callee = xdl_sym(library, "renameat2", nullptr);
+    bool calleeInstalled = false;
+    for (size_t index = 0; index < hookCount; ++index) {
+        if (hooks[index].address == callee && hooks[index].signature == 19) {
+            calleeInstalled = true;
+            break;
+        }
+    }
+    if (!calleeInstalled) return false;
+    xdl_info_t info{};
+    if (xdl_info(library, XDL_DI_DLINFO, &info) != 0) return false;
+    uint32_t code[3]{};
+    const uintptr_t entry = reinterpret_cast<uintptr_t>(address);
+    if (!readLibrary(info, entry, code, symbolSize, PF_R | PF_X)) return false;
+    const size_t first = symbolSize == 12 ? 1 : 0;
+    if (first != 0 && code[0] != 0xd503245f) return false;
+    // renameat(dirfd, from, dirfd, to) -> renameat2(..., flags=0).
+    if (code[first] != 0x2a1f03e4 || (code[first + 1] & 0xfc000000) != 0x14000000) return false;
+    int64_t branchDelta = code[first + 1] & 0x03ffffff;
+    if ((branchDelta & (1 << 25)) != 0) branchDelta -= (1 << 26);
+    const uintptr_t destination = entry + (first + 1) * sizeof(uint32_t) + branchDelta * 4;
+    return branchesTo(info, destination, reinterpret_cast<uintptr_t>(callee));
+}
+#endif
 
 void install(void *library, const char *name, void *replacement, void **original, int signature) {
-    void *address = xdl_sym(library, name, nullptr);
-    if (address == nullptr) { ++missingCount; return; }
+    size_t symbolSize = 0;
+    void *address = xdl_sym(library, name, &symbolSize);
+    if (address == nullptr) {
+        ++missingCount;
+        nexbox_log_print(ANDROID_LOG_DEBUG, "FileSystemHook", "stage=unavailable symbol=%s reason=missing", name);
+        return;
+    }
     for (size_t index = 0; index < hookCount; index++) {
         if (hooks[index].address == address) {
             // Bionic exports 32/64 aliases at the same address. Never hook our own detour.
-            if (hooks[index].signature != signature) { ++failedCount; return; }
+            if (hooks[index].signature != signature) {
+                ++failedCount;
+                nexbox_log_print(ANDROID_LOG_ERROR, "FileSystemHook", "stage=failed symbol=%s reason=alias_signature", name);
+                return;
+            }
             *original = hooks[index].trampoline;
             return;
         }
     }
-    *original = address;
-    if (DobbyHook(address, replacement, original) != 0 || *original == nullptr) {
+#if defined(__aarch64__)
+    if (symbolSize < arm64PatchBytes) {
+        if (strcmp(name, "renameat") == 0 && coveredRenameAt(library, address, symbolSize)) {
+            *original = address;
+            ++forwardedCount;
+            nexbox_log_print(ANDROID_LOG_INFO, "FileSystemHook",
+                            "stage=covered symbol=%s symbolBytes=%zu via=renameat2 mode=verified_tail_call", name, symbolSize);
+        } else {
+            ++failedCount;
+            nexbox_log_print(ANDROID_LOG_ERROR, "FileSystemHook",
+                            "stage=failed symbol=%s reason=unsafe_symbol_size symbolBytes=%zu requiredBytes=%zu",
+                            name, symbolSize, arm64PatchBytes);
+        }
+        return;
+    }
+#endif
+    if (hookCount == hooks.size()) {
         ++failedCount;
+        nexbox_log_print(ANDROID_LOG_ERROR, "FileSystemHook", "stage=failed symbol=%s reason=capacity", name);
+        return;
+    }
+    *original = address;
+    const int result = DobbyHook(address, replacement, original);
+    if (result != 0 || *original == nullptr) {
+        ++failedCount;
+        nexbox_log_print(ANDROID_LOG_ERROR, "FileSystemHook", "stage=failed symbol=%s reason=hook_install result=%d", name, result);
         return;
     }
     hooks[hookCount++] = {address, *original, signature};
 }
 }
 
-void FileSystemHook::init() {
+bool FileSystemHook::init() {
     std::call_once(installed, [] {
         FileCall scope;
         void *library = xdl_open("libc.so", XDL_DEFAULT);
-        if (library == nullptr) { ALOGE("FileSystemHook: libc unavailable"); return; }
+        if (library == nullptr) {
+            nexbox_log_print(ANDROID_LOG_ERROR, "FileSystemHook", "stage=failed reason=libc_unavailable");
+            return;
+        }
         install(library, "open", reinterpret_cast<void *>(mapped_open),
                 reinterpret_cast<void **>(&original_open), 1);
         install(library, "open64", reinterpret_cast<void *>(mapped_open64),
@@ -307,12 +418,17 @@ void FileSystemHook::init() {
         install(library, "unlink", reinterpret_cast<void *>(mapped_unlink), reinterpret_cast<void **>(&original_unlink), 15);
         install(library, "unlinkat", reinterpret_cast<void *>(mapped_unlinkat), reinterpret_cast<void **>(&original_unlinkat), 16);
         install(library, "rename", reinterpret_cast<void *>(mapped_rename), reinterpret_cast<void **>(&original_rename), 17);
-        install(library, "renameat", reinterpret_cast<void *>(mapped_renameat), reinterpret_cast<void **>(&original_renameat), 18);
+        // Hook the callee first so short renameat wrappers retain the same IO routing.
         install(library, "renameat2", reinterpret_cast<void *>(mapped_renameat2), reinterpret_cast<void **>(&original_renameat2), 19);
+        install(library, "renameat", reinterpret_cast<void *>(mapped_renameat), reinterpret_cast<void **>(&original_renameat), 18);
         install(library, "mkdir", reinterpret_cast<void *>(mapped_mkdir), reinterpret_cast<void **>(&original_mkdir), 20);
         install(library, "mkdirat", reinterpret_cast<void *>(mapped_mkdirat), reinterpret_cast<void **>(&original_mkdirat), 21);
         install(library, "rmdir", reinterpret_cast<void *>(mapped_rmdir), reinterpret_cast<void **>(&original_rmdir), 15);
         xdl_close(library);
-        ALOGD("FileSystemHook: installed=%zu missing=%d failed=%d", hookCount, missingCount, failedCount);
+        ready = failedCount == 0;
+        nexbox_log_print(ready ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "FileSystemHook",
+                        "stage=%s installed=%zu forwarded=%d missing=%d failed=%d",
+                        ready ? "ready" : "failed", hookCount, forwardedCount, missingCount, failedCount);
     });
+    return ready;
 }

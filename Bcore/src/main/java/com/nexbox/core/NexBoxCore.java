@@ -53,6 +53,7 @@ import com.nexbox.core.core.connection.ServiceReadiness;
 import com.nexbox.core.core.env.BEnvironment;
 import com.nexbox.core.core.system.DaemonService;
 import com.nexbox.core.core.system.ServiceManager;
+import com.nexbox.core.core.system.pm.PackageCodeAvailability;
 import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.entity.pm.InstallOption;
@@ -69,6 +70,7 @@ import com.nexbox.core.fake.frameworks.BXposedManager;
 import com.nexbox.core.fake.hook.HookManager;
 import com.nexbox.core.proxy.ProxyManifest;
 import com.nexbox.core.utils.BzFileUtils;
+import com.nexbox.core.utils.NexBoxIpcKeys;
 import com.nexbox.core.utils.ShellUtils;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.utils.SimpleCrashFix;
@@ -294,11 +296,11 @@ public class NexBoxCore extends ClientConfiguration {
                             // The server must not acquire its own provider during Application startup.
                             if (isServerProcess()) return ServiceManager.getService(serviceName);
                             Bundle request = new Bundle();
-                            request.putString("_B_|_server_name_", serviceName);
+                            request.putString(NexBoxIpcKeys.SYSTEM_SERVICE_NAME, serviceName);
                             Bundle response = ProviderCall.call(ProxyManifest.getBindProvider(),
                                     getContext(), "VM", null, request, 0);
                             IBinder binder = response == null ? null
-                                    : BundleCompat.getBinder(response, "_B_|_server_");
+                                    : BundleCompat.getBinder(response, NexBoxIpcKeys.SYSTEM_SERVICE_BINDER);
                             if (binder == null) Slog.w(TAG, "Service unavailable: " + serviceName);
                             return binder;
                         } catch (Exception failure) {
@@ -519,22 +521,27 @@ public class NexBoxCore extends ClientConfiguration {
 
     public boolean launchApk(String packageName, int userId) {
         return OperationLog.call(TAG, "launchApp", "package=" + packageName + " userId=" + userId, () -> {
+            com.nexbox.core.core.system.pm.IBPackageManagerService packages = getBPackageManager().getService();
+            if (packages == null) throw new IllegalStateException("Package service unavailable");
+            Bundle sync;
+            try {
+                sync = packages.syncHostPackages(packageName);
+            } catch (android.os.RemoteException error) {
+                throw new IllegalStateException("Host source synchronization unavailable", error);
+            }
+            if (sync == null) throw new IllegalStateException("Host source synchronization returned no receipt");
+            if (sync.getInt("failed") > 0) {
+                Slog.w(TAG, "action=launchApp stage=hostSync package=" + packageName + " failed=" + sync.getInt("failed"));
+            }
+            ApplicationInfo application = getBPackageManager().getApplicationInfo(packageName, 0, userId);
+            if (application == null) {
+                Slog.w(TAG, "action=launchApp reason=package_unavailable package=" + packageName + " userId=" + userId);
+                return false;
+            }
+            // Reject missing base/splits before host callbacks or launch dispatch.
+            PackageCodeAvailability.requireAvailable(application);
             onBeforeMainLaunchApk(packageName, userId);
 
-
-            if (!hasAllFilesAccess()) {
-                Slog.w(TAG, "All files access not granted for launching: " + packageName);
-
-                for (AppLifecycleCallback callback : mAppLifecycleCallbacks) {
-                    if (callback.onStoragePermissionNeeded(packageName, userId)) {
-
-                        Slog.d(TAG, "Launch cancelled - host app handling permission request");
-                        return false;
-                    }
-                }
-
-                Slog.w(TAG, "Launching without all files access - some file operations may fail");
-            }
 
             Intent launchIntentForPackage = getBPackageManager().getLaunchIntentForPackage(packageName, userId);
             if (launchIntentForPackage == null) {
