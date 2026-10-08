@@ -1,0 +1,38 @@
+package com.nexbox.app.view.shealth
+
+import com.nexbox.app.util.NexLog
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import com.nexbox.core.NexBoxCore
+import com.nexbox.core.core.env.SamsungHealthCompat
+
+class SaSdkRedirectActivity : Activity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val uri: Uri? = intent?.data
+        if (uri == null) {
+            finish()
+            return
+        }
+
+        try {
+            val userId = SamsungHealthCompat.getLastSaSdkRedirectUserId()
+            val forward = Intent(Intent.ACTION_VIEW, uri)
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage("com.sec.android.app.shealth")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+            NexLog.d("SaSdkRedirect", "Forwarding sasdk redirect to NexBox userId=$userId uri=$uri")
+            NexBoxCore.get().startActivity(forward, userId)
+        } catch (t: Throwable) {
+            NexLog.w("SaSdkRedirect", "Failed to forward sasdk redirect", t)
+        } finally {
+            finish()
+        }
+    }
+}

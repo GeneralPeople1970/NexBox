@@ -1,0 +1,127 @@
+package com.nexbox.core.fake.frameworks;
+
+import android.os.DeadObjectException;
+import android.os.Bundle;
+import android.os.RemoteException;
+
+import java.util.Collections;
+import java.util.List;
+
+import com.nexbox.core.core.system.ServiceManager;
+import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.core.system.user.IBUserManagerService;
+import com.nexbox.core.utils.Slog;
+
+
+public class BUserManager extends CoreServiceManager<IBUserManagerService> {
+    private static final String TAG = "BUserManager";
+    private static final BUserManager sUserManager = new BUserManager();
+
+    public static BUserManager get() {
+        return sUserManager;
+    }
+
+    public Bundle deleteUserIfInventory(int userId, long createTime, String token,
+                                        boolean onlyIfEmpty, String requestId) throws RemoteException {
+        return requireContractService().deleteUserIfInventory(userId, createTime, token, onlyIfEmpty, requestId);
+    }
+
+    public Bundle resetGmsIfInventory(int userId, long createTime, String token,
+                                      List<Bundle> components, String requestId) throws RemoteException {
+        return requireContractService().resetGmsIfInventory(userId, createTime, token, components, requestId);
+    }
+
+    private IBUserManagerService requireContractService() {
+        IBUserManagerService service = getService();
+        if (service == null) throw new IllegalStateException("User service unavailable");
+        return service;
+    }
+
+    @Override
+    protected String getServiceName() {
+        return ServiceManager.USER_MANAGER;
+    }
+
+    public BUserInfo createUser(int userId) {
+        try {
+            IBUserManagerService service = getService();
+            if (service != null) {
+                return service.createUser(userId);
+            } else {
+                Slog.w(TAG, "UserManager service is null, cannot create user");
+            }
+        } catch (DeadObjectException e) {
+            Slog.w(TAG, "UserManager service died during createUser, clearing cache and retrying", e);
+            clearServiceCache();
+            try {
+                Thread.sleep(100);
+                IBUserManagerService service = getService();
+                if (service != null) {
+                    return service.createUser(userId);
+                }
+            } catch (Exception retryException) {
+                Slog.e(TAG, "Failed to create user after retry", retryException);
+            }
+        } catch (RemoteException e) {
+            Slog.e(TAG, "RemoteException in createUser", e);
+        } catch (Exception e) {
+            Slog.e(TAG, "Unexpected error in createUser", e);
+        }
+        return null;
+    }
+
+    public void deleteUser(int userId) {
+        try {
+            IBUserManagerService service = getService();
+            if (service != null) {
+                service.deleteUser(userId);
+            } else {
+                Slog.w(TAG, "UserManager service is null, cannot delete user");
+            }
+        } catch (DeadObjectException e) {
+            Slog.w(TAG, "UserManager service died during deleteUser, clearing cache and retrying", e);
+            clearServiceCache();
+            try {
+                Thread.sleep(100);
+                IBUserManagerService service = getService();
+                if (service != null) {
+                    service.deleteUser(userId);
+                }
+            } catch (Exception retryException) {
+                Slog.e(TAG, "Failed to delete user after retry", retryException);
+            }
+        } catch (RemoteException e) {
+            Slog.e(TAG, "RemoteException in deleteUser", e);
+        } catch (Exception e) {
+            Slog.e(TAG, "Unexpected error in deleteUser", e);
+        }
+    }
+
+    public List<BUserInfo> getUsers() {
+        try {
+            IBUserManagerService service = getService();
+            if (service != null) {
+                return service.getUsers();
+            } else {
+                Slog.w(TAG, "UserManager service is null, returning empty list");
+            }
+        } catch (DeadObjectException e) {
+            Slog.w(TAG, "UserManager service died during getUsers, clearing cache and retrying", e);
+            clearServiceCache();
+            try {
+                Thread.sleep(100);
+                IBUserManagerService service = getService();
+                if (service != null) {
+                    return service.getUsers();
+                }
+            } catch (Exception retryException) {
+                Slog.e(TAG, "Failed to get users after retry", retryException);
+            }
+        } catch (RemoteException e) {
+            Slog.e(TAG, "RemoteException in getUsers", e);
+        } catch (Exception e) {
+            Slog.e(TAG, "Unexpected error in getUsers", e);
+        }
+        return Collections.emptyList();
+    }
+}
