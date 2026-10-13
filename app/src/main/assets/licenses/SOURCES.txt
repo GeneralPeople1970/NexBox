@@ -1,0 +1,58 @@
+Bundled third-party license provenance
+Miuix and Backdrop were verified 2026-09-18 against their version tags and resolved Maven POMs.
+Their license texts are copied from the pinned commits below, with final-newline normalization only.
+These entries cover explicitly bundled third-party notices, not every NexBox dependency.
+
+Miuix 0.8.6
+Artifact: top.yukonga.miuix.kmp:miuix:0.8.6
+Android artifact: top.yukonga.miuix.kmp:miuix-android:0.8.6
+Project: https://github.com/compose-miuix-ui/miuix
+Tag: v0.8.6
+Commit: 61ab4eb0d4ee299fd723a81f8b27ea1eb2ad3e36
+License: Apache License, Version 2.0
+Upstream text: https://raw.githubusercontent.com/compose-miuix-ui/miuix/61ab4eb0d4ee299fd723a81f8b27ea1eb2ad3e36/LICENSE
+Bundled text: MIUIX-0.8.6-LICENSE.txt
+The POM identifies the developer as compose-miuix-ui. The upstream LICENSE contains
+the standard Apache appendix; its placeholder copyright line is preserved verbatim.
+The previous miuix-kotlin-multiplatform/miuix repository URL redirects to this project.
+
+AndroidLiquidGlass / Backdrop 1.0.6
+Artifact: io.github.kyant0:backdrop:1.0.6
+Project: https://github.com/Kyant0/AndroidLiquidGlass
+Tag: 1.0.6 (no v prefix)
+Commit: 896a94a3ade1cc1a940b92365f942a34971fecda
+License: Apache License, Version 2.0
+Copyright: Copyright 2025 Kyant
+Upstream text: https://raw.githubusercontent.com/Kyant0/AndroidLiquidGlass/896a94a3ade1cc1a940b92365f942a34971fecda/LICENSE
+Bundled text: BACKDROP-1.0.6-LICENSE.txt
+
+No root NOTICE file exists at either pinned source URL (HTTP 404 when verified).
+NexBox links the Miuix and Backdrop artifacts without modifying or copying their implementation sources.
+
+AndroidX Compose Material Icons 1.7.8 (37-icon source subset)
+Verified 2026-10-04 against the published source archive and Maven POM.
+Updated 2026-10-08: InsertDriveFile uses the upstream AutoMirrored variant.
+Artifact: androidx.compose.material:material-icons-extended-android:1.7.8
+Project: https://android.googlesource.com/platform/frameworks/support
+Source archive: https://dl.google.com/dl/android/maven2/androidx/compose/material/material-icons-extended-android/1.7.8/material-icons-extended-android-1.7.8-sources.jar
+Source archive SHA-256: 77b7e782a519a3e074fc91e09d59334ac1b815edd87d2e89c0c9ca7c95678e93
+Source root: commonMain/androidx/compose/material/icons/
+Local root: app/src/main/java/com/nexbox/app/ui/icons/
+Subset:
+  automirrored.filled: InsertDriveFile, Launch, Sort
+  filled: AcUnit, Android, Apps, BlurOn, Brightness6, BugReport, Casino, ChevronRight,
+    ClearAll, CloudSync, Code, DeleteOutline, Description, Download, Extension,
+    FilterList, Folder, FolderOpen, Groups, Map, Memory, MyLocation,
+    Palette, PhoneAndroid, PhotoLibrary, RadioButtonUnchecked, Security, Shuffle,
+    SimCard, Stop, SystemUpdate, Tune, UnfoldMore
+  outlined: StarBorder
+Changes: only the package prefix is changed to com.nexbox.app.ui.icons, with a
+per-file repackaging notice. Original vector paths, dimensions, mirroring, caching,
+annotations and copyright/license headers are preserved. Icons and materialIcon /
+materialPath helpers remain supplied by material-icons-core-android:1.7.8.
+Copyright: Copyright 2025 The Android Open Source Project
+License: Apache License, Version 2.0
+Upstream text: https://www.apache.org/licenses/LICENSE-2.0.txt
+Bundled text: ANDROIDX-MATERIAL-ICONS-1.7.8-LICENSE.txt (final-newline normalization only)
+The published source archive and AAR contain no NOTICE file.
+Only the listed sources and this license are bundled; the full source archive is not.
