@@ -1,0 +1,87 @@
+package com.nexbox.core.fake.service;
+
+import com.nexbox.core.utils.Slog;
+
+
+import java.lang.reflect.Method;
+
+import com.nexbox.core.fake.hook.ClassInvocationStub;
+import com.nexbox.core.fake.hook.MethodHook;
+import com.nexbox.core.fake.hook.ProxyMethod;
+
+
+public class ApkAssetsProxy extends ClassInvocationStub {
+    public static final String TAG = "ApkAssetsProxy";
+
+    private static final String APK_ASSETS_CLASS = "android.content.res.ApkAssets";
+
+    public ApkAssetsProxy() {
+        try {
+            Class.forName(APK_ASSETS_CLASS);
+        } catch (ClassNotFoundException e) {
+            Slog.w(TAG, "ApkAssets class not found: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    protected Object getWho() {
+        return null; 
+    }
+
+    @Override
+    protected void inject(Object baseInvocation, Object proxyInvocation) {
+        
+    }
+
+    @Override
+    public boolean isBadEnv() {
+        return false;
+    }
+
+    @Override
+    protected void onBindMethod() {
+        super.onBindMethod();
+    }
+
+    @ProxyMethod("loadOverlayFromPath")
+    public static class LoadOverlayFromPath extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String path = (String) args[0];
+            
+            
+            if (path != null && (path.contains("resource-cache") || 
+                                path.contains("@idmap") || 
+                                path.contains(".frro") ||
+                                path.contains("systemui") ||
+                                path.contains("data@resource-cache@"))) {
+                Slog.d(TAG, "Blocking problematic overlay path: " + path);
+                throw new RuntimeException("Blocked problematic overlay path: " + path);
+            }
+            
+            
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("nativeLoad")
+    public static class NativeLoad extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String path = (String) args[0];
+            
+            
+            if (path != null && (path.contains("resource-cache") || 
+                                path.contains("@idmap") || 
+                                path.contains(".frro") ||
+                                path.contains("systemui") ||
+                                path.contains("data@resource-cache@"))) {
+                Slog.d(TAG, "Blocking problematic native load path: " + path);
+                throw new RuntimeException("Blocked problematic native load path: " + path);
+            }
+            
+            
+            return method.invoke(who, args);
+        }
+    }
+}
