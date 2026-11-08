@@ -7,6 +7,7 @@ import android.os.Bundle;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.zip.ZipFile;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.env.BEnvironment;
@@ -30,9 +31,12 @@ final class XposedModuleInspector {
         try {
             if (info.applicationInfo == null) throw new IOException("Module application information is unavailable");
             Bundle metadata = info.applicationInfo.metaData;
-            result.modern = ModuleMetadata.hasModernEntry(info.applicationInfo.sourceDir);
-            verifyPaths(info.applicationInfo, userId);
-            ModuleMetadata parsed = ModuleMetadata.read(info.applicationInfo.sourceDir);
+            ModuleMetadata parsed;
+            try (ZipFile archive = new ZipFile(info.applicationInfo.sourceDir)) {
+                result.modern = archive.getEntry(ModuleMetadata.MODERN_ENTRY) != null;
+                verifyPaths(info.applicationInfo, userId);
+                parsed = ModuleMetadata.readArchive(archive);
+            }
             result.modern = parsed.modern;
             result.recommendedScope.addAll(parsed.scope);
             result.staticScope = parsed.staticScope;

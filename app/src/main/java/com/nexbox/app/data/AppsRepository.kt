@@ -1,26 +1,19 @@
 package com.nexbox.app.data
 
 import android.content.ComponentCallbacks2
-import android.content.ContentResolver
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
-import androidx.lifecycle.MutableLiveData
-import com.nexbox.app.R
 import com.nexbox.app.app.App
 import com.nexbox.app.bean.AppInfo
 import com.nexbox.app.bean.InstalledAppBean
 import com.nexbox.app.util.AppListPermission
 import com.nexbox.app.util.HostAppListAccessException
-import com.nexbox.app.util.LogPrivacy
 import com.nexbox.app.util.NexLog
-import com.nexbox.app.util.getString
 import com.nexbox.core.NexBoxCore
 import com.nexbox.core.core.system.pm.PackageCodeAvailability
-import com.nexbox.core.fake.frameworks.BUserManager
 import com.nexbox.core.utils.AbiUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -254,22 +247,6 @@ class AppsRepository {
         bitmap.takeIf { applicationForIcon(key) != null }
     }
 
-    fun getInstalledAppList(
-        userID: Int,
-        loadingLiveData: MutableLiveData<Boolean>,
-        appsLiveData: MutableLiveData<List<InstalledAppBean>>
-    ) {
-        try {
-            loadingLiveData.postValue(true)
-            appsLiveData.postValue(getInstalledAppList(userID))
-        } catch (error: Exception) {
-            NexLog.e(tag, "action=loadHostApps userId=$userID", error)
-            appsLiveData.postValue(emptyList())
-        } finally {
-            loadingLiveData.postValue(false)
-        }
-    }
-
     fun getInstalledAppList(userID: Int): List<InstalledAppBean> {
         AppListPermission.requireHostAccess(App.getContext())
         val (version, apps) = synchronized(metadataLock) {
@@ -372,193 +349,6 @@ class AppsRepository {
         return result
     }
 
-    /**
-     * @param onSuccess 安装成功后的回调，在调用线程上执行。
-     *   应用选择器据此把主界面切换到刚安装的分身。
-     */
-    fun installApk(
-            source: String,
-            userId: Int,
-            resultLiveData: MutableLiveData<String?>,
-            onSuccess: (() -> Unit)? = null
-    ) = synchronized(UsersRepository.mutationLock) {
-        val operation = NexLog.operation(tag, "legacyInstall", "userId=$userId source=${LogPrivacy.source(source)}")
-        try {
-            val originalTarget = UserIdentityResolver.captureTarget(userId)
-            val installedBefore = CloneAppOrder.installedPackages(originalTarget)
-            UsersRepository.prepareInstall(userId)
-            val normalizedSource = normalizeApkSource(source)
-            val parsedUri = runCatching { Uri.parse(normalizedSource) }.getOrNull()
-            val scheme = parsedUri?.scheme
-            val looksLikeApkPath =
-                    normalizedSource.endsWith(".apk", ignoreCase = true) ||
-                            normalizedSource.contains(".apk?", ignoreCase = true) ||
-                            normalizedSource.endsWith(".apks", ignoreCase = true) ||
-                            normalizedSource.contains(".apks?", ignoreCase = true)
-            val localFile = if (scheme.isNullOrEmpty()) File(normalizedSource) else null
-            val isLocalFilePath = localFile?.exists() == true || looksLikeApkPath
-            val isContentOrFileUri = scheme == ContentResolver.SCHEME_CONTENT || scheme == ContentResolver.SCHEME_FILE
-
-            NexLog.i(
-                tag,
-                "installApk: userId=$userId scheme=${scheme ?: "<none>"} " +
-                    "isContentOrFileUri=$isContentOrFileUri isLocalFilePath=$isLocalFilePath " +
-                    "source=${LogPrivacy.source(normalizedSource)}"
-            )
-
-
-            // Detect self-installation from the actual archive/package identity, not
-            // historical project names embedded somewhere in a path.
-            if (isLocalFilePath || normalizedSource == NexBoxCore.getHostPkg()) {
-
-                try {
-                    val hostPackageName = NexBoxCore.getHostPkg()
-
-                    // For local file paths we can pre-check the archive; for content/file Uris the core
-                    // install path will still reject the host package after parsing.
-                    if (isLocalFilePath) {
-                        val file = localFile ?: File(normalizedSource)
-                        if (file.exists()) {
-                            val packageInfo =
-                                    NexBoxCore.getPackageManager()
-                                            .getPackageArchiveInfo(file.absolutePath, 0)
-                            if (packageInfo != null && packageInfo.packageName == hostPackageName) {
-                                resultLiveData.postValue(getString(R.string.clone_self_not_allowed))
-                                operation.finish(false, "reason=self_install")
-                                return@synchronized
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    NexLog.w(tag, "Could not verify if this is NexBox app: ${e.message}", e)
-                }
-            }
-
-            val nexBoxCore = NexBoxCore.get()
-
-            val installResult = when {
-                isContentOrFileUri -> {
-                    nexBoxCore.installPackageAsUser(parsedUri, userId)
-                }
-
-                isLocalFilePath -> {
-                    val file = localFile ?: File(normalizedSource)
-                    nexBoxCore.installPackageAsUser(file, userId)
-                }
-
-                else -> {
-                    // Treat as package-name cloning (installed-on-host -> install-by-system).
-                    nexBoxCore.installPackageAsUser(normalizedSource, userId)
-                }
-            }
-
-            val installedPackage = installResult.packageName
-            operation.step("receipt", "package=$installedPackage success=${installResult.success} reason=${installResult.msg}")
-            val userService = checkNotNull(BUserManager.get().service) { "User manager service unavailable" }
-            val installedUser = if (installResult.success) userService.getUserInfo(userId) else null
-            val confirmed = completeInstallAfterScan(
-                reportedSuccess = installResult.success && !installedPackage.isNullOrBlank(),
-                scanUsers = ::scanUser,
-                confirmTarget = {
-                    val currentUser = userService.getUserInfo(userId)
-                    val packageService = checkNotNull(NexBoxCore.getBPackageManager().service) {
-                        "Package manager service unavailable"
-                    }
-                    installedUser != null && currentUser != null &&
-                        (originalTarget.createTime == 0L || installedUser.createTime == originalTarget.createTime) &&
-                        installedUser.createTime == currentUser.createTime &&
-                        packageService.isInstalled(installedPackage, userId)
-                },
-                onSuccess = {
-                    try {
-                        CloneAppOrder.installed(
-                            CloneTarget(userId, checkNotNull(installedUser).createTime),
-                            // This compatibility entry can update hidden packages absent from
-                            // the display snapshot. Only guarded clone installs force a new position.
-                            checkNotNull(installedPackage), newClone = false,
-                            installedBefore = installedBefore
-                        )
-                    } finally {
-                        UsersRepository.notifyChanged()
-                    }
-                    resultLiveData.postValue(getString(R.string.install_success))
-                    onSuccess?.invoke()
-                }
-            )
-            operation.finish(confirmed, "package=$installedPackage generation=${installedUser?.createTime} readBackConfirmed=$confirmed")
-            if (!confirmed) {
-                resultLiveData.postValue(getString(R.string.install_not_confirmed))
-            }
-        } catch (e: Exception) {
-            operation.fail(e)
-            resultLiveData.postValue(getString(R.string.install_fail))
-        }
-    }
-
-    private fun normalizeApkSource(source: String): String {
-        val s = source.trim()
-        if (s.isEmpty()) return s
-
-        // Some pickers/providers return malformed forms like:
-        // - "content:/authority/..." (missing second slash)
-        // - "/content:/authority/..." (File.absolutePath of the malformed form)
-        if (s.startsWith("/content:/")) {
-            return "content://" + s.removePrefix("/content:/")
-        }
-        if (s.startsWith("content:/") && !s.startsWith("content://")) {
-            return "content://" + s.removePrefix("content:/")
-        }
-        if (s.startsWith("/file:/")) {
-            return "file://" + s.removePrefix("/file:/")
-        }
-        if (s.startsWith("file:/") && !s.startsWith("file://")) {
-            return "file://" + s.removePrefix("file:/")
-        }
-        return s
-    }
-
-    fun unInstall(packageName: String, userID: Int, resultLiveData: MutableLiveData<String?>) {
-        val operation = NexLog.operation(tag, "legacyUninstall", "package=$packageName userId=$userID")
-        try {
-            val target = UserIdentityResolver.captureTarget(userID)
-            CloneAppActions.uninstall(packageName, target)
-            resultLiveData.postValue(getString(R.string.uninstall_success))
-            operation.finish(detail = "stageResult=uninstall_confirmed generation=${target.createTime}")
-        } catch (e: Exception) {
-            operation.fail(e)
-            resultLiveData.postValue(getString(R.string.uninstall_fail))
-        }
-    }
-
-    fun launchApk(packageName: String, userId: Int, launchLiveData: MutableLiveData<Boolean>) {
-        val operation = NexLog.operation(tag, "launchApp", "package=$packageName userId=$userId")
-        try {
-            val target = UserIdentityResolver.captureTarget(userId)
-            val result = CloneAppActions.start(packageName, target)
-            launchLiveData.postValue(result)
-            operation.finish(result, "stageResult=dispatch_returned generation=${target.createTime}")
-        } catch (e: Exception) {
-            operation.fail(e)
-            launchLiveData.postValue(false)
-        }
-    }
-
-    fun clearApkData(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
-        val operation = NexLog.operation(tag, "legacyClearAppData", "package=$packageName userId=$userID")
-        try {
-            val target = UserIdentityResolver.captureTarget(userID)
-            CloneAppActions.clearData(packageName, target)
-            resultLiveData.postValue(getString(R.string.clear_success))
-            operation.finish(detail = "stageResult=clear_confirmed generation=${target.createTime}")
-        } catch (e: Exception) {
-            operation.fail(e)
-            resultLiveData.postValue(getString(R.string.app_clear_failed))
-        }
-    }
-
-
-    private fun scanUser() = UsersRepository.pruneEmptyUsers()
-
     fun updateApkOrder(owner: CloneTarget, dataList: List<AppInfo>): Boolean {
         val operation = NexLog.operation(tag, "reorderApps",
             "userId=${owner.userId} generation=${owner.createTime} count=${dataList.size}")
@@ -605,17 +395,4 @@ internal class HostPreviewVersion {
 internal inline fun <T : Any> validPackageEntries(
     entries: Iterable<T?>,
     packageName: (T) -> String?
-): List<T> = entries.filterNotNull().filter { !packageName(it).isNullOrBlank() }
-
-/** Ordering boundary shared with regression tests; no success event can precede cleanup. */
-internal inline fun completeInstallAfterScan(
-    reportedSuccess: Boolean,
-    scanUsers: () -> Unit,
-    confirmTarget: () -> Boolean,
-    onSuccess: () -> Unit
-): Boolean {
-    scanUsers()
-    if (!reportedSuccess || !confirmTarget()) return false
-    onSuccess()
-    return true
-}
+): List<T> = entries.mapNotNull { entry -> entry?.takeIf { !packageName(it).isNullOrBlank() } }

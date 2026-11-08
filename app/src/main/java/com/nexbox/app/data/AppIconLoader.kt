@@ -76,7 +76,7 @@ internal object AppIconLoader {
     }
 
     private fun resolve(key: AppIconKey): ApplicationInfo? {
-        if (!isCurrent(key)) return null
+        if (!isCurrentOwner(key)) return null
         val owner = key.owner
         val info = if (owner == null) {
             NexBoxCore.getPackageManager().getPackageInfo(key.packageName, 0)
@@ -85,13 +85,14 @@ internal object AppIconLoader {
                 .getPackageInfo(key.packageName, 0, owner.userId)
         }
         val application = info?.applicationInfo ?: return null
+        // Resource stats are read once, between the two live owner checks.
         if (PackageInfoCompat.getLongVersionCode(info) != key.versionCode ||
             (key.lastUpdateTime != 0L && info.lastUpdateTime != key.lastUpdateTime) ||
-            sources(application) != key.sources || !isCurrent(key)) return null
+            sources(application) != key.sources || !isCurrentOwner(key)) return null
         return application
     }
 
-    private fun isCurrent(key: AppIconKey): Boolean {
+    private fun isCurrentOwner(key: AppIconKey): Boolean {
         if (key.configuration != App.getContext().resources.configuration.toString()) return false
         val owner = key.owner
         if (owner == null) {
@@ -101,9 +102,6 @@ internal object AppIconLoader {
                 .getUserInfo(owner.userId)
             if (user?.createTime != owner.createTime) return false
         }
-        return key.sources.all { source ->
-            val file = File(source.path)
-            file.length() == source.sizeBytes && file.lastModified() == source.modifiedAt
-        }
+        return true
     }
 }

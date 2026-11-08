@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Properties;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -17,6 +18,9 @@ public final class ModuleMetadata {
     public static final int LEGACY_API = 93;
     public static final int MODERN_API = 102;
     public static final String MODERN_ENTRY = "META-INF/xposed/java_init.list";
+    private static final Pattern VERSION = Pattern.compile("[0-9]+");
+    private static final Pattern LINES = Pattern.compile("\\r?\\n");
+    private static final Pattern PACKAGE_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
     public final boolean modern;
     public final int minApi, targetApi;
     public final boolean staticScope;
@@ -49,7 +53,7 @@ public final class ModuleMetadata {
         if (value == null) return 0;
         try {
             String text = value.toString().trim();
-            if (!text.matches("[0-9]+")) throw new NumberFormatException();
+            if (!VERSION.matcher(text).matches()) throw new NumberFormatException();
             int minimum = Integer.parseInt(text);
             if (minimum > LEGACY_API) throw new IOException("Requires legacy Xposed API " + minimum
                     + "; NexBox provides " + LEGACY_API);
@@ -59,36 +63,50 @@ public final class ModuleMetadata {
 
     public static ModuleMetadata read(String apk) throws IOException {
         try (ZipFile zip = new ZipFile(apk)) {
-            // A dual-format module must never be instantiated twice. Prefer the modern protocol.
-            if (zip.getEntry(MODERN_ENTRY) != null) {
-                Properties props = new Properties();
-                try {
-                    props.load(new ByteArrayInputStream(read(zip, "META-INF/xposed/module.prop", true)));
-                } catch (IllegalArgumentException e) { throw new IOException("Invalid module.prop", e); }
-                int min = version(props, "minApiVersion");
-                int target = version(props, "targetApiVersion");
-                if (min < 101 || min > MODERN_API || target < min) {
-                    throw new IOException("Unsupported libxposed API range " + min + "–" + target
-                            + "; NexBox supports stable API 101–" + MODERN_API);
-                }
-                String mode = props.getProperty("exceptionMode", "protective").trim();
-                if (!mode.equals("protective") && !mode.equals("passthrough"))
-                    throw new IOException("Invalid module.prop exceptionMode: " + mode);
-                List<String> scope = parseScope(read(zip, "META-INF/xposed/scope.list", false));
-                return new ModuleMetadata(true, min, target, booleanProperty(props, "staticScope"),
-                        mode.equals("protective"),
-                        ModuleEntries.parse(new ByteArrayInputStream(read(zip, MODERN_ENTRY, true)), MODERN_ENTRY), scope);
+            return readArchive(zip);
+        }
+    }
+
+    /** Reads a caller-owned archive without closing it or reopening its path. */
+    public static ModuleMetadata readArchive(ZipFile zip) throws IOException {
+        // A dual-format module must never be instantiated twice. Prefer the modern protocol.
+        if (zip.getEntry(MODERN_ENTRY) != null) {
+            Properties props = new Properties();
+            try {
+                props.load(new ByteArrayInputStream(read(zip, "META-INF/xposed/module.prop", true)));
+            } catch (IllegalArgumentException e) { throw new IOException("Invalid module.prop", e); }
+            int min = version(props, "minApiVersion");
+            int target = version(props, "targetApiVersion");
+            if (min < 101 || min > MODERN_API || target < min) {
+                throw new IOException("Unsupported libxposed API range " + min + "–" + target
+                        + "; NexBox supports stable API 101–" + MODERN_API);
             }
-            return new ModuleMetadata(false, 0, LEGACY_API, false, true,
-                    ModuleEntries.parse(new ByteArrayInputStream(read(zip, "assets/xposed_init", true))),
-                    new ArrayList<>());
+            String mode = props.getProperty("exceptionMode", "protective").trim();
+            if (!mode.equals("protective") && !mode.equals("passthrough"))
+                throw new IOException("Invalid module.prop exceptionMode: " + mode);
+            List<String> scope = parseScope(read(zip, "META-INF/xposed/scope.list", false));
+            return new ModuleMetadata(true, min, target, booleanProperty(props, "staticScope"),
+                    mode.equals("protective"),
+                    readEntries(zip, MODERN_ENTRY), scope);
+        }
+        return new ModuleMetadata(false, 0, LEGACY_API, false, true,
+                readEntries(zip, "assets/xposed_init"),
+                new ArrayList<>());
+    }
+
+    private static List<String> readEntries(ZipFile zip, String name) throws IOException {
+        ZipEntry entry = zip.getEntry(name);
+        if (entry == null) throw new IOException("Missing " + name);
+        if (entry.isDirectory() || entry.getSize() > 65536) throw new IOException("Invalid or oversized " + name);
+        try (var input = zip.getInputStream(entry)) {
+            return ModuleEntries.parse(input, name);
         }
     }
 
     private static int version(Properties props, String name) throws IOException {
         try {
             String value = props.getProperty(name, "").trim();
-            if (!value.matches("[0-9]+")) throw new NumberFormatException();
+            if (!VERSION.matcher(value).matches()) throw new NumberFormatException();
             return Integer.parseInt(value);
         } catch (NumberFormatException e) { throw new IOException("Invalid or missing module.prop " + name); }
     }
@@ -122,10 +140,11 @@ public final class ModuleMetadata {
 
     private static List<String> parseScope(byte[] data) throws IOException {
         LinkedHashSet<String> result = new LinkedHashSet<>();
-        for (String raw : new String(data, StandardCharsets.UTF_8).replace("\uFEFF", "").split("\\r?\\n")) {
-            String line = raw.split("#", 2)[0].trim();
+        for (String raw : LINES.split(new String(data, StandardCharsets.UTF_8).replace("\uFEFF", ""))) {
+            int comment = raw.indexOf('#');
+            String line = (comment >= 0 ? raw.substring(0, comment) : raw).trim();
             if (line.isEmpty()) continue;
-            if (!line.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*") || result.size() >= 1000)
+            if (!PACKAGE_NAME.matcher(line).matches() || result.size() >= 1000)
                 throw new IOException("Invalid module scope.list");
             result.add(line);
         }

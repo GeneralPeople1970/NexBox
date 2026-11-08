@@ -62,6 +62,7 @@ object SubRoutes {
     fun xpModules(userId: Int) = "settings/xp_modules/$userId"
 
     const val SETTINGS_ABOUT = "settings/about"
+    const val SETTINGS_UPDATES = "settings/about/updates"
 
     /** 运行环境（隐藏 Root / 应用冷冻）二级页，入口在「沙盒」分组里。 */
     const val RUNTIME = "settings/runtime"

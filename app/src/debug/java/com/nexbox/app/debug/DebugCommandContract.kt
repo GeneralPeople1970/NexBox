@@ -123,7 +123,7 @@ internal data class DebugCommandContract(
         const val SIM = "version enabled cards voice data sms"
         const val LOG_FILTERS = "minLevel level query tag process thread session context userId createTime packageName sinceMillis untilMillis pid requestId"
         const val LOG_SELECTION = "$LOG_FILTERS limit newestFirst"
-        private val BOOLEAN_PARAMETERS = words("enabled confirm fromHost showSystem showSystemApps showPackageName reverse launch newUser hideRoot autoFreeze instantFreezeButton freezeExcluded recordingEnabled adbEnabled detailedEnabled debugEnabled cliEnabled newestFirst stopAtLimit diagnostics compatibleOnly liquidGlassEnabled predictiveBackEnabled onlyIfEmpty requireTraceFree confirmExternalWrite")
+        private val BOOLEAN_PARAMETERS = words("enabled confirm fromHost showSystem showSystemApps showPackageName reverse launch newUser hideRoot autoFreeze instantFreezeButton freezeExcluded recordingEnabled adbEnabled detailedEnabled debugEnabled cliEnabled newestFirst stopAtLimit diagnostics compatibleOnly liquidGlassEnabled predictiveBackEnabled autoCheckEnabled onlyIfEmpty requireTraceFree confirmExternalWrite")
         private val INTEGER_PARAMETERS = words("userId createTime mediaId limit offset sinceMillis untilMillis afterId pid count slot version voice data sms expectedLength")
         private val LONG_PARAMETERS = words("createTime mediaId sinceMillis untilMillis afterId expectedLength")
         private val NUMBER_PARAMETERS = words("latitude longitude angle distance")

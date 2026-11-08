@@ -1,4 +1,7 @@
-
+// Derived from SandHook's ElfImg utility by Swift Gan (2019/3/14), via BlackBox.
+// Upstream: https://github.com/asLody/SandHook
+// Separate Anti 996 terms: Bcore/src/main/assets/licenses/BCORE-SOURCES.txt.
+// NexBox maintains the adapted symbol lookup; the original import revision is unknown.
 #include <malloc.h>
 #include <cstring>
 #include <sys/mman.h>

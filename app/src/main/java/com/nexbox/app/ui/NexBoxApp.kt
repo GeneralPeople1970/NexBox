@@ -41,6 +41,7 @@ import com.nexbox.app.view.setting.AboutSettingScreen
 import com.nexbox.app.view.setting.LogScreen
 import com.nexbox.app.view.setting.RuntimeSettingsScreen
 import com.nexbox.app.view.setting.SettingScreen
+import com.nexbox.app.view.setting.UpdateSettingScreen
 import com.nexbox.app.view.spoof.DeviceSpoofingScreen
 
 @Composable
@@ -94,8 +95,13 @@ fun NexBoxApp() {
             composable(SubRoutes.SETTINGS_ABOUT) { entry ->
                 AboutSettingScreen(
                     onBack = { navController.popFrom(entry) },
-                    onNavigateToLogs = { navController.navigateFrom(entry, SubRoutes.LOGS) }
+                    onNavigateToLogs = { navController.navigateFrom(entry, SubRoutes.LOGS) },
+                    onNavigateToUpdates = { navController.navigateFrom(entry, SubRoutes.SETTINGS_UPDATES) }
                 )
+            }
+
+            composable(SubRoutes.SETTINGS_UPDATES) { entry ->
+                UpdateSettingScreen(onBack = { navController.popFrom(entry) })
             }
 
             composable(SubRoutes.RUNTIME) { entry ->

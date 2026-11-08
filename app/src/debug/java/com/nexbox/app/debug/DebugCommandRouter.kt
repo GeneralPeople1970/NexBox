@@ -22,6 +22,7 @@ internal class DebugCommandRouter(context: Context) {
     private val gallery = DebugGalleryCommands(context)
     private val runtime = DebugRuntimeCommands()
     private val appearance = DebugAppearanceCommands(context)
+    private val updates = DebugUpdateCommands(context)
     private val logs = DebugLogsCommands(context)
     private val conditional = DebugConditionalCommands()
     private data class Route(val contract: DebugCommandContract, val run: (JSONObject) -> JSONObject)
@@ -168,6 +169,12 @@ internal class DebugCommandRouter(context: Context) {
         route("appearance.get", services = false) { appearance.get() }
         route("appearance.set", "uiStyle themeMode liquidGlassEnabled predictiveBackEnabled", any = "uiStyle themeMode liquidGlassEnabled predictiveBackEnabled",
             services = false, mutation = true, description = "Host appearance only; does not stop guests. Storage uses asynchronous apply.", run = appearance::set)
+        route("updates.get", services = false,
+            description = "Reads cached update state and project URLs without a network request; a previous state.errorCode is not a new command failure.") { updates.get() }
+        route("updates.set", "autoCheckEnabled", "autoCheckEnabled", services = false, mutation = true,
+            description = "Saves the host automatic update check preference, enabled by default. Enabling it in the foreground may trigger a due automatic check; persistence is asynchronous.", run = updates::set)
+        route("updates.check", services = false, mutation = true,
+            description = "One GitHub stable release request; concurrent checks share the active request. No download or installation. Fetch failure returns ok=false while preserving cached state.") { updates.check() }
         route("logs.get", services = false) { logs.logsGet() }
         route("logs.set", "recordingEnabled adbEnabled detailedEnabled debugEnabled cliEnabled", any = "recordingEnabled adbEnabled detailedEnabled debugEnabled cliEnabled",
             services = false, mutation = true,
@@ -262,6 +269,6 @@ internal class DebugCommandRouter(context: Context) {
     }
 
     private companion object {
-        val QUIET_COMMANDS = setOf("help", "runtime.status", "logs.get", "logs.list", "logs.history", "logs.export", "logs.exits", "logs.clear")
+        val QUIET_COMMANDS = setOf("help", "runtime.status", "updates.get", "logs.get", "logs.list", "logs.history", "logs.export", "logs.exits", "logs.clear")
     }
 }

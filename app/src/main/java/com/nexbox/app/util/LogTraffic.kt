@@ -64,11 +64,19 @@ internal class LogRelayQueue(private val capacity: Int = 256) {
             dropped++
             if (entry.level.priority < NexLog.Level.WARN.priority) return
             // Do not evict an in-flight prefix: its acknowledgement must not consume newer events.
-            val candidates = pending.withIndex().drop(leased)
-            val victim = candidates.minByOrNull { it.value.level.priority } ?: return
-            if (victim.value.level.priority > entry.level.priority) return
+            var victim = -1
+            var priority = Int.MAX_VALUE
+            var index = 0
+            for (candidate in pending) {
+                if (index >= leased && candidate.level.priority < priority) {
+                    victim = index
+                    priority = candidate.level.priority
+                }
+                index++
+            }
+            if (victim < 0 || priority > entry.level.priority) return
             val iterator = pending.iterator()
-            repeat(victim.index + 1) { iterator.next() }
+            repeat(victim + 1) { iterator.next() }
             iterator.remove()
         }
         pending.addLast(entry)

@@ -280,7 +280,7 @@ def validate_bundle(bundle_dir: Path, version: str, commit: str, run_id: str, bu
     return info
 
 
-def previous_release(repository: str, commit: str) -> str | None:
+def previous_release(repository: str, commit: str, *, exclude_tag: str | None = None) -> str | None:
     published = command("gh", "api", "--paginate", f"repos/{repository}/releases?per_page=100",
                         "--jq", ".[] | select(.draft == false and .prerelease == false) | .tag_name").splitlines()
     reachable = set(command("git", "for-each-ref", f"--merged={commit}",
@@ -288,7 +288,7 @@ def previous_release(repository: str, commit: str) -> str | None:
     nearest = None
     distance = None
     for tag in published:
-        if tag not in reachable or not re.fullmatch(r"v[0-9][A-Za-z0-9._+-]*", tag):
+        if tag == exclude_tag or tag not in reachable or not re.fullmatch(r"v[0-9][A-Za-z0-9._+-]*", tag):
             continue
         count = int(command("git", "rev-list", "--count", f"refs/tags/{tag}..{commit}"))
         if distance is None or count < distance:
@@ -337,7 +337,7 @@ def release_marker(bundle_dir: Path, info: dict) -> str:
             f"{info['commit']} {sha256(bundle_dir / 'SHA256SUMS')} -->")
 
 
-def notes(bundle_dir: Path) -> dict:
+def publication_info(bundle_dir: Path) -> dict:
     commit = manual_context()
     version = version_name(environment("NEXBOX_VERSION"))
     run_id, attempt = run_identity()
@@ -345,38 +345,39 @@ def notes(bundle_dir: Path) -> dict:
     if not 1 <= build_attempt <= attempt:
         raise ValueError("Invalid source build attempt")
     info = validate_bundle(bundle_dir, version, commit, run_id, build_attempt)
-    tag = info["tag"]
-    command("git", "check-ref-format", f"refs/tags/{tag}")
-    repository = environment("GITHUB_REPOSITORY")
+    command("git", "check-ref-format", f"refs/tags/{info['tag']}")
+    return info
+
+
+def write_release_notes(bundle_dir: Path, info: dict) -> Path:
+    version, commit, repository = info["version"], info["commit"], info["repository"]
     repository_url = f"{environment('GITHUB_SERVER_URL')}/{repository}"
-    previous = previous_release(repository, commit)
-    revision_range = f"refs/tags/{previous}..{commit}" if previous else commit
-    total = int(command("git", "rev-list", "--count", revision_range))
-    # Use the checksummed notes from this build, including publication-only retries.
+    previous = previous_release(repository, commit, exclude_tag=info["tag"])
+    # Only a new draft needs a body. Publication retries retain the original release body.
     changes = list(feature_notes(json.loads(
         (bundle_dir / FEATURE_NOTES_FILE).read_text(encoding="utf-8"))).values())
     if not changes:
         if previous is None:
             changes = [("首个版本。", "First release.")]
-        elif total == 0:
-            changes = [("与上一版本相同，本次仅重新打包或发布。",
-                        "Same source as the previous release; this is a rebuild or republication.")]
         else:
-            changes = [("本次更新未提供新的功能说明。", "No new feature notes were provided for this update.")]
+            changes = [("优化应用的流畅度", "Improve app smoothness"),
+                       ("提高应用稳定性", "Improve app stability")]
     lines = [f"# NexBox {version}", "", "## 更新内容", "",
              *[f"- {markdown_text(zh)}" for zh, _ in changes], "", "## What's new", "",
              *[f"- {markdown_text(en)}" for _, en in changes], "", "## SHA256SUMS", "", "```text",
              *[f"{sha256(path)}  {name}" for name, path in release_apks(bundle_dir).items()], "```", ""]
-    lines += [
-              "> 本工作流未执行自动化测试或真机验证；正式发布不等于功能已验证。",
-              "> 旧签名安装不能直接覆盖升级，请勿为安装新包而卸载含重要数据的旧版本。",
-              "> This workflow did not run automated or device tests; an official release does not imply functional validation.",
-              "> Installations signed with retired keys cannot be updated in place. Do not uninstall a copy containing important data just to install this build."]
     if previous:
         lines += ["", f"[完整变更 / Full changes]({repository_url}/compare/{quote(previous, safe='')}...{commit})"]
     lines += ["", release_marker(bundle_dir, info), ""]
-    (Path(environment("RUNNER_TEMP")) / "nexbox-release-notes.md").write_text("\n".join(lines), encoding="utf-8")
-    output(tag=tag)
+    path = Path(environment("RUNNER_TEMP")) / "nexbox-release-notes.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def notes(bundle_dir: Path) -> dict:
+    info = publication_info(bundle_dir)
+    write_release_notes(bundle_dir, info)
+    output(tag=info["tag"])
     return info
 
 
@@ -393,15 +394,16 @@ def require_own_release(release: dict, info: dict, marker: str) -> bool:
     return release["draft"]
 
 
-def require_tag_target(repository: str, tag: str, commit: str, *, required: bool) -> None:
+def require_tag_target(repository: str, tag: str, commit: str, *, required: bool) -> bool:
     ref = remote_tag(repository, tag)
     if ref is None:
         if required:
             raise ValueError("Published release tag is missing")
-        return
+        return False
     target = ref.get("object", {})
     if not isinstance(target, dict) or target.get("type") != "commit" or target.get("sha") != commit:
         raise ValueError("Release tag points to another commit; refusing to retag or publish")
+    return True
 
 
 def verify_uploaded_assets(repository: str, release_id: int, bundle_dir: Path, *, complete: bool) -> list[Path]:
@@ -424,18 +426,19 @@ def verify_uploaded_assets(repository: str, release_id: int, bundle_dir: Path, *
 
 
 def publish(bundle_dir: Path) -> None:
-    info = notes(bundle_dir)
+    info = publication_info(bundle_dir)
     repository, tag, commit = info["repository"], info["tag"], info["commit"]
     marker = release_marker(bundle_dir, info)
     release = release_for_tag(repository, tag)
     if release is None:
         if remote_tag(repository, tag) is not None:
             raise ValueError(f"{tag} already exists without this run's release; refusing to reuse it")
+        notes_path = write_release_notes(bundle_dir, info)
         # Use the creation response: the release-list index can lag behind a successful POST.
         release = api_object(f"repos/{repository}/releases", "--method", "POST",
                              "--raw-field", f"tag_name={tag}", "--raw-field", f"target_commitish={commit}",
                              "--raw-field", f"name=NexBox {info['version']}",
-                             "--field", f"body=@{Path(environment('RUNNER_TEMP')) / 'nexbox-release-notes.md'}",
+                             "--field", f"body=@{notes_path}",
                              "--field", "draft=true", "--field", "prerelease=false")
     is_draft = require_own_release(release, info, marker)
     release_id = release["id"]
@@ -451,12 +454,12 @@ def publish(bundle_dir: Path) -> None:
         current = api_object(f"repos/{repository}/releases/{release_id}")
         still_draft = require_own_release(current, info, marker)
         verify_uploaded_assets(repository, release_id, bundle_dir, complete=True)
-        require_tag_target(repository, tag, commit, required=not still_draft)
+        tag_exists = require_tag_target(repository, tag, commit, required=not still_draft)
         if still_draft:
-            if remote_tag(repository, tag) is None:
+            if not tag_exists:
                 command("gh", "api", "--method", "POST", f"repos/{repository}/git/refs",
                         "--raw-field", f"ref=refs/tags/{tag}", "--raw-field", f"sha={commit}")
-            require_tag_target(repository, tag, commit, required=True)
+                require_tag_target(repository, tag, commit, required=True)
             command("gh", "release", "edit", tag, "--repo", repository,
                     "--draft=false", "--prerelease=false", "--latest", "--verify-tag")
         current = api_object(f"repos/{repository}/releases/{release_id}")

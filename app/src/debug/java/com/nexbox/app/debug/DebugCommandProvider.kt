@@ -87,6 +87,8 @@ class DebugCommandProvider : ContentProvider() {
                     JSONObject().put("configurationSaved", JSONObject.NULL).put("partialSavePossible", true)
                         .put("unconfirmedKeys", JSONArray(failure.unconfirmedKeys.toList()))
                 }
+            } else if (failure is UpdateCheckException) {
+                failure.data
             } else null
             response(command, requestId, false, saved, failure)
         } finally {
@@ -169,6 +171,7 @@ class DebugCommandProvider : ContentProvider() {
     }
 
     private fun errorCode(failure: Throwable?): String = when (failure) {
+        is UpdateCheckException -> failure.code
         is com.nexbox.core.core.system.pm.PackageCodeAvailability.SourceUnavailableException -> "source_unavailable"
         is ConfigurationStopException -> "config_saved_stop_failed"
         is RuntimeSettingsSaveException -> "runtime_settings_save_failed"

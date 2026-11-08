@@ -38,6 +38,8 @@ public final class FrameworkMemberAccess {
         RESULT_USER("android.content.BroadcastReceiver$PendingResult", "mSendingUser", "int"),
         RESULT_FLAGS("android.content.BroadcastReceiver$PendingResult", "mFlags", "int"),
         RESULT_FINISHED("android.content.BroadcastReceiver$PendingResult", "mFinished", "boolean"),
+        PROCESS_PACKAGE_DEPENDENCIES("android.app.ActivityManager$RunningAppProcessInfo", "pkgDeps", "[Ljava.lang.String;", true),
+        PROCESS_REASON_IMPORTANCE("android.app.ActivityManager$RunningAppProcessInfo", "importanceReasonImportance", "int", true),
         ACTIVITY_TASK("android.app.Activity", "mTaskDescription", "android.app.ActivityManager$TaskDescription"),
         TASK_LABEL("android.app.ActivityManager$TaskDescription", "mLabel", "java.lang.String", true),
         TASK_ICON("android.app.ActivityManager$TaskDescription", "mIcon", "android.graphics.drawable.Icon", true),
@@ -48,6 +50,7 @@ public final class FrameworkMemberAccess {
         private final String type;
         private final boolean writable;
         private volatile Field resolved;
+        private volatile boolean confirmedAbsent;
 
         Member(String owner, String name, String type) {
             this(owner, name, type, false);
@@ -102,6 +105,22 @@ public final class FrameworkMemberAccess {
             Field field = resolve();
             requireTarget(field, target);
             field.set(target, value);
+        }
+
+        public void writeIfPresent(Object target, Object value) throws ReflectiveOperationException {
+            if (!writable) throw new IllegalArgumentException("Framework member is read-only: " + name);
+            if (confirmedAbsent) return;
+            try {
+                write(target, value);
+                if (!java.util.Objects.equals(read(target), value)) {
+                    throw new IllegalStateException("Framework member write was not retained: " + name);
+                }
+            } catch (ReflectiveOperationException failure) {
+                // Hidden-API filtering is not evidence that a field was removed. Confirm
+                // absence against the framework's actual instance-field inventory first.
+                if (restrictedFields(bootClass(owner)).containsKey(name)) throw failure;
+                confirmedAbsent = true;
+            }
         }
 
         private Field checked(Field field, Class<?> declaring) throws ReflectiveOperationException {

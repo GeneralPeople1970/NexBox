@@ -656,10 +656,24 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             RunningAppProcessInfo runningAppProcesses = BActivityManager.get().getRunningAppProcesses(BActivityThread.getAppPackageName(), BActivityThread.getUserId());
-            if (runningAppProcesses == null) {
-                return new ArrayList<>();
-            }
             return runningAppProcesses.mAppProcessInfoList;
+        }
+    }
+
+    @ProxyMethod("getMyMemoryState")
+    public static class GetMyMemoryState extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args == null || args.length != 1 || !(args[0] instanceof ActivityManager.RunningAppProcessInfo)) {
+                throw new IllegalArgumentException("Unsupported process memory state query");
+            }
+            AppConfig caller = BActivityThread.getAppConfig();
+            if (caller == null || caller.buid < android.os.Process.FIRST_APPLICATION_UID) {
+                throw new IllegalStateException("Guest process identity unavailable");
+            }
+            Object result = invokeServiceMethod(who, method, args);
+            ((ActivityManager.RunningAppProcessInfo) args[0]).uid = caller.buid;
+            return result;
         }
     }
 
@@ -668,9 +682,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args == null || args.length < 1 || !(args[0] instanceof Integer)) {
+                throw new IllegalArgumentException("Missing running service limit");
+            }
+            int maxNum = (Integer) args[0];
             RunningServiceInfo runningServices = BActivityManager.get().getRunningServices(BActivityThread.getAppPackageName(), BActivityThread.getUserId());
-            if (runningServices == null) {
-                return new ArrayList<>();
+            if (maxNum <= 0) return new ArrayList<>();
+            if (runningServices.mRunningServiceInfoList.size() > maxNum) {
+                return new ArrayList<>(runningServices.mRunningServiceInfoList.subList(0, maxNum));
             }
             return runningServices.mRunningServiceInfoList;
         }

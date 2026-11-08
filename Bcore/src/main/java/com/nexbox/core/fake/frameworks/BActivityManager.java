@@ -294,21 +294,23 @@ public class BActivityManager extends CoreServiceManager<IBActivityManagerServic
     }
 
     public RunningAppProcessInfo getRunningAppProcesses(String callerPackage, int userId) throws RemoteException {
-        try {
-            return getService().getRunningAppProcesses(callerPackage, userId);
-        } catch (RemoteException e) {
-            Slog.e("BActivityManager", "Container operation failed", e);
+        IBActivityManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Virtual activity service unavailable");
+        RunningAppProcessInfo result = service.getRunningAppProcesses(callerPackage, userId);
+        if (result == null || result.mAppProcessInfoList == null) {
+            throw new IllegalStateException("Virtual process query returned no result");
         }
-        return null;
+        return result;
     }
 
     public RunningServiceInfo getRunningServices(String callerPackage, int userId) throws RemoteException {
-        try {
-            return getService().getRunningServices(callerPackage, userId);
-        } catch (RemoteException e) {
-            Slog.e("BActivityManager", "Container operation failed", e);
+        IBActivityManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Virtual activity service unavailable");
+        RunningServiceInfo result = service.getRunningServices(callerPackage, userId);
+        if (result == null || result.mRunningServiceInfoList == null) {
+            throw new IllegalStateException("Virtual service query returned no result");
         }
-        return null;
+        return result;
     }
 
     public void scheduleBroadcastReceiver(Intent intent, PendingResultData pendingResultData, int userId) throws RemoteException {

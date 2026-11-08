@@ -149,17 +149,6 @@ public class NativeCore {
     public static long[] loadEmptyDex() {
         try {
             File emptyJar = JarManager.getInstance().getEmptyJar();
-            if (emptyJar == null) {
-                Slog.w(TAG, "Empty JAR not available, attempting sync initialization");
-                JarManager.getInstance().initializeSync();
-                emptyJar = JarManager.getInstance().getEmptyJar();
-            }
-            
-            if (emptyJar == null || !emptyJar.exists()) {
-                Slog.e(TAG, "Empty JAR file not found or invalid");
-                return new long[]{};
-            }
-            
             // Native cookie probing needs this isolated DexFile, not a guest class-loading path.
             // Standard ClassLoader APIs do not expose that handle.
             @SuppressWarnings("deprecation")

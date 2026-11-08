@@ -1,8 +1,6 @@
 package com.nexbox.core.core.system.am;
 
-import android.app.ActivityManager;
 import android.content.ComponentName;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
@@ -14,12 +12,14 @@ import android.os.Bundle;
 import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.os.SystemClock;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.system.BProcessManagerService;
@@ -42,10 +42,12 @@ import static android.content.pm.PackageManager.GET_META_DATA;
 
 public class BActivityManagerService extends IBActivityManagerService.Stub implements ISystemService {
     public static final String TAG = "BActivityManagerService";
+    private static final long PROCESS_QUERY_FAILURE_LOG_INTERVAL_MS = 10_000L;
     private static final BActivityManagerService sService = new BActivityManagerService();
     private final Map<Integer, UserSpace> mUserSpace = new HashMap<>();
     private final BPackageManagerService mPms = BPackageManagerService.get();
     private final BroadcastManager mBroadcastManager;
+    private final AtomicLong mLastProcessQueryFailureLog = new AtomicLong(-PROCESS_QUERY_FAILURE_LOG_INTERVAL_MS);
 
     public void removeUser(int userId) {
         synchronized (mUserSpace) { mUserSpace.remove(userId); }
@@ -244,32 +246,49 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     @Override
     public RunningAppProcessInfo getRunningAppProcesses(String callerPackage, int userId) throws RemoteException {
-        long generation = captureCallerGeneration(userId);
-        ActivityManager manager = (ActivityManager)
-                NexBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
-        List<ActivityManager.RunningAppProcessInfo> runningAppProcesses = manager.getRunningAppProcesses();
-        Map<Integer, ActivityManager.RunningAppProcessInfo> runningProcessMap = new HashMap<>();
-        for (ActivityManager.RunningAppProcessInfo runningProcess : runningAppProcesses) {
-            runningProcessMap.put(runningProcess.pid, runningProcess);
-        }
-        List<ProcessRecord> packageProcessAsUser = BProcessManagerService.get().getPackageProcessAsUser(callerPackage, userId);
-
-        RunningAppProcessInfo appProcessInfo = new RunningAppProcessInfo();
-        for (ProcessRecord processRecord : packageProcessAsUser) {
-            ActivityManager.RunningAppProcessInfo runningAppProcessInfo = runningProcessMap.get(processRecord.pid);
-            if (runningAppProcessInfo != null) {
-                runningAppProcessInfo.processName = processRecord.processName;
-                appProcessInfo.mAppProcessInfoList.add(runningAppProcessInfo);
+        long generation = 0L;
+        try {
+            generation = captureCallerGeneration(userId);
+            RunningAppProcessInfo appProcessInfo = new RunningAppProcessInfo();
+            appProcessInfo.mAppProcessInfoList = BProcessManagerService.get()
+                    .getRunningAppProcessesAsUser(callerPackage, userId, generation);
+            if (captureCallerGeneration(userId) != generation) {
+                throw new SecurityException("Process query user lifetime expired");
             }
+            return appProcessInfo;
+        } catch (RuntimeException failure) {
+            logProcessQueryFailure("queryRunningProcesses", callerPackage, userId, generation, failure);
+            throw failure;
         }
-        if (captureCallerGeneration(userId) != generation) throw new SecurityException("Process query user lifetime expired");
-        return appProcessInfo;
     }
 
     @Override
     public RunningServiceInfo getRunningServices(String callerPackage, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        return userSpace.mActiveServices.getRunningServiceInfo(callerPackage, userId);
+        long generation = 0L;
+        try {
+            generation = captureCallerGeneration(userId);
+            UserSpace userSpace = getOrCreateSpaceLocked(userId);
+            RunningServiceInfo info = userSpace.mActiveServices.getRunningServiceInfo(callerPackage, userId, generation);
+            if (captureCallerGeneration(userId) != generation) {
+                throw new SecurityException("Service query user lifetime expired");
+            }
+            return info;
+        } catch (RuntimeException failure) {
+            logProcessQueryFailure("queryRunningServices", callerPackage, userId, generation, failure);
+            throw failure;
+        }
+    }
+
+    private void logProcessQueryFailure(String action, String packageName, int userId, long generation, RuntimeException failure) {
+        if (!Slog.isLoggable(TAG, android.util.Log.WARN)) return;
+        long now = SystemClock.elapsedRealtime();
+        long previous = mLastProcessQueryFailureLog.get();
+        if (now - previous >= PROCESS_QUERY_FAILURE_LOG_INTERVAL_MS
+                && mLastProcessQueryFailureLog.compareAndSet(previous, now)) {
+            Slog.w(TAG, "action=" + action + " stage=failed package=" + packageName
+                    + " userId=" + userId + " generation=" + generation
+                    + " reason=" + failure.getClass().getSimpleName(), failure);
+        }
     }
 
     @Override

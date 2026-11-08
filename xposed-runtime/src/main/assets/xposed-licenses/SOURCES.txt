@@ -11,6 +11,18 @@ License: Apache-2.0, as declared by the published 102.0.0 POM.
 Bundled text: libxposed-Apache-2.0.txt (standard Apache License, Version 2.0)
 The NexBox adapter implements the published interface; it does not replace API classes with stubs.
 
+libxposed module-app interface 102.0.0
+Artifact: io.github.libxposed:interface:102.0.0 (unmodified published AAR, declared by Bcore)
+Project: https://github.com/libxposed/service, as recorded by the published 102.0.0 POM.
+Artifact: https://repo.maven.apache.org/maven2/io/github/libxposed/interface/102.0.0/
+License: Apache-2.0
+Bundled terms: libxposed-Apache-2.0.txt
+Use: Binder interface between a module app and NexBox's module-app service adapter.
+Protocol reference: https://github.com/LSPosed/LSPosed/wiki/Develop-Xposed-Modules-Using-Modern-Xposed-API
+ModuleAppService cites that protocol; the LSPosed manager/daemon is not bundled.
+The repository URL can be unavailable; the published artifact/POM remains the
+authoritative version and license declaration. This does not import a daemon backend.
+
 XYNXposed
 Project: https://github.com/Katana-Official/XYNXposed
 Commit: ec8b64304ce0652f4714b9f9832222d1522679e7
@@ -24,6 +36,30 @@ per-invocation hook params, non-native unhook).
 NexBox maintenance (2026-10-12): document the unavoidable Resources constructor,
 Android 12/13 Serializable getter and legacy Commons varargs-array compatibility
 diagnostics with narrowly scoped annotations; no public API or dependency update.
+
+XposedBridge and Apache Commons Lang lineage
+Projects: https://github.com/rovo89/XposedBridge
+          https://github.com/apache/commons-lang
+Related source-note projects: https://github.com/spring-projects/spring-framework
+                              https://github.com/apache/axis-axis1-java
+Local subset: src/main/java/external/org/apache/commons/lang3/ (24 files)
+The XYNXposed compatibility tree carries the original Xposed/Commons API lineage;
+the retained Commons sources contain ASF headers and expanded 2011 source revisions.
+NexBox modified ArrayUtils.java, ObjectUtils.java and StringUtils.java with per-file
+change notices; the other retained source headers remain unchanged.
+Licenses: Apache-2.0 for XposedBridge and Commons source portions, independent of
+XYNXposed's MIT license for its own work.
+Bundled texts: APACHE-COMMONS-LANG-LICENSE.txt, APACHE-COMMONS-LANG-NOTICE.txt,
+               XPOSED-BRIDGE-NOTICE.txt
+Commons legal-text revision: 915946c9dcc80a6a16745b86540b82b2ddba1720 (LANG_3_1)
+XposedBridge legal-text revision: a535c02ed9dfd53683cc0274d9f95bcb6ffb9f79
+Legal-text URLs: https://raw.githubusercontent.com/apache/commons-lang/915946c9dcc80a6a16745b86540b82b2ddba1720/LICENSE.txt
+                 https://raw.githubusercontent.com/apache/commons-lang/915946c9dcc80a6a16745b86540b82b2ddba1720/NOTICE.txt
+                 https://raw.githubusercontent.com/rovo89/XposedBridge/a535c02ed9dfd53683cc0274d9f95bcb6ffb9f79/NOTICE.txt
+These revisions identify the copied legal texts, not a newly asserted source import.
+The Commons NOTICE retains the Spring Framework attribution for containsWhitespace();
+builder/IDKey.java also retains its Apache Axis source note. No Spring or Axis binary
+dependency is added.
 
 LSPlant
 Project: https://github.com/LSPosed/LSPlant
@@ -47,6 +83,22 @@ Commit: ac7fb2230954ee311808bad469b0db501f31bfb8
 License: LGPL-3.0
 Bundled text: DexBuilder-LGPL-3.0.txt
 Vendored under lsplant/external/dex_builder/ and linked statically into liblsplant.so.
+The root LICENSE declares LGPL-3.0, but dex_builder.cc and include/dex_builder.h at
+this same revision retain AGPL-3.0-or-later headers and additional AOSP Apache-2.0
+notices. The root statement alone does not resolve that upstream inconsistency.
+Those headers remain unchanged; DexBuilder-AGPL-3.0.txt is retained as well.
+The applicable license for these portions needs clarification from upstream before
+claiming the whole component is solely LGPL-3.0. No relicensing is performed here.
+
+Android dex Slicer and SHA-1 subset
+Project: https://android.googlesource.com/platform/tools/dexter
+Vendored paths: dex_builder/slicer/ and dex_builder/include/slicer/
+Copyright: The Android Open Source Project (2017/2019 per retained source headers).
+License: Apache-2.0 for the Slicer sources; Apache terms are also bundled in
+APACHE-COMMONS-LANG-LICENSE.txt and parallel-hashmap-Apache-2.0.txt.
+slicer/sha1.cpp and include/slicer/sha1.h retain Steve Reid's "100% Public Domain"
+notice; their source note mentions the Valgrind tests. Preserve that notice rather
+than assigning the surrounding DexBuilder license to the SHA-1 implementation.
 
 parallel-hashmap
 Project: https://github.com/greg7mdp/parallel-hashmap
@@ -79,3 +131,18 @@ License source: https://github.com/jmpews/Dobby/blob/400ad4f2384cccb680f855b4f34
 License retrieved and verified: 2026-10-12. The archive's original upstream revision
 was not recorded and remains unknown; this license-file revision does not identify
 the archive build. No binary or dependency was replaced.
+
+HookEuicc reference
+Project: https://github.com/Unicorn369/HookEuicc
+Use: EuiccSpoofer's DownloadableSubscription/eSIM interception-point reference.
+NexBox's hook/clipboard implementation is maintained locally; the upstream app/SDK
+is not declared as a dependency. Upstream revision inspected: f88310807f4605a0bbc4679a3f421d25f5e2e2f0.
+That tree has no LICENSE or NOTICE file. No Apache/MIT authorization is asserted
+for upstream source; copied code would require a separate license/permission check.
+
+GNU license completeness
+The LGPL-3.0 copies for LSPlant/DexBuilder incorporate GPL-3.0 terms; GPL-3.0.txt
+is retained alongside them. The conflicting DexBuilder headers additionally refer
+to DexBuilder-AGPL-3.0.txt. Texts: https://www.gnu.org/licenses/gpl-3.0.txt and
+https://www.gnu.org/licenses/agpl-3.0.txt, retrieved 2026-10-16.
+New legal texts are retained with LF and final-newline normalization only.

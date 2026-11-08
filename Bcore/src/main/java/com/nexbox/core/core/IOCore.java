@@ -6,18 +6,15 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.os.Environment;
 import android.os.Process;
 import android.text.TextUtils;
 
 import java.io.File;
-import java.util.HashMap;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.nexbox.core.NexBoxCore;
 
@@ -32,37 +29,27 @@ public class IOCore {
 
     private static final IOCore sIOCore = new IOCore();
     private static final TrieTree mTrieTree = new TrieTree();
-    private static final TrieTree sBlackTree = new TrieTree();
-    private final Map<String, String> mRedirectMap = new LinkedHashMap<>();
-    private final Map<String, String> mSharedMediaRedirects = new LinkedHashMap<>();
+    private final Map<String, String> mRedirectMap = new ConcurrentHashMap<>();
     private volatile Map<String, String> mHistoricalRoots = Collections.emptyMap();
-    private volatile File mInternalRoot;
-    private volatile File mExternalRoot;
-
-    private static final Map<String, Map<String, String>> sCachePackageRedirect = new HashMap<>();
+    private volatile String mInternalRoot;
+    private volatile String mExternalRoot;
 
     public static IOCore get() {
         return sIOCore;
     }
 
     
-    public void addRedirect(String origPath, String redirectPath) {
+    public synchronized void addRedirect(String origPath, String redirectPath) {
         if (TextUtils.isEmpty(origPath) || TextUtils.isEmpty(redirectPath) || mRedirectMap.get(origPath) != null)
             return;
         
-        mTrieTree.add(origPath);
         mRedirectMap.put(origPath, redirectPath);
+        mTrieTree.add(origPath);
         File redirectFile = new File(redirectPath);
         if (!redirectFile.exists()) {
             BzFileUtils.mkdirs(redirectPath);
         }
         NativeCore.addIORule(origPath, redirectPath);
-    }
-
-    public void addBlackRedirect(String path) {
-        if (TextUtils.isEmpty(path))
-            return;
-        sBlackTree.add(path);
     }
 
     public String redirectPath(String path) {
@@ -73,21 +60,9 @@ public class IOCore {
         if (inside(path, mInternalRoot) || inside(path, mExternalRoot)) {
             return path;
         }
-        // The legacy trie returns the shortest prefix (/sdcard). Media directories
-        // must be resolved first so Java and native IO use the same shared library.
-        for (Map.Entry<String, String> rule : mSharedMediaRedirects.entrySet()) {
-            if (path.equals(rule.getKey()) || path.startsWith(rule.getKey() + "/")) {
-                return rule.getValue() + path.substring(rule.getKey().length());
-            }
-        }
-        String search = sBlackTree.search(path);
-        if (!TextUtils.isEmpty(search))
-            return search;
-
-        
         String key = mTrieTree.search(path);
         if (!TextUtils.isEmpty(key))
-            path = path.replace(key, Objects.requireNonNull(mRedirectMap.get(key)));
+            path = Objects.requireNonNull(mRedirectMap.get(key)) + path.substring(key.length());
 
         return path;
     }
@@ -99,40 +74,16 @@ public class IOCore {
         return new File(redirectPath(pathStr));
     }
 
-    public String redirectPath(String path, Map<String, String> rule) {
-        if (TextUtils.isEmpty(path))
-            return path;
-        String relocated = relocateHistoricalPath(path);
-        if (!path.equals(relocated)) return relocated;
-
-        
-        String key = mTrieTree.search(path);
-        if (!TextUtils.isEmpty(key))
-            path = path.replace(key, Objects.requireNonNull(rule.get(key)));
-
-        return path;
-    }
-
-    public File redirectPath(File path, Map<String, String> rule) {
-        if (path == null)
-            return null;
-        String pathStr = path.getAbsolutePath();
-        return new File(redirectPath(pathStr, rule));
-    }
-
-    
-
     public void enableRedirect(Context context) {
         // OsStub can run while BEnvironment itself is initializing. Cache the finished
         // layout here rather than recursively asking BEnvironment from every IO call.
-        mInternalRoot = BEnvironment.getVirtualRoot();
-        mExternalRoot = BEnvironment.getExternalVirtualRoot();
+        mInternalRoot = BEnvironment.getVirtualRoot().getAbsolutePath();
+        mExternalRoot = BEnvironment.getExternalVirtualRoot().getAbsolutePath();
         mHistoricalRoots = BEnvironment.getLegacyRootMappings();
         Map<String, String> rule = new LinkedHashMap<>();
         // Preserve guest-stored absolute paths after the physical root move. These
         // exact, journaled root aliases must precede broad emulated-storage rules.
         rule.putAll(mHistoricalRoots);
-        Set<String> blackRule = new HashSet<>();
         String packageName = context.getPackageName();
 
         // Prepare and preserve legacy files before exposing the shared Download path.
@@ -168,9 +119,6 @@ public class IOCore {
                     for (String directory : new String[]{"DCIM", "Pictures", "Movies", "Download"}) {
                         String from = alias + "/" + directory;
                         String to = new File(sharedMedia, directory).getAbsolutePath();
-                        mSharedMediaRedirects.put(from, to);
-                        // Native relocation checks insertion order, so register these
-                        // before the broad per-user storage rule.
                         rule.put(from, to);
                     }
                 }
@@ -188,21 +136,18 @@ public class IOCore {
         for (String key : rule.keySet()) {
             get().addRedirect(key, rule.get(key));
         }
-        for (String s : blackRule) {
-            get().addBlackRedirect(s);
-        }
         NativeCore.enableIO();
     }
 
-    private static boolean inside(String path, File root) {
-        return root != null && (path.equals(root.getAbsolutePath())
-                || path.startsWith(root.getAbsolutePath() + File.separator));
+    private static boolean inside(String path, String root) {
+        return root != null && path.startsWith(root)
+                && (path.length() == root.length() || path.charAt(root.length()) == File.separatorChar);
     }
 
     private String relocateHistoricalPath(String path) {
         for (Map.Entry<String, String> entry : mHistoricalRoots.entrySet()) {
             String oldRoot = entry.getKey();
-            if (path.equals(oldRoot) || path.startsWith(oldRoot + File.separator)) {
+            if (inside(path, oldRoot)) {
                 return entry.getValue() + path.substring(oldRoot.length());
             }
         }

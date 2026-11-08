@@ -1,35 +1,23 @@
 package com.nexbox.core.utils;
 
-import java.util.LinkedList;
+import java.util.Arrays;
 import java.util.List;
 
-public class TrieTree {
+/** Path prefixes: readers allocate nothing; registration publishes new child arrays. */
+public final class TrieTree {
+    private static final TrieNode[] NO_CHILDREN = new TrieNode[0];
+    private final TrieNode root = new TrieNode('\0');
 
     
-    private final TrieNode root = new TrieNode();
+    private static final class TrieNode {
+        final char content;
+        volatile String word;
+        volatile TrieNode[] children = NO_CHILDREN;
 
-    
-    private static class TrieNode {
-        char content;
-        String word;
-        boolean isEnd = false; 
-        List<TrieNode> children = new LinkedList<>();
-
-        public TrieNode() {}
-
-        public TrieNode(char content, String word) {
+        TrieNode(char content) {
             this.content = content;
-            this.word    = word;
         }
 
-
-        @Override
-        public boolean equals(Object object) {
-            if (object instanceof TrieNode) {
-                return ((TrieNode) object).content == content;
-            }
-            return false;
-        }
 
         public TrieNode nextNode(char content) {
             for (TrieNode childNode : children) {
@@ -40,23 +28,21 @@ public class TrieTree {
         }
     }
 
-    public void add(String word) {
+    public synchronized void add(String word) {
         TrieNode current = root;
-        StringBuilder wordBuilder = new StringBuilder();
         for (int index = 0; index < word.length(); ++index) {
             char content = word.charAt(index);
-            wordBuilder.append(content);
-            TrieNode node = new TrieNode(content, wordBuilder.toString());
-            if (current.children.contains(node)) {
-                current = current.nextNode(content);
-            } else {
-                current.children.add(node);
-                current = node;
+            TrieNode child = current.nextNode(content);
+            if (child == null) {
+                child = new TrieNode(content);
+                TrieNode[] children = current.children;
+                TrieNode[] expanded = Arrays.copyOf(children, children.length + 1);
+                expanded[children.length] = child;
+                current.children = expanded;
             }
-
-            if (index == (word.length() - 1))
-                current.isEnd = true;
+            current = child;
         }
+        if (!word.isEmpty()) current.word = word;
     }
 
     public void addAll(List<String> words) {
@@ -65,20 +51,18 @@ public class TrieTree {
         }
     }
 
-    public String search(String word) {
+    public String search(String path) {
         TrieNode current = root;
-        for (int index = 0; index < word.length(); ++index) {
-            char content = word.charAt(index);
-
-            TrieNode node = new TrieNode(content, null);
-            if (current.children.contains(node))
-                current = current.nextNode(content);
-            else
-                return null;
-
-            if (current.isEnd)
-                return current.word;
+        String match = null;
+        for (int index = 0; index < path.length(); ++index) {
+            current = current.nextNode(path.charAt(index));
+            if (current == null) break;
+            String word = current.word;
+            if (word != null && (path.charAt(index) == '/' || index + 1 == path.length()
+                    || path.charAt(index + 1) == '/')) {
+                match = word;
+            }
         }
-        return null;
+        return match;
     }
 }

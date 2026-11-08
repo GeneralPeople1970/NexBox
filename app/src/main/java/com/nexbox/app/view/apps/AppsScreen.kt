@@ -287,7 +287,7 @@ fun AppsScreen(
                 if (syncSources) repo.syncHostSources()
                 UsersRepository.pruneEmptyUsers()
                 val userList = UsersRepository.users()
-                // scanUser() 会在安装/卸载后回收空分身，选中项可能已经不存在
+                // 安装/卸载后会回收空分身，选中项可能已经不存在
                 val effectiveUserId = if (userList.any { it.id == targetUserId }) {
                     targetUserId
                 } else {

@@ -35,9 +35,4 @@ public abstract class ClientConfiguration {
         return false;
     }
 
-    
-    public String getLogSenderChatId() {
-        // No automatic remote log destination. Sharing requires an explicit host/user action.
-        return null;
-    }
 }

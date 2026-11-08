@@ -9,10 +9,13 @@ class XposedModulePolicy private constructor() {
         @JvmStatic
         fun isCandidate(info: ApplicationInfo?): Boolean {
             if (info == null) return false
-            val metadata = info.metaData
-            return metadata != null && (metadata.containsKey("xposedmodule") || metadata.containsKey("xposedminversion"))
-                || ModuleMetadata.hasModernEntry(info.sourceDir)
+            return hasLegacyDeclaration(info) || ModuleMetadata.hasModernEntry(info.sourceDir)
         }
+
+        @JvmStatic
+        fun hasLegacyDeclaration(info: ApplicationInfo): Boolean = info.metaData?.let {
+            it.containsKey("xposedmodule") || it.containsKey("xposedminversion")
+        } == true
 
         /** Only an explicit static declaration can make a module (including itself) a target. */
         @JvmStatic

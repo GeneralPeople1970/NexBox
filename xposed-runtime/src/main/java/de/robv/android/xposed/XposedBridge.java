@@ -1,4 +1,4 @@
-/* NexBox implementation, API design derived from Xposed/XYNXposed (Apache-2.0).
+/* NexBox implementation, API design derived from Xposed (Apache-2.0) and XYNXposed (MIT).
  * Unlike the reference backend, original invocation never changes shared callbacks.
  */
 package de.robv.android.xposed;

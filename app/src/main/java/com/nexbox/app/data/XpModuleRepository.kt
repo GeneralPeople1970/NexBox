@@ -139,10 +139,18 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         return NexLog.trace(TAG, "scanHostModules", "") { operation ->
             com.nexbox.app.util.AppListPermission.requireHostAccess(context)
             return@trace pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            .filter { it.packageName != context.packageName && declaresModule(it) }
-            .map { info ->
+            .mapNotNull { info ->
+                if (info.packageName == context.packageName) return@mapNotNull null
+                val legacy = XposedModulePolicy.hasLegacyDeclaration(info)
+                var modern = false
+                val parsed = runCatching {
+                    ZipFile(info.sourceDir).use { archive ->
+                        modern = archive.getEntry(ModuleMetadata.MODERN_ENTRY) != null
+                        if (legacy || modern) ModuleMetadata.readArchive(archive) else null
+                    }
+                }
+                if (!legacy && !modern) return@mapNotNull null
                 val packageInfo = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
-                val parsed = runCatching { ModuleMetadata.read(info.sourceDir) }
                 val metadata = parsed.getOrNull()
                 val minimum = runCatching { if (metadata?.modern == true) metadata.minApi
                     else ModuleMetadata.legacyMinimum(info.metaData?.get("xposedminversion")) }
@@ -161,7 +169,7 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                     isEnabled = false,
                     supported = failure == null,
                     error = failure,
-                    modern = metadata?.modern ?: ModuleMetadata.hasModernEntry(info.sourceDir),
+                    modern = modern,
                     recommendedScope = metadata?.scope.orEmpty().toSet(),
                     staticScope = metadata?.staticScope ?: false,
                     iconKey = packageInfo?.let { AppIconLoader.key(info, null,
@@ -181,8 +189,9 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         UserIdentityResolver.validateTarget(owner)
         NexLog.trace(TAG, "saveModuleScope", "userId=$userId generation=${owner.createTime} module=$modulePackage enabled=$enabled targetCount=${targets.size}") { operation ->
             require(!enabled || targets.isNotEmpty()) { "Choose at least one target application." }
-            NexLog.i(TAG, "setModuleConfig u$userId $modulePackage enabled=$enabled scope=${targets.sorted()}")
-            check(manager.setModuleConfig(userId, modulePackage, enabled, targets.sorted(), owner.createTime)) {
+            val scope = targets.sorted()
+            NexLog.i(TAG) { "setModuleConfig u$userId $modulePackage enabled=$enabled scope=$scope" }
+            check(manager.setModuleConfig(userId, modulePackage, enabled, scope, owner.createTime)) {
                 "The module configuration could not be saved. Refresh and try again."
             }
         }
@@ -226,23 +235,33 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
         UserIdentityResolver.validateTarget(owner)
         return NexLog.trace(TAG, "importModuleDocument", "userId=${owner.userId} generation=${owner.createTime} source=document") { operation ->
             val staged = File.createTempFile("xp-import-", ".apk", context.cacheDir)
-            var bundle: File? = null
             try {
                 val stream = context.contentResolver.openInputStream(uri)
                     ?: throw IOException("Cannot open this document.")
                 stream.use { input -> staged.outputStream().use { input.copyTo(it) } }
                 val isApk = ZipFile(staged).use { it.getEntry("AndroidManifest.xml") != null }
-                val source = if (isApk) {
+                if (isApk) {
                     validateApk(staged)
-                    staged
                 } else {
                     // Extract only to an application-created temporary filename, never an archive path.
                     val base = File.createTempFile("xp-validate-", ".apk", context.cacheDir)
                     try {
                         ZipFile(staged).use { zip ->
-                            val entries = zip.entries().asSequence().filter { !it.isDirectory }.toList()
-                            val entry = entries.firstOrNull { it.name.substringAfterLast('/') == "base.apk" }
-                                ?: entries.firstOrNull { it.name.substringAfterLast('/') == "base-master.apk" }
+                            val entries = zip.entries()
+                            var baseEntry: ZipEntry? = null
+                            var fallback: ZipEntry? = null
+                            while (entries.hasMoreElements()) {
+                                val entry = entries.nextElement()
+                                if (entry.isDirectory) continue
+                                when (entry.name.substringAfterLast('/')) {
+                                    "base.apk" -> {
+                                        baseEntry = entry
+                                        break
+                                    }
+                                    "base-master.apk" -> if (fallback == null) fallback = entry
+                                }
+                            }
+                            val entry = baseEntry ?: fallback
                                 ?: throw IOException("The APKS archive does not contain a base APK.")
                             require(entry.size in 1..MAX_BASE_APK_BYTES) { "Invalid base APK size." }
                             zip.getInputStream(entry).use { input ->
@@ -263,15 +282,11 @@ class XpModuleRepository(private val context: Context = App.getContext()) : XpMo
                     } finally {
                         base.delete()
                     }
-                    File.createTempFile("xp-import-", ".apks", context.cacheDir).also {
-                        bundle = it
-                        staged.inputStream().use { input -> it.outputStream().use { output -> input.copyTo(output) } }
-                    }
                 }
-                return@trace install(source, owner)
+                // The core detects APK bundles by content, including when staged with an .apk suffix.
+                return@trace install(staged, owner)
             } finally {
                 staged.delete()
-                bundle?.delete()
             }
         }
     }

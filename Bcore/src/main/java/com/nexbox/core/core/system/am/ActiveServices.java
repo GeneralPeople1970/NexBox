@@ -2,9 +2,7 @@ package com.nexbox.core.core.system.am;
 
 import com.nexbox.core.utils.Slog;
 
-import android.app.ActivityManager;
 import android.content.ComponentName;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
@@ -13,6 +11,7 @@ import android.os.IBinder;
 import android.os.RemoteException;
 
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -274,30 +273,18 @@ public class ActiveServices {
         return mRunningTokens.get(token);
     }
 
-    public RunningServiceInfo getRunningServiceInfo(String callerPackage, int userId) {
-        ActivityManager manager = (ActivityManager)
-                NexBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
-        // Android still exposes this UID's own services. These host stub records supply the real
-        // RunningServiceInfo snapshot; our guest registry alone cannot replace that system state.
-        @SuppressWarnings("deprecation")
-        List<ActivityManager.RunningServiceInfo> runningServices = manager.getRunningServices(Integer.MAX_VALUE);
-        Map<Integer, ActivityManager.RunningServiceInfo> serviceInfoMap = new HashMap<>();
-        for (ActivityManager.RunningServiceInfo runningService : runningServices) {
-            serviceInfoMap.put(runningService.pid, runningService);
+    public RunningServiceInfo getRunningServiceInfo(String callerPackage, int userId, long userGeneration) {
+        Map<ComponentName, RunningServiceRecord> snapshot;
+        List<ServiceInfo> services = new ArrayList<>();
+        synchronized (this) {
+            snapshot = new HashMap<>(mRunningServiceRecords);
+            for (RunningServiceRecord record : snapshot.values()) services.add(new ServiceInfo(record.mServiceInfo));
         }
-
         RunningServiceInfo info = new RunningServiceInfo();
-        for (RunningServiceRecord value : mRunningServiceRecords.values()) {
-            ServiceInfo serviceInfo = value.mServiceInfo;
-            ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(callerPackage, serviceInfo.processName, userId);
-            if (processRecord == null)
-                continue;
-            ActivityManager.RunningServiceInfo runningServiceInfo = serviceInfoMap.get(processRecord.pid);
-            if (runningServiceInfo != null) {
-                runningServiceInfo.process = processRecord.processName;
-                runningServiceInfo.service = new ComponentName(serviceInfo.packageName, serviceInfo.name);
-                info.mRunningServiceInfoList.add(runningServiceInfo);
-            }
+        info.mRunningServiceInfoList = BProcessManagerService.get()
+                .getRunningServicesAsUser(callerPackage, userId, userGeneration, services);
+        synchronized (this) {
+            info.mRunningServiceInfoList.removeIf(service -> mRunningServiceRecords.get(service.service) != snapshot.get(service.service));
         }
         return info;
     }

@@ -2,11 +2,14 @@ package com.nexbox.core.core.system;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.ComponentName;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
@@ -15,6 +18,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -34,6 +38,7 @@ import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.core.system.xposed.BXposedManagerService;
+import com.nexbox.core.core.system.xposed.XposedCallerGuard;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.media.NexBoxMediaContract;
 import com.nexbox.core.proxy.ProxyContentProvider;
@@ -42,6 +47,7 @@ import com.nexbox.core.utils.BzFileUtils;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.utils.compat.ApplicationThreadCompat;
 import com.nexbox.core.utils.compat.BundleCompat;
+import com.nexbox.core.utils.compat.FrameworkMemberAccess;
 import com.nexbox.core.utils.provider.ProviderCall;
 
 
@@ -731,6 +737,145 @@ public class BProcessManagerService implements ISystemService {
         }
     }
 
+    public List<ActivityManager.RunningAppProcessInfo> getRunningAppProcessesAsUser(
+            String packageName, int userId, long userGeneration) {
+        ProcessQuery query = captureProcessQuery(packageName, userId, userGeneration);
+        BPackageManagerService packages = BPackageManagerService.get();
+        // System IPC must stay outside the package/user and process registry locks.
+        Map<Integer, ActivityManager.RunningAppProcessInfo> runningByPid = new HashMap<>();
+        for (ActivityManager.RunningAppProcessInfo process : readRunningHostProcesses()) {
+            if (process != null) runningByPid.put(process.pid, process);
+        }
+        List<ActivityManager.RunningAppProcessInfo> result = new ArrayList<>();
+        synchronized (packages.getLifecycleLock()) {
+            int hostUid = NexBoxCore.getHostUid();
+            synchronized (mProcessLock) {
+                requireProcessQueryCaller(packageName, userId, userGeneration, query.caller);
+                for (ProcessRecord record : query.processes) {
+                    if (record.userId != userId || record.userGeneration != userGeneration
+                            || !isCurrentProcessLocked(record) || !isLiveIdentityProcess(record, hostUid)) continue;
+                    ActivityManager.RunningAppProcessInfo running = runningByPid.get(record.pid);
+                    if (running == null || running.uid != record.uid
+                            || !ProxyManifest.getProcessName(record.bpid).equals(running.processName)) continue;
+                    ActivityManager.RunningAppProcessInfo info = copyRunningAppProcessInfo(running);
+                    info.processName = record.processName;
+                    // Match AppConfig/guest getuid; record.uid is the host transport UID.
+                    info.uid = record.buid;
+                    info.pkgList = record.hostedPackages.toArray(new String[0]);
+                    Arrays.sort(info.pkgList);
+                    // Host proxy bindings and dependencies do not describe guest components.
+                    info.importanceReasonCode = ActivityManager.RunningAppProcessInfo.REASON_UNKNOWN;
+                    info.importanceReasonPid = 0;
+                    info.importanceReasonComponent = null;
+                    result.add(info);
+                }
+            }
+        }
+        return result;
+    }
+
+    public List<ActivityManager.RunningServiceInfo> getRunningServicesAsUser(
+            String packageName, int userId, long userGeneration, List<ServiceInfo> services) {
+        ProcessQuery query = captureProcessQuery(packageName, userId, userGeneration);
+        Map<ComponentName, ActivityManager.RunningServiceInfo> runningByComponent = new HashMap<>();
+        for (ActivityManager.RunningServiceInfo service : readRunningHostServices()) {
+            if (service != null) runningByComponent.put(service.service, service);
+        }
+        List<ActivityManager.RunningServiceInfo> result = new ArrayList<>();
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            int hostUid = NexBoxCore.getHostUid();
+            synchronized (mProcessLock) {
+                requireProcessQueryCaller(packageName, userId, userGeneration, query.caller);
+                for (ProcessRecord record : query.processes) {
+                    if (record.userId != userId || record.userGeneration != userGeneration
+                            || !isCurrentProcessLocked(record) || !isLiveIdentityProcess(record, hostUid)) continue;
+                    ComponentName proxy = new ComponentName(NexBoxCore.getHostPkg(), ProxyManifest.getProxyService(record.bpid));
+                    ActivityManager.RunningServiceInfo running = runningByComponent.get(proxy);
+                    if (running == null || running.pid != record.pid || running.uid != record.uid
+                            || !ProxyManifest.getProcessName(record.bpid).equals(running.process)) continue;
+                    for (ServiceInfo service : services) {
+                        if (!record.processName.equals(service.processName)
+                                || !record.hostedPackages.contains(service.packageName)) continue;
+                        Parcel parcel = Parcel.obtain();
+                        try {
+                            running.writeToParcel(parcel, 0);
+                            parcel.setDataPosition(0);
+                            ActivityManager.RunningServiceInfo info = ActivityManager.RunningServiceInfo.CREATOR.createFromParcel(parcel);
+                            info.uid = record.buid;
+                            info.process = record.processName;
+                            info.service = new ComponentName(service.packageName, service.name);
+                            info.clientPackage = null;
+                            info.clientLabel = 0;
+                            result.add(info);
+                        } finally {
+                            parcel.recycle();
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static final class ProcessQuery {
+        final ProcessRecord caller;
+        final List<ProcessRecord> processes;
+
+        ProcessQuery(ProcessRecord caller, List<ProcessRecord> processes) {
+            this.caller = caller;
+            this.processes = processes;
+        }
+    }
+
+    private ProcessQuery captureProcessQuery(String packageName, int userId, long userGeneration) {
+        ProcessRecord caller = mLiveIdentityProcesses.get(Binder.getCallingPid());
+        if (caller == null) XposedCallerGuard.enforceHostManagerOrCore();
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            synchronized (mProcessLock) {
+                int appId = requireProcessQueryCaller(packageName, userId, userGeneration, caller);
+                Map<String, ProcessRecord> processes = appId < 0 ? null
+                        : mProcessMap.get(BUserHandle.getUid(userId, appId));
+                return new ProcessQuery(caller, processes == null ? Collections.emptyList() : new ArrayList<>(processes.values()));
+            }
+        }
+    }
+
+    // Caller holds the lifecycle lock followed by mProcessLock, before and after system IPC.
+    private int requireProcessQueryCaller(String packageName, int userId, long userGeneration, ProcessRecord caller) {
+        BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+        if (user == null || userGeneration <= 0L || user.createTime != userGeneration) {
+            throw new SecurityException("Process query user lifetime expired");
+        }
+        int appId = BPackageManagerService.get().getAppId(packageName);
+        if (caller != null && (Binder.getCallingUid() != NexBoxCore.getHostUid()
+                || mLiveIdentityProcesses.get(Binder.getCallingPid()) != caller
+                || !isLiveIdentityProcess(caller, NexBoxCore.getHostUid())
+                || caller.userId != userId || caller.userGeneration != userGeneration
+                || BUserHandle.getAppId(caller.buid) != appId)) {
+            throw new SecurityException("Process query package does not belong to the live caller");
+        }
+        return appId;
+    }
+
+    private static ActivityManager.RunningAppProcessInfo copyRunningAppProcessInfo(
+            ActivityManager.RunningAppProcessInfo source) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            source.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            ActivityManager.RunningAppProcessInfo result = ActivityManager.RunningAppProcessInfo.CREATOR.createFromParcel(parcel);
+            try {
+                FrameworkMemberAccess.Member.PROCESS_PACKAGE_DEPENDENCIES.writeIfPresent(result, null);
+                FrameworkMemberAccess.Member.PROCESS_REASON_IMPORTANCE.writeIfPresent(result, 0);
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Cannot normalize host process metadata", failure);
+            }
+            return result;
+        } finally {
+            parcel.recycle();
+        }
+    }
+
     public int getBUidByPidOrPackageName(int pid, String packageName) {
         ProcessRecord callingProcess = findProcessByPid(pid);
         if (callingProcess == null) {
@@ -972,14 +1117,31 @@ public class BProcessManagerService implements ISystemService {
     }
 
     private static List<ActivityManager.RunningAppProcessInfo> runningHostProcesses() {
+        List<ActivityManager.RunningAppProcessInfo> processes = readRunningHostProcesses();
+        if (processes.isEmpty()) throw new IllegalStateException("Cannot inspect container process lifetimes");
+        return processes;
+    }
+
+    private static List<ActivityManager.RunningAppProcessInfo> readRunningHostProcesses() {
         long identity = Binder.clearCallingIdentity();
         try {
             ActivityManager manager = (ActivityManager) NexBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
-            List<ActivityManager.RunningAppProcessInfo> processes = manager == null ? null : manager.getRunningAppProcesses();
-            if (processes == null || processes.isEmpty()) {
-                throw new IllegalStateException("Cannot inspect container process lifetimes");
-            }
-            return processes;
+            if (manager == null) throw new IllegalStateException("System activity service unavailable");
+            List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
+            return processes == null ? Collections.emptyList() : processes;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static List<ActivityManager.RunningServiceInfo> readRunningHostServices() {
+        long identity = Binder.clearCallingIdentity();
+        try {
+            ActivityManager manager = (ActivityManager) NexBoxCore.getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            if (manager == null) throw new IllegalStateException("System activity service unavailable");
+            List<ActivityManager.RunningServiceInfo> services = manager.getRunningServices(Integer.MAX_VALUE);
+            return services == null ? Collections.emptyList() : services;
         } finally {
             Binder.restoreCallingIdentity(identity);
         }

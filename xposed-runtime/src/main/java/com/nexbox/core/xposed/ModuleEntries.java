@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Strict bounded parser, independent of Android so malformed modules can be unit tested.
@@ -16,6 +17,8 @@ import java.util.List;
  * guest can load it" cannot drift apart.
  */
 public final class ModuleEntries {
+    private static final Pattern LINES = Pattern.compile("\\r?\\n");
+    private static final Pattern CLASS_NAME = Pattern.compile("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}]*(\\.[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}]*)+");
     private ModuleEntries() {}
 
     public static List<String> read(String apk) throws IOException {
@@ -39,7 +42,7 @@ public final class ModuleEntries {
         byte[] bytes = output.toByteArray();
         String text = new String(bytes, StandardCharsets.UTF_8);
         if (!text.isEmpty() && text.charAt(0) == '\uFEFF') text = text.substring(1);
-        for (String raw : text.split("\\r?\\n")) {
+        for (String raw : LINES.split(text)) {
             String line = raw.trim();
             // Several forks of the original loader accept a trailing comment; a whole-line
             // comment is just the case where the truncation leaves nothing behind.
@@ -48,7 +51,7 @@ public final class ModuleEntries {
             if (line.isEmpty()) continue;
             // A bare class name can never be resolved by Class.forName, so rejecting it here
             // reports the problem at inspection time instead of at load time.
-            if (!line.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}]*(\\.[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}]*)+"))
+            if (!CLASS_NAME.matcher(line).matches())
                 throw new IOException("Invalid " + entryName + " class name");
             result.add(line);
             if (result.size() > 256) throw new IOException("Too many module entry points");

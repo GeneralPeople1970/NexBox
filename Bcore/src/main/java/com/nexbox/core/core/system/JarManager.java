@@ -1,293 +1,112 @@
 package com.nexbox.core.core.system;
 
-import com.nexbox.core.utils.Slog;
-
-import android.content.Context;
-
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStream;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.env.BEnvironment;
-import com.nexbox.core.utils.BzFileUtils;
-import com.nexbox.core.utils.JarUtils;
+import com.nexbox.core.utils.Slog;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-public class JarManager {
+/** Prepares the single bundled, class-free DEX used by native cookie probing. */
+public final class JarManager {
     private static final String TAG = "JarManager";
-    
-    
-    private static final JarConfig.JarDefinition[] REQUIRED_JARS = JarConfig.getRequiredJars();
-    private static final int BUFFER_SIZE = JarUtils.getOptimalBufferSize();
-    private static final long MAX_RETRY_DELAY = JarConfig.MAX_RETRY_DELAY_MS;
-    
-    
-    private final ConcurrentHashMap<String, File> mJarCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, String> mJarHashes = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, JarConfig.JarDefinition> mJarDefinitions = new ConcurrentHashMap<>();
-    private final AtomicBoolean mIsInitialized = new AtomicBoolean(false);
-    private final AtomicBoolean mIsInitializing = new AtomicBoolean(false);
-    
-    private static volatile JarManager sInstance;
-    
+    private static final JarManager INSTANCE = new JarManager();
+    private final AtomicBoolean warming = new AtomicBoolean();
+    private volatile File emptyJar;
+    private int expectedSize;
+
+    private JarManager() { }
+
     public static JarManager getInstance() {
-        if (sInstance == null) {
-            synchronized (JarManager.class) {
-                if (sInstance == null) {
-                    sInstance = new JarManager();
-                }
-            }
-        }
-        return sInstance;
+        return INSTANCE;
     }
-    
-    private JarManager() {}
-    
-    
+
     public void initializeAsync() {
-        if (mIsInitialized.get() || mIsInitializing.getAndSet(true)) {
-            return;
-        }
-        
-        new Thread(() -> {
-            try {
-                initializeJarEnvironment();
-                mIsInitialized.set(true);
-                Slog.i(TAG, "JAR environment initialized successfully");
-            } catch (Exception e) {
-                Slog.e(TAG, "Failed to initialize JAR environment", e);
-            } finally {
-                mIsInitializing.set(false);
-            }
-        }, "JarManager-Init").start();
-    }
-    
-    
-    public void initializeSync() {
-        if (mIsInitialized.get()) {
-            return;
-        }
-        
+        if (emptyJar != null || !warming.compareAndSet(false, true)) return;
         try {
-            initializeJarEnvironment();
-            mIsInitialized.set(true);
-            Slog.i(TAG, "JAR environment initialized successfully");
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to initialize JAR environment", e);
-            throw new RuntimeException("JAR environment initialization failed", e);
-        }
-    }
-    
-    
-    public boolean isReady() {
-        return mIsInitialized.get();
-    }
-    
-    
-    public File getJarFile(String jarName) {
-        if (!mIsInitialized.get()) {
-            Slog.w(TAG, "JAR environment not initialized, attempting sync initialization");
-            initializeSync();
-        }
-        
-        File jarFile = mJarCache.get(jarName);
-        if (jarFile != null && jarFile.exists()) {
-            return jarFile;
-        }
-        
-        Slog.w(TAG, "JAR file not found in cache: " + jarName);
-        return null;
-    }
-    
-    
-    public File getEmptyJar() {
-        return getJarFile("empty.jar");
-    }
-    
-    
-    public File getJunitJar() {
-        return getJarFile("junit.jar");
-    }
-    
-    
-    private synchronized void initializeJarEnvironment() {
-        Context context = NexBoxCore.getContext();
-        if (context == null) {
-            throw new IllegalStateException("NexBoxCore context is null");
-        }
-        
-        Slog.d(TAG, "Starting JAR environment initialization");
-        
-        for (JarConfig.JarDefinition jarDef : REQUIRED_JARS) {
-            try {
-                processJarFile(context, jarDef);
-            } catch (Exception e) {
-                Slog.e(TAG, "Failed to process JAR file: " + jarDef.getAssetName(), e);
-                
-            }
-        }
-        
-        
-        verifyJarEnvironment();
-    }
-    
-    
-    private void processJarFile(Context context, JarConfig.JarDefinition jarDef) throws IOException {
-        String jarName = jarDef.getAssetName();
-        Slog.d(TAG, "Processing JAR file: " + jarName + " (" + jarDef.getDescription() + ")");
-        
-        
-        mJarDefinitions.put(jarName, jarDef);
-        
-        
-        File targetFile = getTargetFile(jarDef);
-        if (targetFile == null) {
-            throw new IOException("Invalid JAR definition: " + jarName);
-        }
-        
-        
-        if (targetFile.exists() && isFileValid(targetFile, jarDef)) {
-            Slog.d(TAG, "JAR file already exists and is valid: " + jarName);
-            mJarCache.put(jarName, targetFile);
-            return;
-        }
-        
-        
-        copyJarFromAssets(context, jarDef, targetFile);
-        
-        
-        if (!isFileValid(targetFile, jarDef)) {
-            throw new IOException("JAR file verification failed: " + jarName);
-        }
-        
-        mJarCache.put(jarName, targetFile);
-        Slog.d(TAG, "Successfully processed JAR file: " + jarName);
-    }
-    
-    
-    private File getTargetFile(JarConfig.JarDefinition jarDef) {
-        return new File(BEnvironment.getCacheDir(), jarDef.getFileName());
-    }
-    
-    
-    private void copyJarFromAssets(Context context, JarConfig.JarDefinition jarDef, File targetFile) throws IOException {
-        String jarName = jarDef.getAssetName();
-        InputStream inputStream = null;
-        try {
-            
-            inputStream = context.getAssets().open(jarName);
-            if (inputStream == null) {
-                throw new IOException("Asset not found: " + jarName);
-            }
-            
-            
-            File targetDir = targetFile.getParentFile();
-            if (!targetDir.exists() && !targetDir.mkdirs()) {
-                throw new IOException("Failed to create target directory: " + targetDir);
-            }
-            
-            
-            JarUtils.copyFileWithProgress(inputStream, targetFile, jarName);
-            
-        } finally {
-            if (inputStream != null) {
+            new Thread(() -> {
                 try {
-                    inputStream.close();
-                } catch (IOException e) {
-                    Slog.w(TAG, "Failed to close input stream for: " + jarName, e);
+                    getEmptyJar();
+                } catch (RuntimeException failure) {
+                    Slog.e(TAG, "action=prepareEmptyDex stage=failed", failure);
+                } finally {
+                    warming.set(false);
                 }
-            }
+            }, "JarManager-Init").start();
+        } catch (RuntimeException | Error failure) {
+            warming.set(false);
+            throw failure;
         }
     }
-    
 
-    
-    
-    private boolean isFileValid(File file, JarConfig.JarDefinition jarDef) {
-        if (!file.exists()) {
-            Slog.w(TAG, "File does not exist: " + file);
-            return false;
-        }
-        
-        if (file.length() == 0) {
-            Slog.w(TAG, "File is empty: " + file);
-            return false;
-        }
-        
-        
-        if (!JarConfig.validateFile(file, jarDef)) {
-            Slog.w(TAG, "File validation failed for " + jarDef.getAssetName() +
-                      " (size: " + file.length() + ", min: " + jarDef.getMinSize() + ")");
-            return false;
-        }
-        
-        
-        if (JarConfig.ENABLE_FILE_HASHING) {
-            String fileHash = JarUtils.calculateFileHash(file);
-            if (fileHash != null) {
-                mJarHashes.put(jarDef.getAssetName(), fileHash);
+    public synchronized File getEmptyJar() {
+        if (isUsable(emptyJar, expectedSize)) return emptyJar;
+        emptyJar = null;
+        File target = BEnvironment.EMPTY_JAR;
+        try {
+            byte[] expected;
+            try (InputStream input = NexBoxCore.getContext().getAssets().open("empty.jar");
+                 ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+                expected = bytes.toByteArray();
             }
+            if (expected.length < 100) throw new IOException("The bundled empty DEX is incomplete");
+            boolean reused = matches(target, expected);
+            if (!reused) publish(target, expected);
+            if (!isUsable(target, expected.length)) throw new IOException("The empty DEX is unavailable or writable");
+            expectedSize = expected.length;
+            emptyJar = target;
+            Slog.iLazy(TAG, () -> "action=prepareEmptyDex stage=ready reused=" + reused);
+            return target;
+        } catch (IOException failure) {
+            throw new IllegalStateException("Could not prepare the empty DEX", failure);
         }
-        
-        return true;
     }
-    
 
-    
-    
-    private void verifyJarEnvironment() {
-        boolean allValid = true;
-        
-        for (JarConfig.JarDefinition jarDef : REQUIRED_JARS) {
-            String jarName = jarDef.getAssetName();
-            File jarFile = mJarCache.get(jarName);
-            if (jarFile == null || !jarFile.exists()) {
-                if (jarDef.isRequired()) {
-                    Slog.e(TAG, "Required JAR file missing: " + jarName);
-                    allValid = false;
-                } else {
-                    Slog.w(TAG, "Optional JAR file missing: " + jarName);
-                }
+    private static boolean isUsable(File file, int size) {
+        return file != null && file.isFile() && file.length() == size && file.canRead() && !file.canWrite();
+    }
+
+    private static boolean matches(File file, byte[] expected) {
+        if (!isUsable(file, expected.length)) return false;
+        try (FileInputStream input = new FileInputStream(file)) {
+            byte[] actual = new byte[expected.length];
+            int offset = 0;
+            while (offset < actual.length) {
+                int count = input.read(actual, offset, actual.length - offset);
+                if (count < 0) return false;
+                offset += count;
             }
-        }
-        
-        if (!allValid) {
-            throw new IllegalStateException("Required JAR environment is incomplete");
-        } else {
-            Slog.i(TAG, "JAR environment verification passed");
+            return input.read() == -1 && Arrays.equals(actual, expected);
+        } catch (IOException failure) {
+            return false;
         }
     }
-    
-    
-    public void clearCache() {
-        mJarCache.clear();
-        mJarHashes.clear();
-        mJarDefinitions.clear();
-        Slog.d(TAG, "JAR cache cleared");
-    }
-    
-    
-    public String getCacheStats() {
-        return String.format("JAR Cache Stats - Files: %d, Hashes: %d, Definitions: %d, Initialized: %s", 
-                mJarCache.size(), mJarHashes.size(), mJarDefinitions.size(), mIsInitialized.get());
-    }
-    
-    
-    public String getJarInfo(String jarName) {
-        File jarFile = mJarCache.get(jarName);
-        JarConfig.JarDefinition jarDef = mJarDefinitions.get(jarName);
-        String hash = mJarHashes.get(jarName);
-        
-        if (jarFile == null || jarDef == null) {
-            return "JAR not found: " + jarName;
+
+    private static void publish(File target, byte[] expected) throws IOException {
+        File directory = target.getParentFile();
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+            throw new IOException("Could not create the empty DEX cache directory");
         }
-        
-        return String.format("JAR: %s, Size: %d bytes, Hash: %s, Required: %s", 
-                jarName, jarFile.length(), 
-                hash != null ? hash.substring(0, Math.min(8, hash.length())) + "..." : "N/A",
-                jarDef.isRequired());
+        File staged = File.createTempFile("empty-dex-", ".tmp", directory);
+        try {
+            try (FileOutputStream output = new FileOutputStream(staged)) {
+                // Android requires read-only code paths. The already-open FD can finish writing.
+                if (!staged.setReadOnly()) throw new IOException("Could not make the empty DEX read-only");
+                output.write(expected);
+            }
+            // Concurrent processes publish identical bytes; readers never see a partial file.
+            if (!staged.renameTo(target)) throw new IOException("Could not publish the empty DEX");
+        } finally {
+            if (staged.exists() && !staged.delete()) Slog.w(TAG, "action=prepareEmptyDex stage=cleanupFailed");
+        }
     }
 }

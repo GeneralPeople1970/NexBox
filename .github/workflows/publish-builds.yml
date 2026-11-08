@@ -80,18 +80,16 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          export NEXBOX_KEYSTORE_PATH="$RUNNER_TEMP/nexbox-signing.p12"
-          trap 'rm -f -- "$NEXBOX_KEYSTORE_PATH"' EXIT
           for variable in NEXBOX_KEYSTORE_BASE64 NEXBOX_KEYSTORE_PASSWORD NEXBOX_KEY_ALIAS NEXBOX_KEY_PASSWORD; do
             if [[ -z "${!variable}" ]]; then
               printf '::error::Missing signing secret: %s\n' "$variable"
               exit 1
             fi
           done
-          if [[ -e "$NEXBOX_KEYSTORE_PATH" || -L "$NEXBOX_KEYSTORE_PATH" ]]; then
-            echo '::error::Refusing to reuse an existing signing-key file.'
-            exit 1
-          fi
+          NEXBOX_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/nexbox-signing.XXXXXX.p12")"
+          export NEXBOX_KEYSTORE_PATH
+          trap 'rm -f -- "$NEXBOX_KEYSTORE_PATH"' EXIT
+          printf 'NEXBOX_TEMP_KEYSTORE_PATH=%s\n' "$NEXBOX_KEYSTORE_PATH" >> "$GITHUB_ENV"
           printf '%s' "$NEXBOX_KEYSTORE_BASE64" | base64 --decode > "$NEXBOX_KEYSTORE_PATH"
           unset NEXBOX_KEYSTORE_BASE64
           if [[ ! -s "$NEXBOX_KEYSTORE_PATH" ]]; then
@@ -109,7 +107,9 @@ jobs:
         if: ${{ always() }}
         run: |
           set -euo pipefail
-          rm -f -- "$RUNNER_TEMP/nexbox-signing.p12"
+          if [[ -n "${NEXBOX_TEMP_KEYSTORE_PATH:-}" ]]; then
+            rm -f -- "$NEXBOX_TEMP_KEYSTORE_PATH"
+          fi
 
       - name: Verify APK signatures against the pinned signing certificate
         id: signing

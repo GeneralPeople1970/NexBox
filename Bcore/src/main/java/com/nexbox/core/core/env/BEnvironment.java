@@ -27,8 +27,7 @@ public class BEnvironment {
 
     public static Map<String, String> getLegacyRootMappings() { return STORAGE.historicalRoots(); }
 
-    public static File JUNIT_JAR = new File(getCacheDir(), "junit.apk");
-    public static File EMPTY_JAR = new File(getCacheDir(), "empty.apk");
+    public static final File EMPTY_JAR = new File(getCacheDir(), "empty.apk");
 
     public static void load() {
         BzFileUtils.mkdirs(sVirtualRoot);

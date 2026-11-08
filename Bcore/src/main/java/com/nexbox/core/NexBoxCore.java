@@ -73,13 +73,9 @@ import com.nexbox.core.utils.BzFileUtils;
 import com.nexbox.core.utils.NexBoxIpcKeys;
 import com.nexbox.core.utils.ShellUtils;
 import com.nexbox.core.utils.Slog;
-import com.nexbox.core.utils.SimpleCrashFix;
 import com.nexbox.core.utils.compat.BundleCompat;
 
 import com.nexbox.core.utils.provider.ProviderCall;
-import com.nexbox.core.utils.StackTraceFilter;
-import com.nexbox.core.utils.SocialMediaAppCrashPrevention;
-import com.nexbox.core.utils.DexCrashPrevention;
 import com.nexbox.core.utils.CrashMonitor;
 import com.nexbox.core.utils.StoragePermissionHelper;
 
@@ -107,22 +103,10 @@ public class NexBoxCore extends ClientConfiguration {
     
     static {
         try {
-            
-            SimpleCrashFix.installSimpleFix();
-            Slog.d(TAG, "Simple crash fix installed at class loading time");
-            
-            // Keep original crash frames and the platform's terminal exception handler.
-            
-            SocialMediaAppCrashPrevention.initialize();
-            Slog.d(TAG, "Social media app crash prevention initialized at class loading time");
-            
-            DexCrashPrevention.initialize();
-            Slog.d(TAG, "DEX crash prevention initialized at class loading time");
-            
             CrashMonitor.initialize();
-            Slog.d(TAG, "Comprehensive crash monitoring initialized at class loading time");
+            Slog.d(TAG, "Crash monitoring initialized at class loading time");
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to install simple crash fix or stack trace filter at class loading: " + e.getMessage(), e);
+            Slog.w(TAG, "Failed to initialize crash monitoring", e);
         }
     }
     private ProcessType mProcessType;
@@ -398,7 +382,6 @@ public class NexBoxCore extends ClientConfiguration {
             Slog.w(TAG, "Failed to set essential properties: " + e.getMessage(), e);
         }
 
-        installSystemHooks();
         initNotificationManager();
         if (NexBoxCore.get().isGuestProcess()) {
             BEnvironment.load();
@@ -413,7 +396,6 @@ public class NexBoxCore extends ClientConfiguration {
     }
 
     public void doCreate() {
-        installSystemHooks();
         long startTime = SystemClock.elapsedRealtime();
         if (isMainProcess()) {
             requestServiceInitialization();
@@ -1054,16 +1036,6 @@ public class NexBoxCore extends ClientConfiguration {
             BActivityThread.ensureActivityContext(activity);
         } catch (Exception e) {
             Slog.w(TAG, "BActivityThread.ensureActivityContext() failed", e);
-        }
-    }
-    
-    
-    public static void installSystemHooks() {
-        try {
-            SimpleCrashFix.installSimpleFix();
-            Slog.d(TAG, "System hooks installed successfully");
-        } catch (Exception e) {
-            Slog.e(TAG, "Failed to install system hooks", e);
         }
     }
     
