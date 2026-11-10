@@ -110,9 +110,14 @@ def prepare() -> None:
     tag = f"v{version}"
     command("git", "check-ref-format", f"refs/tags/{tag}")
     repository = environment("GITHUB_REPOSITORY")
-    if release_for_tag(repository, tag) is not None or remote_tag(repository, tag) is not None:
-        raise ValueError(f"{tag} already exists; use a new project version. "
-                         "To resume this run's draft, rerun only the failed publish job.")
+    if release_for_tag(repository, tag) is not None:
+        raise ValueError(f"{tag} already has a Release; increment versionName and versionCode in build.gradle, "
+                         "then start a new manual run from updated main. "
+                         "To resume a matching draft from this run, rerun only the failed publish job.")
+    if remote_tag(repository, tag) is not None:
+        raise ValueError(f"{tag} already exists as a Git tag; deleting a Release does not delete its tag. "
+                         "Increment versionName and versionCode in build.gradle, "
+                         "then start a new manual run from updated main. Existing tags are not overwritten.")
     output(version=version)
 
 
