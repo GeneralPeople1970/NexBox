@@ -70,10 +70,6 @@ final class ActivityManagerBroadcastCallPolicy {
         return true;
     }
 
-    static boolean rejectGuestResultReceiver(boolean guestProcess, Object resultReceiver) {
-        return guestProcess && resultReceiver != null;
-    }
-
     private static boolean matches(String[] actual, String... expected) {
         if (actual == null || actual.length != expected.length) return false;
         for (int index = 0; index < actual.length; index++) {
@@ -143,6 +139,12 @@ final class ActivityManagerBroadcastCallPolicy {
         int resultReceiverIndex() {
             return resultReceiverIndex;
         }
+
+        int resultCodeIndex() { return resultReceiverIndex + 1; }
+
+        int resultDataIndex() { return resultReceiverIndex + 2; }
+
+        int resultExtrasIndex() { return resultReceiverIndex + 3; }
 
         int requiredPermissionsIndex() {
             return requiredPermissionsIndex;

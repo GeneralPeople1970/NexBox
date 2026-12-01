@@ -9,7 +9,6 @@ public final class SettingsProviderCallPolicy {
     private static final String PROVIDER = "android.content.IContentProvider";
     private static final String BUNDLE = "android.os.Bundle";
     private static final String SETTINGS_SECURE_ANDROID_ID = "android_id";
-    private static final String GET_GLOBAL = "GET_global";
     private static final String LIST_CONFIG = "LIST_config";
     private static final String CONFIG_PREFIX = "_prefix";
     private static final String CONFIG_TRACK_GENERATION = "_track_generation";
@@ -48,14 +47,29 @@ public final class SettingsProviderCallPolicy {
         int methodIndex = layout.callMethod;
         int settingIndex = methodIndex + 1;
         if (methodIndex < 0 || settingIndex >= arguments.length - 1
+                || layout.authority >= 0 && !"settings".equals(arguments[layout.authority])
                 || !(arguments[settingIndex] instanceof String)) {
             return false;
         }
         String setting = (String) arguments[settingIndex];
         String operation = arguments[methodIndex] instanceof String ? (String) arguments[methodIndex] : "";
-        return GET_GLOBAL.equals(operation) && isFrameworkGlobalKey(setting)
-                || "GET_secure".equals(operation) && isSecretDisplayKey(setting)
-                || "GET_system".equals(operation) && "show_password".equals(setting);
+        return operation.startsWith("GET_")
+                && frameworkSettingCapability(operation.substring(4), setting) != null;
+    }
+
+    /** Finite read capabilities shared by provider reads, registration and callback filtering. */
+    public static String frameworkSettingCapability(String table, String key) {
+        if ("global".equals(table) && isFrameworkGlobalKey(key)) return "framework_ui";
+        if ("secure".equals(table) && isSecretDisplayKey(key)
+                || "system".equals(table) && "show_password".equals(key)) return "password_display";
+        // Chromium StylusWritingSettingsState; DEFAULT_INPUT_METHOD is the @Readable current
+        // selection, never the enabled list, subtype history, device IME or text being entered.
+        if ("secure".equals(table) && "default_input_method".equals(key)) return "input_method_selection";
+        if ("system".equals(table) && "direct_writing".equals(key)) return "input_direct_writing";
+        // Chromium uses global below API34 and secure from API34 onward.
+        if (("secure".equals(table) || "global".equals(table))
+                && "stylus_handwriting_enabled".equals(key)) return "input_handwriting";
+        return null;
     }
 
     private static boolean isFrameworkGlobalKey(String setting) {
@@ -108,21 +122,81 @@ public final class SettingsProviderCallPolicy {
 
     private static boolean isCanonicalSettingsUri(android.net.Uri uri) {
         return uri != null && "content".equals(uri.getScheme()) && "settings".equals(uri.getAuthority())
+                && "settings".equals(uri.getEncodedAuthority()) && uri.isHierarchical()
                 && uri.getQuery() == null && uri.getFragment() == null
-                && java.util.Objects.equals(uri.getEncodedPath(), uri.getPath());
+                && java.util.Objects.equals(uri.getEncodedPath(), uri.getPath())
+                && ("/" + String.join("/", uri.getPathSegments())).equals(uri.getPath());
     }
 
     /** Read-only observer routes share the same finite framework settings surface. */
     public static boolean isFrameworkObserverRead(android.net.Uri uri) {
-        if (!isCanonicalSettingsUri(uri)) return false;
+        return frameworkObserverCapability(uri) != null;
+    }
+
+    public static String frameworkObserverCapability(android.net.Uri uri) {
+        if (!isCanonicalSettingsUri(uri)) return null;
         java.util.List<String> path = uri.getPathSegments();
-        if (path.size() != 2) return false;
+        if (path.size() != 2) return null;
         String table = path.get(0);
         String key = path.get(1);
-        return "global".equals(table) && isFrameworkGlobalKey(key)
-                || "secure".equals(table) && isSecretDisplayKey(key)
-                || "system".equals(table) && "show_password".equals(key)
-                || "config".equals(table) && isPublicFrameworkConfigPrefix(key + "/");
+        return "config".equals(table) && isPublicFrameworkConfigPrefix(key + "/")
+                ? "framework_config" : frameworkSettingCapability(table, key);
+    }
+
+    public static boolean isFrameworkObserverChange(android.net.Uri observed, android.net.Uri changed) {
+        if (!isFrameworkObserverRead(observed) || !isCanonicalSettingsUri(changed)) return false;
+        if (!"config".equals(observed.getPathSegments().get(0))) return observed.equals(changed);
+        java.util.List<String> path = changed.getPathSegments();
+        return path.size() >= 2 && "config".equals(path.get(0))
+                && observed.getPathSegments().get(1).equals(path.get(1));
+    }
+
+    /** Diagnostics use fixed capability names, never arbitrary authorities, paths or keys. */
+    public static String observerDiagnosticCapability(android.net.Uri uri) {
+        if (isLocalAccessibilityObserver(uri)) return "local_accessibility";
+        String capability = frameworkObserverCapability(uri);
+        if (capability != null) return capability;
+        return uri != null && "settings".equals(uri.getAuthority())
+                ? "unsupported_settings" : "other_content";
+    }
+
+    @SuppressWarnings("deprecation")
+    public static Bundle frameworkReadExtras(Bundle extras, int guestUser, int hostUser) {
+        if (extras != null) {
+            if (extras.size() > 2) throw new SecurityException("Unsupported framework setting read extras");
+            for (String key : extras.keySet()) {
+                Object value = extras.get(key);
+                if ("_user".equals(key)) {
+                    if (!(value instanceof Integer) || !isCurrentUserAlias((Integer) value, guestUser, hostUser)) {
+                        throw new SecurityException("Framework setting read belongs to another user");
+                    }
+                } else if (!"_track_generation".equals(key) || value != null) {
+                    throw new SecurityException("Unsupported framework setting read extras");
+                }
+            }
+        }
+        Bundle mapped = new Bundle();
+        mapped.putInt("_user", hostUser);
+        // Do not request shared Settings generation memory for a single permitted key.
+        return mapped;
+    }
+
+    static boolean isCurrentUserAlias(int requested, int guestUser, int hostUser) {
+        return requested == guestUser || requested == hostUser || requested == -2;
+    }
+
+    @SuppressWarnings("deprecation")
+    public static Bundle frameworkReadResult(Bundle systemResult) {
+        if (systemResult == null || !systemResult.containsKey("value")) {
+            throw new IllegalStateException("Framework setting provider returned no value result");
+        }
+        Object value = systemResult.get("value");
+        if (value != null && !(value instanceof String)) {
+            throw new IllegalStateException("Unsupported framework setting value type");
+        }
+        Bundle result = new Bundle();
+        result.putString("value", (String) value);
+        return result;
     }
 
     static boolean isFrameworkUiRead(String authority, Method method, Object[] arguments) {

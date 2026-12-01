@@ -85,4 +85,14 @@ interface IBActivityManagerService {
     void validateScreenCaptureActivity(IBinder token);
     // Clipboard reads must distinguish a resumed guest task from other processes sharing host UID.
     boolean hasCurrentGuestTopResumedActivity();
+    // Clipboard state and listener ownership are derived from the live Binder caller.
+    Bundle clipboardOperation(String operation, in Bundle request);
+    // Authorizes virtual service tokens and returns scoped FGS notification/commit receipts.
+    Bundle foregroundServiceOperation(String operation, in Bundle request);
+    // Final callbacks use a separate delivery Binder; framework application-thread tokens never leave the guest.
+    int broadcastIntent(in Intent intent, String resolvedType, in String[] permissions,
+        in String[] excludedPermissions, in String[] excludedPackages, in PendingResultData initialResult,
+        IBinder resultReceiver, int userId);
+    // Rechecked on the original Handler so expired or withdrawn queued callbacks do not run.
+    boolean isBroadcastDeliveryCurrent(IBinder token, String deliveryId, long generation);
 }

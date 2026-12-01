@@ -40,8 +40,15 @@ public final class GuestPendingIntentInfo {
                 || !(Proxy.getInvocationHandler(service) instanceof IActivityManagerProxy)) {
             throw new IllegalStateException("Guest ActivityManager information proxy is unavailable");
         }
-        Method infoMethod = activityManagerInterface.getMethod(
-                "getInfoForIntentSender", intentSenderInterface);
+        Method infoMethod;
+        try {
+            infoMethod = activityManagerInterface.getMethod("getInfoForIntentSender", intentSenderInterface);
+            infoMethod.setAccessible(true);
+        } catch (NoSuchMethodException | RuntimeException hidden) {
+            infoMethod = HiddenApiBypass.getDeclaredMethod(activityManagerInterface,
+                    "getInfoForIntentSender", intentSenderInterface);
+        }
+        infoMethod.setAccessible(true);
         if (!"android.app.ActivityManager$PendingIntentInfo".equals(
                 infoMethod.getReturnType().getName())) {
             throw new IllegalStateException("Unexpected PendingIntent information result type");
@@ -54,6 +61,13 @@ public final class GuestPendingIntentInfo {
         }
         if (info == null || !infoMethod.getReturnType().isInstance(info)) {
             throw new IllegalStateException("PendingIntent type metadata is unavailable");
+        }
+        Object creator = accessor(info.getClass(), "getCreatorPackage").invoke(info);
+        Object creatorUid = accessor(info.getClass(), "getCreatorUid").invoke(info);
+        if (!(creator instanceof String) || !(creatorUid instanceof Integer)
+                || !PendingIntentCancellationPolicy.isClearlyExternalCreator(NexBoxCore.getHostPkg(),
+                        NexBoxCore.getHostUid(), (String) creator, (Integer) creatorUid)) {
+            throw new SecurityException("Unregistered host PendingIntent cannot be sent by a guest");
         }
         Object type = accessor(info.getClass(), "getIntentSenderType").invoke(info);
         if (!(type instanceof Integer)) {
@@ -121,7 +135,7 @@ public final class GuestPendingIntentInfo {
         Bundle info = service.pendingIntentOperation("info", request);
         if (info == null) throw new IllegalStateException("Missing PendingIntent information classification");
         String classification = info.getString("classification");
-        if ("virtual".equals(classification)) {
+        if ("virtual".equals(classification) || "cancelled_virtual".equals(classification)) {
             if (info.getString("package") == null || !info.containsKey("uid")
                     || !info.containsKey("type") || !info.containsKey("immutable")) {
                 throw new IllegalStateException("Incomplete virtual PendingIntent metadata");
@@ -137,7 +151,7 @@ public final class GuestPendingIntentInfo {
             }
             Object result = constructor.newInstance(info.getString("package"), info.getInt("uid"),
                     info.getBoolean("immutable"), info.getInt("type"));
-            observed("virtual");
+            observed(classification);
             return result;
         }
         if ("cross_user_virtual".equals(classification) || "stale_virtual".equals(classification)) {
@@ -184,8 +198,11 @@ public final class GuestPendingIntentInfo {
 
     private static Method accessor(Class<?> owner, String name) throws ReflectiveOperationException {
         Method method;
-        try { method = owner.getDeclaredMethod(name); }
-        catch (NoSuchMethodException | SecurityException ordinaryFailure) {
+        try {
+            method = owner.getDeclaredMethod(name);
+            method.setAccessible(true);
+            return method;
+        } catch (NoSuchMethodException | RuntimeException ordinaryFailure) {
             method = HiddenApiBypass.getDeclaredMethod(owner, name);
         }
         method.setAccessible(true);

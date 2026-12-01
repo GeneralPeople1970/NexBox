@@ -128,6 +128,30 @@ public class BActivityManager extends CoreServiceManager<IBActivityManagerServic
         }
     }
 
+    public Bundle clipboardOperation(String operation, Bundle request) {
+        IBActivityManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Virtual clipboard unavailable");
+        try {
+            Bundle result = service.clipboardOperation(operation, request);
+            if (result == null) throw new IllegalStateException("Virtual clipboard returned no receipt");
+            return result;
+        } catch (RemoteException failure) {
+            throw new IllegalStateException("Virtual clipboard operation was not confirmed", failure);
+        }
+    }
+
+    public Bundle foregroundServiceOperation(String operation, Bundle request) {
+        IBActivityManagerService service = getService();
+        if (service == null) throw new IllegalStateException("Virtual foreground service unavailable");
+        try {
+            Bundle result = service.foregroundServiceOperation(operation, request);
+            if (result == null) throw new IllegalStateException("Foreground service returned no receipt");
+            return result;
+        } catch (RemoteException failure) {
+            throw new IllegalStateException("Foreground service operation was not confirmed", failure);
+        }
+    }
+
     public void startActivity(Intent intent, int userId) {
         IBActivityManagerService service = getService();
         if (service == null) throw new IllegalStateException("Virtual activity service unavailable");

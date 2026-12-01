@@ -43,6 +43,12 @@ final class PendingIntentRegistryPolicy {
                 && callerGeneration > 0L && callerGeneration == ownerGeneration;
     }
 
+    static boolean maySendCancelled(String callerPackage, int callerUserId, long callerGeneration,
+            String ownerPackage, int ownerUserId, long ownerGeneration, boolean cancellationConfirmed) {
+        return cancellationConfirmed && matchesVirtualOwner(callerPackage, callerUserId, callerGeneration,
+                ownerPackage, ownerUserId, ownerGeneration);
+    }
+
     static boolean matchesMetadataLifetime(int callerUserId, long callerGeneration, int requestedUserId,
             int ownerUserId, long ownerGeneration) {
         return callerUserId >= 0 && callerUserId == requestedUserId && callerUserId == ownerUserId

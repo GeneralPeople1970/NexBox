@@ -14,7 +14,6 @@ import black.android.content.BRContentResolver;
 import black.android.os.BRServiceManager;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
-import com.nexbox.core.core.system.am.IBActivityManagerService;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
@@ -94,7 +93,7 @@ public final class ContentServiceStub extends BinderInvocationStub {
             try { return method.invoke(getBase(), args); }
             catch (InvocationTargetException failure) { throw failure.getCause(); }
         }
-        Bundle request = new Bundle();
+        Bundle request = VirtualContentClient.request();
         String action;
         if ("unregisterContentObserver".equals(name) && matches(method, OBSERVER)) {
             if (args == null || args.length != 1 || !(args[0] instanceof IInterface)) throw new IllegalArgumentException("Invalid observer");
@@ -121,9 +120,7 @@ public final class ContentServiceStub extends BinderInvocationStub {
             request.putBoolean("selfNotifications", (Boolean) args[2]);
             request.putInt("flags", (Integer) args[3]);
         } else throw new UnsupportedOperationException("Unsupported content observer signature: " + name);
-        IBActivityManagerService service = NexBoxCore.getBActivityManager().getService();
-        if (service == null) throw new IllegalStateException("Virtual content observer service unavailable");
-        service.contentObserverOperation(action, request);
+        VirtualContentClient.call(action, request);
         return null;
     }
 

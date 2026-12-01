@@ -214,7 +214,7 @@ public class ActivityManagerCommonProxy {
                     GuestIntentSenderDispatchPolicy.classify(classification, senderType, false);
             if (!GuestIntentSenderDispatchPolicy.isAllowed(dispatchDecision)) {
                 String reason = senderType == 5
-                        ? "guest_foreground_service_lifecycle_unsupported"
+                        ? "guest_foreground_pending_intent_unsupported"
                         : dispatchDecision
                         == GuestIntentSenderDispatchPolicy.Decision.REJECT_UNREGISTERED_NON_ACTIVITY
                         ? "guest_unregistered_intent_sender_not_activity"
@@ -251,6 +251,19 @@ public class ActivityManagerCommonProxy {
 
     @ProxyMethod("sendIntentSender")
     public static class SendIntentSender extends MethodHook {
+        private static long logWindow;
+        private static int logCount;
+
+        private static void logSend(java.util.function.Supplier<String> message) {
+            if (!Slog.isLoggable("PendingIntent", android.util.Log.DEBUG)) return;
+            synchronized (SendIntentSender.class) {
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - logWindow >= 60_000) { logWindow = now; logCount = 0; }
+                if (logCount++ >= 60) return;
+            }
+            Slog.dLazy("PendingIntent", message);
+        }
+
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (!NexBoxCore.get().isGuestProcess()) return method.invoke(who, args);
@@ -265,6 +278,10 @@ public class ActivityManagerCommonProxy {
                 throw new UnsupportedOperationException("Unsupported guest IntentSender signature");
             }
 
+            if (!BActivityThread.currentActivityThread().getActivityThread().equals(
+                    ((android.os.IInterface) args[0]).asBinder())) {
+                throw new SecurityException("PendingIntent sending application thread is not current");
+            }
             android.os.IInterface sender = (android.os.IInterface) args[1];
             IBinder senderToken = sender.asBinder();
             if (senderToken == null) {
@@ -299,7 +316,7 @@ public class ActivityManagerCommonProxy {
                 throw new SecurityException("Unregistered guest IntentSender URI grants are unsupported");
             }
             int senderType;
-            if ("virtual".equals(classification)) {
+            if ("virtual".equals(classification) || "cancelled_virtual".equals(classification)) {
                 senderType = info.getInt("type", -1);
             } else if ("unregistered".equals(classification)) {
                 try {
@@ -318,7 +335,7 @@ public class ActivityManagerCommonProxy {
                     GuestIntentSenderDispatchPolicy.classify(classification, senderType, true);
             if (!GuestIntentSenderDispatchPolicy.isAllowed(dispatchDecision)) {
                 String reason = senderType == 5
-                        ? "guest_foreground_service_lifecycle_unsupported"
+                        ? "guest_foreground_pending_intent_unsupported"
                         : dispatchDecision
                                 == GuestIntentSenderDispatchPolicy.Decision.REJECT_UNREGISTERED_TYPE
                                 || dispatchDecision
@@ -339,7 +356,76 @@ public class ActivityManagerCommonProxy {
                 throw new SecurityException(
                         "Guest activity IntentSender URI grants are unsupported");
             }
-            return method.invoke(who, args);
+            Object[] send = args.clone();
+            if ("virtual".equals(classification) && senderType == 1 && args[6] != null) {
+                android.content.IIntentReceiver finished = (android.content.IIntentReceiver) args[6];
+                IBinder callback = finished.asBinder();
+                if (callback == null || callback.queryLocalInterface("android.content.IIntentReceiver") != finished) {
+                    throw new SecurityException("PendingIntent completion callback must be local");
+                }
+                java.util.concurrent.atomic.AtomicBoolean delivered = new java.util.concurrent.atomic.AtomicBoolean();
+                com.nexbox.core.entity.AppConfig owner = BActivityThread.getAppConfig();
+                if (owner == null || owner.token == null || owner.userGeneration <= 0) {
+                    throw new SecurityException("PendingIntent completion owner unavailable");
+                }
+                final IBinder ownerToken = owner.token;
+                final int ownerUser = owner.userId;
+                final long ownerGeneration = owner.userGeneration;
+                final String ownerPackage = owner.packageName;
+                send[6] = new android.content.IIntentReceiver.Stub() {
+                    @Override public void performReceive(Intent carrier, int code, String data,
+                            Bundle extras, boolean ordered, boolean sticky, int sendingUser)
+                            throws android.os.RemoteException {
+                        if (!delivered.compareAndSet(false, true)) return;
+                        com.nexbox.core.entity.AppConfig current;
+                        long identity = android.os.Binder.clearCallingIdentity();
+                        try {
+                            // An incoming platform callback otherwise leaves system_server's
+                            // identity on this thread. Re-enter the owner check as this guest.
+                            com.nexbox.core.core.system.am.IBActivityManagerService activities =
+                                    NexBoxCore.getBActivityManager().getService();
+                            current = activities == null ? null : activities.resolveProviderCaller(
+                                    android.os.Process.myPid(), ownerToken);
+                        } catch (android.os.RemoteException | RuntimeException unavailable) {
+                            ServiceContractDiagnostics.record("PendingIntent", "sendIntentSender",
+                                    "unconfirmed", "completion_owner_unavailable");
+                            return;
+                        } finally {
+                            android.os.Binder.restoreCallingIdentity(identity);
+                        }
+                        if (current == null || !ownerToken.equals(current.token)
+                                || ownerUser != current.userId || ownerGeneration != current.userGeneration
+                                || !java.util.Objects.equals(ownerPackage, current.packageName)) {
+                            ServiceContractDiagnostics.record("PendingIntent", "sendIntentSender",
+                                    "unconfirmed", "completion_lifetime_expired");
+                            return;
+                        }
+                        Intent receipt;
+                        try {
+                            receipt = com.nexbox.core.utils.compat.PendingIntentDispatch.dispatchedIntent(extras);
+                        } catch (RuntimeException unconfirmed) {
+                            ServiceContractDiagnostics.record("PendingIntent", "sendIntentSender",
+                                    "unconfirmed", "virtual_broadcast_completion_unconfirmed");
+                            return;
+                        }
+                        Bundle guestExtras = com.nexbox.core.utils.compat.PendingIntentDispatch.resultExtras(extras);
+                        finished.performReceive(receipt, code, data, guestExtras, ordered, sticky,
+                                ownerUser);
+                        logSend(() -> "action=send stage=completionDispatched receipt=virtualIntent"
+                                + " userId=" + ownerUser + " generation=" + ownerGeneration);
+                    }
+                };
+            }
+            // A positively identified cancelled token still goes to AMS exactly once. The real
+            // negative result becomes PendingIntent.CanceledException in the framework caller.
+            try {
+                Object result = method.invoke(who, send);
+                logSend(() -> "action=send stage=systemReturned"
+                        + " classification=" + classification + " type=" + senderType + " result=" + result);
+                return result;
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                throw failure.getCause() == null ? failure : failure.getCause();
+            }
         }
     }
 

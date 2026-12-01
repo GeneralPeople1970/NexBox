@@ -21,6 +21,7 @@ import com.nexbox.core.entity.ServiceRecord;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.entity.UnbindRecord;
 import com.nexbox.core.proxy.record.ProxyServiceRecord;
+import com.nexbox.core.proxy.GuestForegroundServices;
 
 import static android.app.Service.START_NOT_STICKY;
 
@@ -106,19 +107,13 @@ public class AppServiceDispatcher {
     }
 
     public void onDestroy() {
-        if (mService.size() > 0) {
-            for (ServiceRecord record : mService.values()) {
-                try {
-                    record.getService().onDestroy();
-                } catch (Throwable e) {
-                    Slog.e("AppServiceDispatcher", "Container operation failed", e);
-                } finally {
-                    NexBoxCore.getBActivityManager().onServiceDestroy(record.getProxyIntent(), NexBoxCore.getUserId());
-                }
+        for (ServiceRecord record : new java.util.ArrayList<>(mService.values())) {
+            try { destroyService(record); }
+            catch (RuntimeException failure) {
+                com.nexbox.core.utils.ForegroundServiceDiagnostics.record("action=destroyService stage=unconfirmed reason="
+                        + failure.getClass().getSimpleName());
             }
         }
-        mService.clear();
-
     }
 
     public void onConfigurationChanged(Configuration newConfig) {
@@ -175,6 +170,7 @@ public class AppServiceDispatcher {
             ServiceRecord record = findRecord(intent);
             if (record == null || record.getService() == null)
                 return false;
+            if (!stubRecord.mToken.equals(ProxyServiceRecord.create(record.getProxyIntent()).mToken)) return false;
             Service service = record.getService();
 
             stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
@@ -182,14 +178,12 @@ public class AppServiceDispatcher {
             boolean destroy = unbindRecord.getStartId() == 0 && unbindRecord.getBindCount() == 0;
             boolean lastConnection = record.decreaseConnectionCount(intent);
             if (lastConnection) {
-                boolean b = service.onUnbind(intent);
-                if (destroy) {
-                    service.onDestroy();
-                    NexBoxCore.getBActivityManager().onServiceDestroy(proxyIntent, NexBoxCore.getUserId());
-                    mService.remove(intent.getComponent());
+                try {
+                    boolean rebind = service.onUnbind(intent);
+                    if (!destroy) record.setRebind(intent, rebind);
+                } finally {
+                    if (destroy) destroyService(record);
                 }
-                record.setRebind(intent, b);
-
             }
         } catch (Throwable e) {
             Slog.e("AppServiceDispatcher", "Container operation failed", e);
@@ -213,15 +207,26 @@ public class AppServiceDispatcher {
             ServiceRecord record = findRecord(intent);
             if (record == null || record.getService() == null) return;
             if (!stopped.mToken.equals(ProxyServiceRecord.create(record.getProxyIntent()).mToken)) return;
-            try {
-                record.getService().onDestroy();
-            } catch (Throwable e) {
-                Slog.e("AppServiceDispatcher", "Container operation failed", e);
-            } finally {
-                mService.remove(intent.getComponent(), record);
-                NexBoxCore.getBActivityManager().onServiceDestroy(record.getProxyIntent(), NexBoxCore.getUserId());
-            }
+            destroyService(record);
         });
+    }
+
+    private void destroyService(ServiceRecord record) {
+        Intent proxyIntent = record.getProxyIntent();
+        ProxyServiceRecord payload = ProxyServiceRecord.create(proxyIntent);
+        // Retire the exact local instance before calling guest code. An onDestroy callback
+        // must not make a replacement record disappear when its own cleanup completes.
+        mService.remove(payload.mServiceIntent.getComponent(), record);
+        try {
+            record.getService().onDestroy();
+        } catch (VirtualMachineError | ThreadDeath fatal) {
+            throw fatal;
+        } catch (Throwable failure) {
+            Slog.w(TAG, "action=destroyService stage=callbackFailed reason=" + failure.getClass().getSimpleName());
+        } finally {
+            try { GuestForegroundServices.destroyed(proxyIntent); }
+            finally { NexBoxCore.getBActivityManager().onServiceDestroy(proxyIntent, payload.mUserId); }
+        }
     }
 
     private ServiceRecord findRecord(Intent intent) {
@@ -241,19 +246,26 @@ public class AppServiceDispatcher {
             }
             // A stop followed by a new start owns a new server token. Late stop messages
             // must not destroy the replacement instance, even when its component is equal.
-            try {
-                record.getService().onDestroy();
-            } finally {
-                mService.remove(intent.getComponent(), record);
-            }
+            destroyService(record);
         }
         Service service = NexBoxCore.currentActivityThread().createService(serviceInfo, token);
-        if (service == null)
+        if (service == null) {
+            GuestForegroundServices.destroyed(proxyServiceRecordIntent(proxyServiceRecord));
+            NexBoxCore.getBActivityManager().onServiceDestroy(proxyServiceRecordIntent(proxyServiceRecord), proxyServiceRecord.mUserId);
             return null;
+        }
         record = new ServiceRecord();
         record.setService(service);
+        record.setProxyIntent(proxyServiceRecordIntent(proxyServiceRecord));
         mService.put(intent.getComponent(), record);
         return service;
+    }
+
+    private static Intent proxyServiceRecordIntent(ProxyServiceRecord record) {
+        Intent intent = new Intent();
+        ProxyServiceRecord.saveStub(intent, record.mServiceIntent, record.mServiceInfo, record.mToken,
+                record.mUserId, record.mStartId, record.mUserGeneration, record.mProcessToken);
+        return intent;
     }
 
     private boolean belongsToCurrentProcess(ProxyServiceRecord record) {
@@ -267,5 +279,16 @@ public class AppServiceDispatcher {
         if (process == null || process.isEmpty()) process = record.mServiceInfo.packageName;
         if (process.startsWith(":")) process = record.mServiceInfo.packageName + process;
         return process.equals(current.processName);
+    }
+
+    public void onForegroundTimeout(int foregroundServiceType) {
+        for (ServiceRecord record : new java.util.ArrayList<>(mService.values())) {
+            if (!GuestForegroundServices.isForeground(record.getProxyIntent())) continue;
+            // Preserve the real timeout: an uncooperative guest does not reset the OS deadline.
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                record.getService().onTimeout(record.getStartId(), foregroundServiceType);
+            }
+        }
+        com.nexbox.core.utils.ForegroundServiceDiagnostics.record("action=systemTimeout stage=delivered type=" + foregroundServiceType);
     }
 }

@@ -17,6 +17,9 @@ import com.nexbox.core.fake.hook.ProxyMethod;
 public class IAudioServiceProxy extends BinderInvocationStub {
     public static final String TAG = "AudioServiceProxy";
     private static final Object RECOVERY_LOCK = new Object();
+    private static final Object MICROPHONE_LOG_LOCK = new Object();
+    private static long microphoneReadLogWindow;
+    private static int microphoneReadLogCount;
 
     public IAudioServiceProxy() { super(BRServiceManager.get().getService(Context.AUDIO_SERVICE)); }
 
@@ -37,9 +40,11 @@ public class IAudioServiceProxy extends BinderInvocationStub {
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if ("asBinder".equals(method.getName())) return this;
+        boolean readMicrophoneState = false;
         if (NexBoxCore.get().isGuestProcess()) {
             AudioServiceGuestApiPolicy.Decision decision =
                     AudioServiceGuestApiPolicy.classify(method);
+            readMicrophoneState = decision == AudioServiceGuestApiPolicy.Decision.READ_SYSTEM;
             if (decision == AudioServiceGuestApiPolicy.Decision.LOCAL_EMPTY
                     || decision == AudioServiceGuestApiPolicy.Decision.LOCAL_DEFAULT) {
                 ServiceContractDiagnostics.record("Audio", method.getName(), "defaulted",
@@ -63,6 +68,21 @@ public class IAudioServiceProxy extends BinderInvocationStub {
             throw new RemoteException("Audio service proxy recovered; operation was not retried");
         }
         try {
+            if (readMicrophoneState) {
+                // The public AudioService read has no recording/modify permission requirement.
+                // It says nothing about RECORD_AUDIO, AppOps or sensor privacy authorization.
+                VirtualUserQueries.current();
+                boolean result;
+                try { result = MicrophoneMuteQuery.invoke(getBase(), method, args); }
+                catch (RemoteException | RuntimeException failure) {
+                    ServiceContractDiagnostics.record("Audio", "isMicrophoneMuted", "failed",
+                            "public_microphone_read_" + failure.getClass().getSimpleName());
+                    throw failure;
+                }
+                VirtualUserQueries.current();
+                logMicrophoneRead();
+                return result;
+            }
             return super.invoke(proxy, method, AudioServiceCallIdentity.map(method, args));
         } catch (RemoteException failure) {
             if (isBadEnv()) {
@@ -74,6 +94,18 @@ public class IAudioServiceProxy extends BinderInvocationStub {
             }
             throw failure;
         }
+    }
+
+    private static void logMicrophoneRead() {
+        synchronized (MICROPHONE_LOG_LOCK) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - microphoneReadLogWindow >= 60_000L) {
+                microphoneReadLogWindow = now; microphoneReadLogCount = 0;
+            }
+            if (microphoneReadLogCount++ >= 10) return;
+        }
+        com.nexbox.core.utils.Slog.d(TAG,
+                "action=readMicrophoneMute stage=systemReturned source=publicSystemState");
     }
 
     @Override public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {

@@ -2,6 +2,7 @@ package com.nexbox.core.core.system.am;
 
 import android.app.PendingIntent;
 import android.content.Context;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -22,6 +23,7 @@ import com.nexbox.core.proxy.PendingDispatchReceiver;
 import com.nexbox.core.proxy.PendingDispatchService;
 import com.nexbox.core.utils.compat.BundleCompat;
 import com.nexbox.core.utils.compat.PendingIntentCompat;
+import com.nexbox.core.utils.compat.PendingIntentDispatch;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.File;
@@ -35,6 +37,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -54,6 +57,9 @@ public final class VirtualPendingIntents {
     // not truncated; only diagnostic retirement history and negative lookups have a bound.
     private static final WeakHashMap<IBinder, ObservedToken> activeTokens = new WeakHashMap<>();
     private static final BoundedWeakTokens<ObservedToken> retiredTokens = new BoundedWeakTokens<>();
+    // Recent confirmed cancellations are functional receipts, not GC-sensitive diagnostic history.
+    // Only cancelled capabilities are retained; the bound never keeps active OS work alive.
+    private static final LinkedHashMap<IBinder, ObservedToken> confirmedCancellations = new LinkedHashMap<>();
     private static final BoundedWeakTokens<Long> unregisteredTokens = new BoundedWeakTokens<>();
     private static long nextHistoryWarning;
     private static long lookupLogWindow;
@@ -165,7 +171,14 @@ public final class VirtualPendingIntents {
 
     private static Bundle cancel(IBinder target, ProcessRecord caller) throws Exception {
         if (target == null) throw new IllegalArgumentException("Missing PendingIntent token");
-        if (retiredTokens.get(target) != null) {
+        ObservedToken retired = confirmedCancellations.get(target);
+        if (retired == null) retired = retiredTokens.get(target);
+        if (retired != null) {
+            if ("cancelled_virtual".equals(retiredInfo(retired, caller).getString("classification"))) {
+                Bundle result = new Bundle();
+                result.putBoolean("cancelled", true);
+                return result;
+            }
             throw new SecurityException("PendingIntent belongs to a retired virtual lifetime");
         }
         JSONObject snapshot = records();
@@ -188,6 +201,7 @@ public final class VirtualPendingIntents {
             BActivityManagerService.get().removeIntentSenderRecord(target, caller.userId);
             try {
                 pending.cancel();
+                markCancelled(target);
             } catch (RuntimeException failure) {
                 com.nexbox.core.utils.Slog.w("PendingIntent", "action=cancel stage=platformCancelFailed"
                         + " reason=" + failure.getClass().getSimpleName() + " routingRecordRemoved=true");
@@ -311,7 +325,10 @@ public final class VirtualPendingIntents {
                 if (tokenAction == PendingIntentRegistryPolicy.ExistingTokenAction.CANCEL_AND_RETURN_NULL) {
                     rememberToken(id, entry, selectedToken, true);
                     retireObserved(id);
-                    if (selectedToken != null) selectedToken.cancel();
+                    if (selectedToken != null) {
+                        selectedToken.cancel();
+                        markCancelled(PendingIntentCompat.getSender(selectedToken).asBinder());
+                    }
                     if (!PendingIntentRegistryPolicy.preserveMissingRoute(entry.getInt("flags"))) {
                         JSONObject next = copyObject(before);
                         next.remove(id);
@@ -360,7 +377,10 @@ public final class VirtualPendingIntents {
                     if (tokenAction == PendingIntentRegistryPolicy.ExistingTokenAction.CANCEL_AND_CREATE) {
                         rememberToken(id, entry, selectedToken, true);
                         retireObserved(id);
-                        if (selectedToken != null) selectedToken.cancel();
+                        if (selectedToken != null) {
+                            selectedToken.cancel();
+                            markCancelled(PendingIntentCompat.getSender(selectedToken).asBinder());
+                        }
                         if (!preserveOldRoute) {
                             before = copyObject(before);
                             before.remove(id);
@@ -396,11 +416,18 @@ public final class VirtualPendingIntents {
         final String id;
         final int user;
         final long generation;
+        final String packageName;
+        final int type;
+        final int flags;
+        boolean cancellationConfirmed;
 
         ObservedToken(String id, JSONObject entry) throws Exception {
             this.id = id;
             user = entry.getInt("user");
             generation = entry.getLong("generation");
+            packageName = entry.getString("package");
+            type = entry.getInt("type");
+            flags = entry.getInt("flags");
         }
     }
 
@@ -429,7 +456,7 @@ public final class VirtualPendingIntents {
             IBinder binder = PendingIntentCompat.getSender(pending).asBinder();
             ObservedToken observed = new ObservedToken(id, entry);
             if (retired) { activeTokens.remove(binder); retiredTokens.put(binder, observed); }
-            else { retiredTokens.remove(binder); activeTokens.put(binder, observed); }
+            else { retiredTokens.remove(binder); confirmedCancellations.remove(binder); activeTokens.put(binder, observed); }
             unregisteredTokens.remove(binder);
         } catch (Exception failure) {
             // History is diagnostic/isolation evidence, never a reason to cancel a real result.
@@ -443,15 +470,52 @@ public final class VirtualPendingIntents {
     }
 
     private static void retireObserved(String id) {
+        retireObserved(id, false);
+    }
+
+    private static void retireObserved(String id, boolean cancellationConfirmed) {
         java.util.Iterator<Map.Entry<IBinder, ObservedToken>> iterator = activeTokens.entrySet().iterator();
         while (iterator.hasNext()) {
             Map.Entry<IBinder, ObservedToken> entry = iterator.next();
             if (entry.getValue().id.equals(id)) {
+                entry.getValue().cancellationConfirmed |= cancellationConfirmed;
                 IBinder binder = entry.getKey();
-                if (binder != null) retiredTokens.put(binder, entry.getValue());
+                if (binder != null) {
+                    retiredTokens.put(binder, entry.getValue());
+                    if (cancellationConfirmed) rememberCancellation(binder, entry.getValue());
+                }
                 iterator.remove();
             }
         }
+    }
+
+    private static void markCancelled(IBinder target) {
+        ObservedToken observed = retiredTokens.get(target);
+        if (observed != null) rememberCancellation(target, observed);
+    }
+
+    private static void rememberCancellation(IBinder target, ObservedToken observed) {
+        observed.cancellationConfirmed = true;
+        confirmedCancellations.put(target, observed);
+        while (confirmedCancellations.size() > MAX_OBSERVED_TOKENS) {
+            confirmedCancellations.remove(confirmedCancellations.keySet().iterator().next());
+        }
+    }
+
+    private static Bundle retiredInfo(ObservedToken token, ProcessRecord caller) {
+        if (token.user != caller.userId) return classification("cross_user_virtual");
+        if (!PendingIntentRegistryPolicy.maySendCancelled(caller.getPackageName(), caller.userId,
+                caller.userGeneration, token.packageName, token.user, token.generation,
+                token.cancellationConfirmed)) return classification("stale_virtual");
+        android.content.pm.ApplicationInfo application = BPackageManagerService.get()
+                .getApplicationInfo(token.packageName, 0, caller.userId);
+        if (application == null) return classification("stale_virtual");
+        Bundle result = classification("cancelled_virtual");
+        result.putString("package", token.packageName);
+        result.putInt("uid", application.uid);
+        result.putInt("type", token.type);
+        result.putBoolean("immutable", (token.flags & PendingIntent.FLAG_IMMUTABLE) != 0);
+        return result;
     }
 
     private static Bundle classification(String value) {
@@ -514,8 +578,9 @@ public final class VirtualPendingIntents {
                 synchronized (lock()) {
                     caller = requireInfoCaller(null);
                     if (target == null) return classification("unregistered");
-                    ObservedToken retired = retiredTokens.get(target);
-                    if (retired != null) return classification(retired.user == caller.userId ? "stale_virtual" : "cross_user_virtual");
+                    ObservedToken retired = confirmedCancellations.get(target);
+                    if (retired == null) retired = retiredTokens.get(target);
+                    if (retired != null) return retiredInfo(retired, caller);
                     known = activeTokens.get(target);
                     if (known != null) {
                         if (known.user != caller.userId) return classification("cross_user_virtual");
@@ -563,7 +628,10 @@ public final class VirtualPendingIntents {
                     if (match == null) {
                         if (known != null) {
                             activeTokens.remove(target); retiredTokens.put(target, known);
-                            return classification("stale_virtual");
+                            // FLAG_NO_CREATE found no OS token for the previously observed exact
+                            // capability. Let its current creator obtain the real START_CANCELED.
+                            rememberCancellation(target, known);
+                            return retiredInfo(known, caller);
                         }
                         unregisteredTokens.put(target, version);
                         return classification("unregistered");
@@ -655,6 +723,10 @@ public final class VirtualPendingIntents {
         return PendingIntent.getService(context, 0, carrier, flags);
     }
     public static void dispatch(Intent carrier) {
+        dispatch(carrier, null);
+    }
+
+    public static void dispatch(Intent carrier, BroadcastReceiver receiver) {
         try {
             final Intent[] intents;
             final int user;
@@ -679,18 +751,7 @@ public final class VirtualPendingIntents {
                 Intent last = intents[intents.length - 1];
                 String[] types = payload.getStringArray("types");
                 if (types != null) for (int i = 0; i < intents.length && i < types.length; i++) intents[i].setDataAndType(intents[i].getData(), types[i]);
-                if ((e.getInt("flags") & PendingIntent.FLAG_IMMUTABLE) == 0) {
-                    Intent fill = new Intent();
-                    fill.setAction(carrier.getAction());
-                    if (identifier != null) fill.setDataAndType(carrier.getData(), carrier.getType());
-                    if (carrier.getCategories() != null) for (String category : carrier.getCategories()) fill.addCategory(category);
-                    fill.setSourceBounds(carrier.getSourceBounds());
-                    last.fillIn(fill, e.getInt("flags") & (Intent.FILL_IN_ACTION | Intent.FILL_IN_DATA | Intent.FILL_IN_CATEGORIES | Intent.FILL_IN_SOURCE_BOUNDS));
-                    Bundle extras = carrier.getExtras();
-                    if (extras != null) { Bundle merged = new Bundle(extras); if (last.getExtras() != null) merged.putAll(last.getExtras()); last.replaceExtras(merged); }
-                    if (carrier.getClipData() != null && last.getClipData() == null) last.setClipData(carrier.getClipData());
-                }
-                if (carrier.hasExtra(Intent.EXTRA_ALARM_COUNT)) last.putExtra(Intent.EXTRA_ALARM_COUNT, carrier.getIntExtra(Intent.EXTRA_ALARM_COUNT, 1));
+                intents[intents.length - 1] = PendingIntentDispatch.resultIntent(last, carrier, e.getInt("flags"));
                 user = e.getInt("user");
                 type = e.getInt("type");
                 generation = e.getLong("generation");
@@ -698,7 +759,7 @@ public final class VirtualPendingIntents {
                 // Preserve one-shot consumption even if permission checks or connection fail.
                 // No guest connection is made while the registry/lifecycle lock is held.
                 if ((e.getInt("flags") & PendingIntent.FLAG_ONE_SHOT) != 0) {
-                    retireObserved(id);
+                    retireObserved(id, true); // The OS consumed ONE_SHOT before invoking its carrier.
                     JSONObject next = copyObject(records());
                     next.remove(id);
                     save(next);
@@ -706,7 +767,7 @@ public final class VirtualPendingIntents {
             }
             Intent last = intents[intents.length - 1];
             if (type == 1) {
-                BActivityManagerService.get().dispatchPendingBroadcast(last, user, generation, creator);
+                BActivityManagerService.get().dispatchPendingBroadcast(last, user, generation, creator, receiver);
             } else if (type == 2) {
                 if (GuestHostActivityUriGrantPolicy.hasUriGrantFlagsInPayload(intents)) {
                     ServiceContractDiagnostics.record("PendingIntent", "dispatch",
@@ -729,6 +790,8 @@ public final class VirtualPendingIntents {
     public static void removeOwner(int user, String pkg) {
         synchronized (lock()) {
             try {
+                confirmedCancellations.entrySet().removeIf(entry -> entry.getValue().user == user
+                        && (pkg == null || pkg.equals(entry.getValue().packageName)));
                 JSONObject before = records();
                 JSONObject next = copyObject(before);
                 ArrayList<TokenCancellation> cancellations = new ArrayList<>();

@@ -6,9 +6,6 @@ import android.content.res.Configuration;
 import android.os.IBinder;
 
 import androidx.annotation.Nullable;
-import androidx.core.app.NotificationCompat;
-
-import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.dispatcher.AppServiceDispatcher;
 
 
@@ -18,6 +15,7 @@ public class ProxyService extends Service {
     @Nullable
     @Override
     public IBinder onBind(Intent intent) {
+        if (com.nexbox.core.app.BActivityThread.getAppConfig() != null) GuestForegroundServices.attach(this, intent);
         IBinder published = com.nexbox.core.app.BActivityThread.getAppConfig() == null
                 ? null : AppServiceDispatcher.get().onBind(intent);
         GuestServicePublication.record(this, intent, published);
@@ -26,6 +24,8 @@ public class ProxyService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) return START_NOT_STICKY;
+        GuestForegroundServices.attach(this, intent);
         AppServiceDispatcher.get().onStartCommand(intent, flags, startId);
         return START_NOT_STICKY;
     }
@@ -34,7 +34,13 @@ public class ProxyService extends Service {
     public void onDestroy() {
         GuestServicePublication.clear(this);
         super.onDestroy();
-        AppServiceDispatcher.get().onDestroy();
+        try { AppServiceDispatcher.get().onDestroy(); }
+        finally { GuestForegroundServices.proxyDestroyed(this); }
+    }
+
+    @Override
+    public void onTimeout(int startId, int foregroundServiceType) {
+        GuestForegroundServices.timeout(foregroundServiceType);
     }
 
     @Override
@@ -59,12 +65,6 @@ public class ProxyService extends Service {
     public boolean onUnbind(Intent intent) {
         AppServiceDispatcher.get().onUnbind(intent);
         return false;
-    }
-
-    private void showNotification() {
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(getApplicationContext(), getPackageName() + ".nexbox_proxy")
-                .setPriority(NotificationCompat.PRIORITY_MAX);
-        startForeground(NexBoxCore.getHostPkg().hashCode(), builder.build());
     }
 
     public static class P0 extends ProxyService {

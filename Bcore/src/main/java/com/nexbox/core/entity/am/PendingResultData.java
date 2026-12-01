@@ -25,6 +25,9 @@ public class PendingResultData implements Parcelable {
     public boolean mAbortBroadcast;
     public boolean mFinished;
     public String mBToken;
+    public boolean mDeliveryFailed;
+    public boolean mDeliverySkipped;
+    public long mUserGeneration;
 
     public PendingResultData() {
         mBToken = UUID.randomUUID().toString();
@@ -37,6 +40,7 @@ public class PendingResultData implements Parcelable {
         copy.mInitialStickyHint = mInitialStickyHint;
         copy.mToken = token;
         copy.mSendingUser = mSendingUser;
+        copy.mUserGeneration = mUserGeneration;
         copy.mFlags = mFlags;
         copy.mResultCode = mResultCode;
         copy.mResultData = mResultData;
@@ -88,6 +92,9 @@ public class PendingResultData implements Parcelable {
         dest.writeByte(this.mAbortBroadcast ? (byte) 1 : (byte) 0);
         dest.writeByte(this.mFinished ? (byte) 1 : (byte) 0);
         dest.writeString(this.mBToken);
+        dest.writeByte(this.mDeliveryFailed ? (byte) 1 : (byte) 0);
+        dest.writeLong(this.mUserGeneration);
+        dest.writeByte(this.mDeliverySkipped ? (byte) 1 : (byte) 0);
     }
 
     public void readFromParcel(Parcel source) {
@@ -103,6 +110,9 @@ public class PendingResultData implements Parcelable {
         this.mAbortBroadcast = source.readByte() != 0;
         this.mFinished = source.readByte() != 0;
         this.mBToken = source.readString();
+        this.mDeliveryFailed = source.readByte() != 0;
+        this.mUserGeneration = source.readLong();
+        this.mDeliverySkipped = source.readByte() != 0;
     }
 
     protected PendingResultData(Parcel in) {
@@ -118,6 +128,9 @@ public class PendingResultData implements Parcelable {
         this.mAbortBroadcast = in.readByte() != 0;
         this.mFinished = in.readByte() != 0;
         this.mBToken = in.readString();
+        this.mDeliveryFailed = in.readByte() != 0;
+        this.mUserGeneration = in.readLong();
+        this.mDeliverySkipped = in.readByte() != 0;
     }
 
     public static final Parcelable.Creator<PendingResultData> CREATOR = new Parcelable.Creator<PendingResultData>() {

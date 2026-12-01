@@ -107,13 +107,13 @@ public class ContentProviderStub extends ClassInvocationStub {
             String operation = layout.callMethod >= 0 && args != null
                     && layout.callMethod < args.length && args[layout.callMethod] instanceof String
                     ? (String) args[layout.callMethod] : null;
-            boolean frameworkUiGlobalRead =
-                    SettingsProviderCallPolicy.isFrameworkUiRead(mAuthority, method, args);
             // Framework UI reads public DeviceConfig namespaces and shared overrides.
             // These reads still use the real provider's permission checks.
             boolean frameworkConfigListRead =
                     SettingsProviderCallPolicy.isFrameworkConfigListRead(mAuthority, method, args);
-            SystemProviderCallPolicy.Decision decision = frameworkUiGlobalRead || frameworkConfigListRead
+            // Individual framework setting reads are brokered by SettingsProviderStub/core;
+            // this base wrapper must not provide a second route exposing shared cache handles.
+            SystemProviderCallPolicy.Decision decision = frameworkConfigListRead
                     ? SystemProviderCallPolicy.Decision.ALLOW
                     : SystemProviderCallPolicy.permitsCoreServiceRequest(mAuthority, method, args)
                             ? SystemProviderCallPolicy.Decision.ALLOW

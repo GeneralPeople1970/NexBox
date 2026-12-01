@@ -29,4 +29,7 @@ interface IBActivityThread {
 
     void scheduleReceiver(in ReceiverData data);
     void refreshApplicationLocales(in IBinder processToken);
+    oneway void verifyContentObserverOwner(in IBinder observer, long challenge, in IBinder callbackToken);
+    // Synchronous: authenticates the captured core PID and resolves callbacks inside this process.
+    void scheduleRegisteredReceiver(IBinder receiver, in ReceiverData data);
 }

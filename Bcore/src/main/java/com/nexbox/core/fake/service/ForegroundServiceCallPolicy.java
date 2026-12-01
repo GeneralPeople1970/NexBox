@@ -62,6 +62,23 @@ final class ForegroundServiceCallPolicy {
                 && guestPackage.equals(callingPackage);
     }
 
+    static boolean supportsSetForeground(String declaringClass, String methodName, String returnType,
+            String... parameters) {
+        return ACTIVITY_MANAGER.equals(declaringClass) && "setServiceForeground".equals(methodName)
+                && "void".equals(returnType) && matches(parameters, COMPONENT_NAME, "android.os.IBinder",
+                        "int", "android.app.Notification", "int", "int");
+    }
+
+    static boolean matchesGuestUser(int requested, int guestUser, int hostUser) {
+        return requested == guestUser || requested == hostUser || requested == -2;
+    }
+
+    static boolean supportsGetForegroundType(String declaringClass, String methodName, String returnType,
+            String... parameters) {
+        return ACTIVITY_MANAGER.equals(declaringClass) && "getForegroundServiceType".equals(methodName)
+                && "int".equals(returnType) && matches(parameters, COMPONENT_NAME, "android.os.IBinder");
+    }
+
     private static boolean matches(String[] actual, String... expected) {
         if (actual == null) return false;
         if (actual.length != expected.length) return false;

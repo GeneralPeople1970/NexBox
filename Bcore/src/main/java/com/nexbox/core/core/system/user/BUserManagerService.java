@@ -564,6 +564,8 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         }
         com.nexbox.core.core.system.am.BJobManagerService.get().removeUser(userId);
         com.nexbox.core.core.system.am.VirtualPendingIntents.removeOwner(userId, null);
+        com.nexbox.core.core.system.am.VirtualClipboard.removeUser(userId);
+        com.nexbox.core.core.system.am.VirtualContentObservers.removeUser(userId);
         com.nexbox.core.media.PrivateDocuments.removeOwner(userId, null);
         com.nexbox.core.core.system.notification.BNotificationManagerService.get().removeUser(userId);
         com.nexbox.core.media.NexBoxMediaStore.removeUser(userId);

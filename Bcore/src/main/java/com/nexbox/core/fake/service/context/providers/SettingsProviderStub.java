@@ -10,6 +10,8 @@ import android.provider.Settings;
 import java.lang.reflect.Method;
 
 import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.fake.service.context.VirtualContentClient;
 import com.nexbox.core.fake.device.DeviceSpoofManager;
 import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 
@@ -59,6 +61,20 @@ public final class SettingsProviderStub extends SystemProviderStub {
                         "rejected", "system_provider_call_signature_unsupported");
                 throw new UnsupportedOperationException(
                         "Unsupported guest Settings provider call signature");
+            }
+            if (SettingsProviderCallPolicy.isFrameworkUiRead(getAuthority(), method, args)) {
+                ProviderCallPolicy.Layout layout = ProviderCallIdentity.layout(method);
+                Object extras = args[args.length - 1];
+                if (extras != null && !(extras instanceof Bundle)) {
+                    throw new SecurityException("Invalid framework setting read extras");
+                }
+                Bundle request = VirtualContentClient.request();
+                request.putBundle("settingExtras", SettingsProviderCallPolicy.frameworkReadExtras((Bundle) extras,
+                        BActivityThread.getUserId(), NexBoxCore.getHostUserId()));
+                request.putString("settingOperation", (String) args[layout.callMethod]);
+                request.putString("settingKey", (String) args[layout.callMethod + 1]);
+                // The core performs the real read with a fresh host-user-only extras Bundle.
+                return VirtualContentClient.call("readFrameworkSetting", request);
             }
             String localPreference = SettingsProviderCallPolicy.localAccessibilityPreference(method, args);
             if (localPreference != null) {

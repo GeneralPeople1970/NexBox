@@ -38,12 +38,13 @@ import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.core.system.user.BUserManagerService;
+import com.nexbox.core.core.system.user.BUserStatus;
 import com.nexbox.core.core.system.xposed.XposedCallerGuard;
 import com.nexbox.core.fake.delegate.ProviderRoutePolicy;
 import com.nexbox.core.fake.service.ServiceContractDiagnostics;
+import com.nexbox.core.fake.service.context.providers.SettingsProviderCallPolicy;
 import com.nexbox.core.media.NexBoxMediaContract;
 import com.nexbox.core.utils.Slog;
-import com.nexbox.core.utils.compat.BundleCompat;
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
 /** Process-local core registry. No observer or callback survives its owner/user/provider lifetime. */
@@ -64,12 +65,40 @@ public final class VirtualContentObservers {
 
     private VirtualContentObservers() { }
 
+    @SuppressWarnings("deprecation") // Reject malformed fields without Bundle's value-printing type warnings.
     public static Bundle operation(String action, Bundle request) {
         try {
             if (request == null) throw new IllegalArgumentException("Missing observer request");
             ProcessRecord caller = XposedCallerGuard.requireGuest();
+            requireRequest(caller, request);
             requireLive(caller);
-            IBinder observer = request.getBinder("observer");
+            Object observerValue = request.get("observer");
+            if (observerValue != null && !(observerValue instanceof IBinder)) {
+                throw new IllegalArgumentException("Invalid content observer Binder field");
+            }
+            IBinder observer = (IBinder) observerValue;
+            if ("confirmOwner".equals(action)) {
+                Object challenge = request.get("challenge");
+                Object proof = request.get("callbackToken");
+                boolean confirmed;
+                synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                    requireLiveLocked(caller);
+                    synchronized (LOCK) {
+                        Endpoint endpoint = ENDPOINTS.get(observer);
+                        confirmed = endpoint != null && endpoint.owner == caller && !endpoint.dead
+                                && observer.isBinderAlive() && challenge instanceof Long && proof instanceof IBinder
+                                && endpoint.ownership.confirm((Long) challenge, (IBinder) proof);
+                    }
+                }
+                if (!confirmed) {
+                    ServiceContractDiagnostics.record("ContentObserver", "confirmOwner", "rejected",
+                            "guest_observer_owner_proof_expired_or_mismatched");
+                    throw new SecurityException("Content observer ownership challenge expired");
+                }
+                log("confirmOwner", "ownerConfirmed", caller, 0);
+                return new Bundle();
+            }
+            if ("readFrameworkSetting".equals(action)) return readFrameworkSetting(caller, request);
             if ("unregister".equals(action)) {
                 if (observer == null) throw new IllegalArgumentException("Missing observer");
                 Endpoint systemRegistered = unregister(caller, observer);
@@ -81,21 +110,32 @@ public final class VirtualContentObservers {
             if ("register".equals(action)) {
                 if (uris.size() != 1 || observer == null) throw new IllegalArgumentException("Invalid observer registration");
                 Route route = route(caller, uris.get(0), OBSERVE_MODE);
-                Registration registration = register(caller, route, observer, request.getBoolean("descendants"));
+                Object descendants = request.get("descendants");
+                if (!(descendants instanceof Boolean)) throw new IllegalArgumentException("Invalid observer descendants field");
+                Object proof = request.get("callbackToken");
+                if (!(proof instanceof IBinder)) throw new SecurityException("Content observer registration requires its private proof");
+                Registration registration = register(caller, route, observer, (Boolean) descendants, (IBinder) proof);
                 if (route.provider == null && !route.localFixed) {
                     try {
                         requireLive(caller);
                         registration.endpoint.systemRequested = true;
                         platform("registerContentObserver", new Class<?>[]{Uri.class, boolean.class, observerType(), int.class, int.class},
-                                route.systemUri, request.getBoolean("descendants"), transport(registration.endpoint.relay),
+                                route.systemUri, descendants, transport(registration.endpoint.relay),
                                 NexBoxCore.getHostUserId(), caller.info.targetSdkVersion);
-                        if (!registered(registration)) cleanupSystem(registration.endpoint);
+                        requireLive(caller);
+                        if (!registered(registration)) {
+                            cleanupSystem(registration.endpoint);
+                            throw new SecurityException("Content observer was retired during system registration");
+                        }
                     } catch (Exception failure) {
-                        if (!(failure instanceof RemoteException)) removeRegistration(observer, registration);
+                        // Even a lost system reply must leave this exact relay inactive, not a
+                        // supposedly successful registration. Cleanup may remain unconfirmed.
+                        removeRegistration(observer, registration);
                         throw failure;
                     }
                 }
-                log("register", route.localFixed ? "localFixed" : route.provider == null ? "systemRequested" : "registered", caller, 1);
+                log("register", route.localFixed ? "localFixed" : route.provider == null ? "systemRequested" : "registered",
+                        caller, 1, SettingsProviderCallPolicy.observerDiagnosticCapability(route.uri));
                 return new Bundle();
             }
             if (!"notify".equals(action)) throw new IllegalArgumentException("Unknown observer operation");
@@ -107,13 +147,18 @@ public final class VirtualContentObservers {
                 Route route = route(caller, uri, NOTIFY_MODE);
                 if (route.provider == null) system.add(route.systemUri); else virtual.add(route);
             }
-            int flags = request.getInt("flags");
+            Object flagValue = request.get("flags");
+            Object selfNotifications = request.get("selfNotifications");
+            if (!(flagValue instanceof Integer) || !(selfNotifications instanceof Boolean)) {
+                throw new IllegalArgumentException("Invalid observer notification fields");
+            }
+            int flags = (Integer) flagValue;
             if (shouldRejectSystemSyncNotification(!system.isEmpty(), flags)) {
                 ServiceContractDiagnostics.record("ContentObserver", "notifyChange", "rejected",
                         "guest_system_sync_unavailable");
                 throw new SecurityException("Guest cannot request host-user synchronization");
             }
-            boolean wantsSelf = request.getBoolean("selfNotifications");
+            boolean wantsSelf = (Boolean) selfNotifications;
             if (!system.isEmpty()) {
                 requireLive(caller);
                 IBinder systemObserver = observer == null ? null : systemObserver(caller, observer);
@@ -139,9 +184,56 @@ public final class VirtualContentObservers {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private static void requireRequest(ProcessRecord caller, Bundle request) {
+        Object generation = request.get("generation");
+        if (!caller.equals(request.get("processToken"))
+                || !(generation instanceof Long) || (Long) generation != caller.userGeneration) {
+            throw new SecurityException("Content request does not own this process lifetime");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Bundle readFrameworkSetting(ProcessRecord caller, Bundle request) {
+        Object operationValue = request.get("settingOperation");
+        Object keyValue = request.get("settingKey");
+        if (!(operationValue instanceof String) || !(keyValue instanceof String)) {
+            throw new IllegalArgumentException("Invalid framework setting fields");
+        }
+        String operation = (String) operationValue;
+        String key = (String) keyValue;
+        String capability = operation != null && operation.startsWith("GET_")
+                ? SettingsProviderCallPolicy.frameworkSettingCapability(operation.substring(4), key) : null;
+        if (capability == null) throw new SecurityException("Unsupported framework setting read");
+        Object extraValue = request.get("settingExtras");
+        if (extraValue != null && !(extraValue instanceof Bundle)) {
+            throw new IllegalArgumentException("Invalid framework setting extras");
+        }
+        Bundle extras = SettingsProviderCallPolicy.frameworkReadExtras((Bundle) extraValue,
+                caller.userId, NexBoxCore.getHostUserId());
+        requireLive(caller);
+        Bundle systemResult;
+        long identity = Binder.clearCallingIdentity();
+        try {
+            systemResult = NexBoxCore.getContext().getContentResolver().call(
+                    Uri.parse("content://settings"), operation, key, extras);
+        } catch (RuntimeException failure) {
+            ServiceContractDiagnostics.record("ContentObserver", "readFrameworkSetting", "failed",
+                    "framework_" + capability + "_provider_" + failure.getClass().getSimpleName());
+            throw failure;
+        } finally { Binder.restoreCallingIdentity(identity); }
+        requireLive(caller);
+        Bundle result = SettingsProviderCallPolicy.frameworkReadResult(systemResult);
+        log("readFrameworkSetting", "systemReturned", caller, 0, capability);
+        return result;
+    }
+
+    @SuppressWarnings("deprecation")
     private static ArrayList<Uri> uris(Bundle request) {
-        Parcelable[] values = BundleCompat.getParcelableArray(request, "uris");
-        if (values == null || values.length > MAX_URIS) throw new IllegalArgumentException("Invalid observer URI count");
+        Object uriValues = request.get("uris");
+        if (!(uriValues instanceof Parcelable[])) throw new IllegalArgumentException("Invalid observer URI array");
+        Parcelable[] values = (Parcelable[]) uriValues;
+        if (values.length > MAX_URIS) throw new IllegalArgumentException("Invalid observer URI count");
         ArrayList<Uri> uris = new ArrayList<>();
         int characters = 0;
         for (Parcelable value : values) {
@@ -168,18 +260,19 @@ public final class VirtualContentObservers {
         if ((host + ".rocker").equals(authority)) {
             throw new SecurityException("Guest cannot observe host rocker state");
         }
-        if (requiredMode == OBSERVE_MODE && com.nexbox.core.fake.service.context.providers
-                .SettingsProviderCallPolicy.isLocalAccessibilityObserver(uri)) {
+        if (requiredMode == OBSERVE_MODE && SettingsProviderCallPolicy.isLocalAccessibilityObserver(uri)) {
             return new Route(uri, null, null, true);
         }
-        if (requiredMode == OBSERVE_MODE && com.nexbox.core.fake.service.context.providers
-                .SettingsProviderCallPolicy.isFrameworkObserverRead(uri)) {
+        if (requiredMode == OBSERVE_MODE && SettingsProviderCallPolicy.isFrameworkObserverRead(uri)) {
             return new Route(uri, uri, null);
         }
         if (isGuestSystemObserverRouteSupported(authority, host)) {
             return new Route(uri, NexBoxMediaContract.toPrivateUri(uri, NexBoxMediaContract.SHARED_USER_ID), null);
         }
         if (ProviderRoutePolicy.isReservedSystemAuthority(authority)) {
+            ServiceContractDiagnostics.record("ContentObserver", requiredMode == OBSERVE_MODE ? "register" : "notify",
+                    "rejected", "guest_" + SettingsProviderCallPolicy.observerDiagnosticCapability(uri)
+                            + "_observer_unavailable");
             throw new SecurityException("Guest system observer backend is unavailable");
         }
         ProviderInfo provider = provider(caller, authority);
@@ -232,12 +325,15 @@ public final class VirtualContentObservers {
         return hasSystemRoute && (flags & ContentResolver.NOTIFY_SYNC_TO_NETWORK) != 0;
     }
 
-    private static Registration register(ProcessRecord caller, Route route, IBinder binder, boolean descendants) throws Exception {
+    private static Registration register(ProcessRecord caller, Route route, IBinder binder, boolean descendants,
+            IBinder callbackToken) throws Exception {
         prune();
         Method callback = observerChangeMethod();
-        Endpoint prepared = new Endpoint(binder, transport(binder), callback);
+        Endpoint prepared = new Endpoint(binder, transport(binder), callback, caller, callbackToken);
         binder.linkToDeath(prepared, 0);
         boolean retained = false;
+        boolean verify = false;
+        Registration added = null;
         try {
             if (route.provider != null) {
                 requireAccess(caller, route.provider, route.uri, OBSERVE_MODE);
@@ -259,17 +355,53 @@ public final class VirtualContentObservers {
                     Endpoint endpoint = ENDPOINTS.get(binder);
                     if (endpoint == null) {
                         if (prepared.dead || !binder.isBinderAlive()) throw new RemoteException("Content observer died during registration");
-                        endpoint = prepared; ENDPOINTS.put(binder, endpoint); retained = true;
+                        endpoint = prepared; ENDPOINTS.put(binder, endpoint); retained = true; verify = true;
                     }
                     if (endpoint.dead || !binder.isBinderAlive()) throw new RemoteException("Content observer is dead");
+                    if (endpoint.owner != caller) throw new SecurityException("Content observer belongs to another app process lifetime");
                     for (Registration existing : endpoint.registrations) if (existing.owner != caller) {
                         throw new SecurityException("Content observer belongs to another app process lifetime");
                     }
-                    Registration registration = new Registration(endpoint, caller, route, descendants);
-                    endpoint.registrations.add(registration);
-                    return registration;
+                    added = new Registration(endpoint, caller, route, descendants);
+                    endpoint.registrations.add(added);
                 }
             }
+            Endpoint endpoint = added.endpoint;
+            // No lifecycle/process/registry lock crosses Binder. The fixed guest endpoint
+            // checks its private proof and Transport without taking main/config/app locks;
+            // the synchronous reverse call still authenticates its actual guest PID.
+            if (verify) {
+                long identity = Binder.clearCallingIdentity();
+                try { caller.bActivityThread.verifyContentObserverOwner(binder,
+                        endpoint.ownership.challenge, endpoint.ownership.callbackToken); }
+                finally { Binder.restoreCallingIdentity(identity); }
+            }
+            try {
+                if (!endpoint.ownership.await()) {
+                    ServiceContractDiagnostics.record("ContentObserver", "register", "rejected",
+                            "guest_observer_owner_unconfirmed");
+                    failure("register", "ownerUnconfirmed", "confirmation_expired_or_canceled");
+                    throw new SecurityException("Content observer ownership confirmation timed out");
+                }
+            } catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Content observer registration interrupted");
+            }
+            if (route.provider != null) requireAccess(caller, route.provider, route.uri, OBSERVE_MODE);
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                requireLiveLocked(caller);
+                if (route.provider != null) requireProviderCurrent(caller, route);
+                synchronized (LOCK) {
+                    if (ENDPOINTS.get(binder) != endpoint || !endpoint.ownership.isConfirmed() || endpoint.dead
+                            || !endpoint.registrations.contains(added)) {
+                        throw new SecurityException("Content observer ownership was not confirmed");
+                    }
+                }
+            }
+            return added;
+        } catch (Exception failure) {
+            if (added != null) removeRegistration(binder, added);
+            throw failure;
         } finally { if (!retained) binder.unlinkToDeath(prepared, 0); }
     }
 
@@ -287,7 +419,7 @@ public final class VirtualContentObservers {
                 if (endpoint.registrations.isEmpty()) { ENDPOINTS.remove(binder); removed = endpoint; }
             }
         }
-        if (removed != null) binder.unlinkToDeath(removed, 0);
+        if (removed != null) { removed.ownership.cancel(); binder.unlinkToDeath(removed, 0); }
         return system ? removed : null;
     }
 
@@ -303,7 +435,8 @@ public final class VirtualContentObservers {
                     break;
                 }
             }
-            boolean endpointLive = ENDPOINTS.get(source) == endpoint && !endpoint.dead && source.isBinderAlive();
+            boolean endpointLive = ENDPOINTS.get(source) == endpoint && !endpoint.dead
+                    && endpoint.ownership.isConfirmed() && source.isBinderAlive();
             return mayTreatObserverAsSelf(true, ownedByCaller, endpointLive) ? source : null;
         }
     }
@@ -316,7 +449,7 @@ public final class VirtualContentObservers {
         if (source == null) return null;
         synchronized (LOCK) {
             Endpoint endpoint = ENDPOINTS.get(source);
-            if (endpoint == null || endpoint.dead) return null;
+            if (endpoint == null || endpoint.dead || !endpoint.ownership.isConfirmed()) return null;
             for (Registration entry : endpoint.registrations) {
                 if (entry.owner == caller && entry.route.provider == null && !entry.route.localFixed) return endpoint.relay;
             }
@@ -327,7 +460,9 @@ public final class VirtualContentObservers {
     private static boolean registered(Registration registration) {
         synchronized (LOCK) {
             return ENDPOINTS.get(registration.endpoint.binder) == registration.endpoint
-                    && registration.endpoint.registrations.contains(registration) && !registration.endpoint.dead;
+                    && registration.endpoint.registrations.contains(registration)
+                    && registration.endpoint.ownership.isConfirmed() && !registration.endpoint.dead
+                    && registration.endpoint.binder.isBinderAlive();
         }
     }
 
@@ -336,7 +471,9 @@ public final class VirtualContentObservers {
         if (routes.isEmpty()) return;
         Map<Endpoint, ArrayList<Registration>> snapshot = new LinkedHashMap<>();
         synchronized (LOCK) {
-            for (Endpoint endpoint : ENDPOINTS.values()) snapshot.put(endpoint, new ArrayList<>(endpoint.registrations));
+            for (Endpoint endpoint : ENDPOINTS.values()) {
+                if (endpoint.ownership.isConfirmed() && !endpoint.dead) snapshot.put(endpoint, new ArrayList<>(endpoint.registrations));
+            }
         }
         for (Map.Entry<Endpoint, ArrayList<Registration>> candidate : snapshot.entrySet()) {
             Endpoint endpoint = candidate.getKey();
@@ -390,7 +527,7 @@ public final class VirtualContentObservers {
                 requireLiveLocked(sender);
                 for (Route route : routes) requireProviderCurrent(sender, route);
                 synchronized (LOCK) {
-                    if (ENDPOINTS.get(endpoint.binder) == endpoint && !endpoint.dead) {
+                    if (ENDPOINTS.get(endpoint.binder) == endpoint && !endpoint.dead && endpoint.ownership.isConfirmed()) {
                         for (Map.Entry<Registration, LinkedHashSet<Uri>> accepted : authorized.entrySet()) {
                             Registration entry = accepted.getKey();
                             ProviderInfo current = BPackageManagerService.get().resolveContentProvider(
@@ -486,6 +623,30 @@ public final class VirtualContentObservers {
         }
     }
 
+    /** Called outside the process-manager lock; an old record cannot remove a replacement. */
+    public static void removeProcess(ProcessRecord owner) {
+        removeOwner(owner, -1);
+    }
+
+    /** User lifecycle cleanup is serialized before the same id can be published again. */
+    public static void removeUser(int userId) {
+        removeOwner(null, userId);
+    }
+
+    private static void removeOwner(ProcessRecord owner, int userId) {
+        Map<Endpoint, ArrayList<Registration>> snapshot = new LinkedHashMap<>();
+        synchronized (LOCK) {
+            for (Endpoint endpoint : ENDPOINTS.values()) {
+                if (owner != null ? endpoint.owner == owner : endpoint.owner.userId == userId) {
+                    snapshot.put(endpoint, new ArrayList<>(endpoint.registrations));
+                }
+            }
+        }
+        for (Map.Entry<Endpoint, ArrayList<Registration>> candidate : snapshot.entrySet()) {
+            for (Registration entry : candidate.getValue()) remove(candidate.getKey(), entry);
+        }
+    }
+
     private static void remove(Endpoint endpoint, Registration entry) {
         boolean unlink = false;
         synchronized (LOCK) {
@@ -494,15 +655,15 @@ public final class VirtualContentObservers {
             if (endpoint.registrations.isEmpty()) { ENDPOINTS.remove(endpoint.binder); unlink = true; }
         }
         if (unlink) {
+            endpoint.ownership.cancel();
             endpoint.binder.unlinkToDeath(endpoint, 0);
             cleanupSystem(endpoint);
         }
     }
 
     private static void removeRegistration(IBinder binder, Registration entry) {
-        Endpoint endpoint;
-        synchronized (LOCK) { endpoint = ENDPOINTS.get(binder); }
-        if (endpoint != null) remove(endpoint, entry);
+        // A failed/late old registration must never remove the same Binder's replacement.
+        if (entry.endpoint.binder.equals(binder)) remove(entry.endpoint, entry);
     }
 
     private static void requireLive(ProcessRecord caller) {
@@ -520,7 +681,8 @@ public final class VirtualContentObservers {
     private static boolean liveLocked(ProcessRecord caller) {
         BUserInfo user = BUserManagerService.get().getUserInfo(caller.userId);
         ApplicationInfo app = BPackageManagerService.get().getApplicationInfo(caller.getPackageName(), 0, caller.userId);
-        return user != null && user.createTime == caller.userGeneration && caller.userGeneration > 0L
+        return user != null && user.status == BUserStatus.ENABLE
+                && user.createTime == caller.userGeneration && caller.userGeneration > 0L
                 && app != null && app.uid == BUserHandle.getUid(caller.userId, BUserHandle.getAppId(caller.buid))
                 && Objects.equals(app.sourceDir, caller.info.sourceDir)
                 && Arrays.equals(app.splitSourceDirs, caller.info.splitSourceDirs)
@@ -533,7 +695,9 @@ public final class VirtualContentObservers {
     }
 
     private static IInterface transport(IBinder binder) throws Exception {
-        if (!"android.database.IContentObserver".equals(binder.getInterfaceDescriptor())) throw new IllegalArgumentException("Invalid content observer Binder");
+        if (binder == null) throw new IllegalArgumentException("Missing content observer Binder");
+        // asInterface only constructs a proxy. Do not synchronously ask an unverified guest
+        // Binder for its descriptor; owner verification first checks its actual local type.
         Class<?> stub = Class.forName("android.database.IContentObserver$Stub", false, IBinder.class.getClassLoader());
         return (IInterface) method(stub, "asInterface", IBinder.class).invoke(null, binder);
     }
@@ -570,6 +734,10 @@ public final class VirtualContentObservers {
     }
 
     private static void log(String action, String stage, ProcessRecord owner, int count) {
+        log(action, stage, owner, count, "none");
+    }
+
+    private static void log(String action, String stage, ProcessRecord owner, int count, String capability) {
         try {
             synchronized (VirtualContentObservers.class) {
                 long now = SystemClock.elapsedRealtime();
@@ -577,7 +745,8 @@ public final class VirtualContentObservers {
                 if (logCount++ >= 60) return;
             }
             Slog.d("ContentObserver", "action=" + action + " stage=" + stage + " userId=" + owner.userId
-                    + " generation=" + owner.userGeneration + " package=" + owner.getPackageName() + " uriCount=" + count);
+                    + " generation=" + owner.userGeneration + " package=" + owner.getPackageName()
+                    + " uriCount=" + count + " capability=" + capability);
         } catch (Throwable ignored) { /* Notification behavior is independent of diagnostics. */ }
     }
 
@@ -607,14 +776,20 @@ public final class VirtualContentObservers {
         final IInterface transport;
         final Method callback;
         final Relay relay;
+        final ProcessRecord owner;
+        final ContentObserverOwnership ownership;
         final ArrayList<Registration> registrations = new ArrayList<>();
         volatile boolean dead;
         volatile boolean systemRequested;
-        Endpoint(IBinder binder, IInterface transport, Method callback) throws Exception {
+        Endpoint(IBinder binder, IInterface transport, Method callback, ProcessRecord owner,
+                IBinder callbackToken) throws Exception {
             this.binder = binder; this.transport = transport; this.callback = callback; this.relay = new Relay(this);
+            this.owner = owner;
+            this.ownership = new ContentObserverOwnership(callbackToken);
         }
         @Override public void binderDied() {
             dead = true;
+            ownership.cancel();
             synchronized (LOCK) { if (ENDPOINTS.get(binder) == this) ENDPOINTS.remove(binder); }
             cleanupSystem(this);
         }
@@ -686,7 +861,7 @@ public final class VirtualContentObservers {
     private static void deliverSystem(Endpoint endpoint, boolean self, Uri[] uris, int flags) throws Exception {
         ArrayList<Registration> snapshot;
         synchronized (LOCK) {
-            if (ENDPOINTS.get(endpoint.binder) != endpoint || endpoint.dead) return;
+            if (ENDPOINTS.get(endpoint.binder) != endpoint || endpoint.dead || !endpoint.ownership.isConfirmed()) return;
             snapshot = new ArrayList<>(endpoint.registrations);
         }
         Map<Registration, ArrayList<Uri>> eligible = new LinkedHashMap<>();
@@ -696,6 +871,8 @@ public final class VirtualContentObservers {
             for (Uri uri : uris) {
                 if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null
                         || !matches(entry.route.systemUri, entry.descendants, uri, flags)) continue;
+                if (SettingsProviderCallPolicy.isFrameworkObserverRead(entry.route.uri)
+                        && !SettingsProviderCallPolicy.isFrameworkObserverChange(entry.route.uri, uri)) continue;
                 // A newly installed guest provider must not inherit host-side observer events.
                 String authority = entry.route.uri.getAuthority();
                 if ((NexBoxCore.getHostPkg() + ".rocker").equals(authority)
@@ -753,7 +930,13 @@ public final class VirtualContentObservers {
                 if (now - logWindow >= 60_000) { logWindow = now; logCount = 0; }
                 if (logCount++ >= 60) return;
             }
-            Slog.w("ContentObserver", "action=" + action + " stage=" + stage + " reason=" + reason);
+            String operation;
+            switch (action == null ? "" : action) {
+                case "register": case "unregister": case "notify": case "confirmOwner":
+                case "readFrameworkSetting": case "cleanupSystem": operation = action; break;
+                default: operation = "unknown";
+            }
+            Slog.w("ContentObserver", "action=" + operation + " stage=" + stage + " reason=" + reason);
         } catch (Throwable ignored) { /* Keep callback cleanup independent of logs. */ }
     }
 }

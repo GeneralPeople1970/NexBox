@@ -594,11 +594,14 @@ public class IActivityManagerProxy extends BinderInvocationStub {
                         "rejected", "service_start_package_not_owned_by_current_guest");
                 throw new SecurityException("Guest service caller package is not current");
             }
-            if (Boolean.TRUE.equals(args[layout.foregroundIndex()])) {
-                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
-                        "rejected", "guest_foreground_service_lifecycle_unsupported");
-                throw new UnsupportedOperationException(
-                        "Guest foreground services are unsupported");
+            if (!ForegroundServiceCallPolicy.matchesGuestUser((Integer) args[layout.userIdIndex()],
+                    BActivityThread.getUserId(), NexBoxCore.getHostUserId())) {
+                throw new SecurityException("Guest service start targets another user");
+            }
+            Object caller = args[0];
+            if (!(caller instanceof IInterface) || !((IInterface) caller).asBinder().equals(
+                    BActivityThread.currentActivityThread().getActivityThread())) {
+                throw new SecurityException("Guest service start application thread is not current");
             }
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
@@ -606,6 +609,11 @@ public class IActivityManagerProxy extends BinderInvocationStub {
             if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
             ResolveInfo resolveInfo = packages.resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
             if (resolveInfo == null) {
+                if (Boolean.TRUE.equals(args[layout.foregroundIndex()])) {
+                    ServiceContractDiagnostics.record("ForegroundService", method.getName(), "rejected",
+                            "guest_host_foreground_service_unavailable");
+                    throw new SecurityException("Guest cannot start a host foreground service");
+                }
                 ResolveInfo host = NexBoxCore.getPackageManager().resolveService(intent, GET_META_DATA);
                 if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.serviceInfo)) return null;
                 if (NexBoxCore.get().isGuestProcess()) {
@@ -1161,12 +1169,8 @@ public class IActivityManagerProxy extends BinderInvocationStub {
                 return hookLegacyBroadcast(who, method, args);
             }
             Object[] request = args.clone();
-            if (ActivityManagerBroadcastCallPolicy.rejectGuestResultReceiver(
-                    guestProcess, request[descriptor.resultReceiverIndex()])) {
-                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
-                        "rejected", "guest_ordered_broadcast_result_receiver_unavailable");
-                throw new UnsupportedOperationException(
-                        "Guest ordered broadcast result receivers are unavailable");
+            if (guestProcess) {
+                return sendGuestBroadcast(descriptor, request);
             }
             Intent original = new Intent((Intent) request[descriptor.intentIndex()]);
             String[] requiredPermissions =
@@ -1203,6 +1207,54 @@ public class IActivityManagerProxy extends BinderInvocationStub {
                 };
             }
             return invokeBroadcastOriginal(who, method, request);
+        }
+
+        private static int sendGuestBroadcast(ActivityManagerBroadcastCallPolicy.Descriptor layout,
+                Object[] args) throws RemoteException {
+            AppConfig config = BActivityThread.getAppConfig();
+            Object applicationThread = args[layout.callerIndex()];
+            if (config == null || !(applicationThread instanceof IInterface)
+                    || !BActivityThread.currentActivityThread().getActivityThread().equals(
+                            ((IInterface) applicationThread).asBinder())
+                    || !ActivityManagerReceiverCallPolicy.matchesGuestUser(
+                            (Integer) args[layout.userIdIndex()], config.userId,
+                            NexBoxCore.getHostUserId())) {
+                throw new SecurityException("Broadcast caller or user is not current");
+            }
+            if ((Boolean) args[layout.stickyIndex()]) {
+                throw new SecurityException("Virtual sticky broadcasts are unsupported");
+            }
+            Bundle options = (Bundle) args[layout.optionsIndex()];
+            if ((Integer) args[layout.appOpIndex()] != -1 || options != null && !options.isEmpty()) {
+                ServiceContractDiagnostics.record("ActivityManager", "broadcastIntent", "rejected",
+                        "guest_broadcast_options_or_appop_unsupported");
+                throw new UnsupportedOperationException("Virtual broadcast options/AppOps are unsupported");
+            }
+            com.nexbox.core.entity.am.PendingResultData initial =
+                    new com.nexbox.core.entity.am.PendingResultData();
+            initial.mOrderedHint = (Boolean) args[layout.serializedIndex()];
+            initial.mResultCode = (Integer) args[layout.resultCodeIndex()];
+            initial.mResultData = (String) args[layout.resultDataIndex()];
+            initial.mResultExtras = (Bundle) args[layout.resultExtrasIndex()];
+            IBActivityManagerService activities = BActivityManager.get().getService();
+            if (activities == null) throw new IllegalStateException("Virtual broadcast service unavailable");
+            IBinder resultReceiver = InnerReceiverDelegate.resultReceiver(
+                    (IIntentReceiver) args[layout.resultReceiverIndex()]);
+            // The backend returns acceptance only. All receiver and result callbacks use separately
+            // issued completion tokens; no guest application-thread token reaches host AMS.
+            try {
+                return activities.broadcastIntent(new Intent((Intent) args[layout.intentIndex()]),
+                        (String) args[layout.resolvedTypeIndex()],
+                        (String[]) args[layout.requiredPermissionsIndex()],
+                        layout.excludedPermissionsIndex() < 0 ? null
+                                : (String[]) args[layout.excludedPermissionsIndex()],
+                        layout.excludedPackagesIndex() < 0 ? null
+                                : (String[]) args[layout.excludedPackagesIndex()],
+                        initial, resultReceiver, config.userId);
+            } catch (RemoteException | RuntimeException failure) {
+                InnerReceiverDelegate.discardResultReceiver(resultReceiver);
+                throw failure;
+            }
         }
 
         private static Object hookLegacyBroadcast(Object who, Method method, Object[] args)
@@ -1528,9 +1580,29 @@ public class IActivityManagerProxy extends BinderInvocationStub {
             if (!NexBoxCore.get().isGuestProcess()) {
                 return method.invoke(who, args);
             }
-            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
-                    "rejected", "guest_foreground_service_lifecycle_unsupported");
-            throw new UnsupportedOperationException("Guest foreground services are unsupported");
+            if (!ForegroundServiceCallPolicy.supportsSetForeground(method.getDeclaringClass().getName(),
+                    method.getName(), method.getReturnType().getName(), getParameterTypeNames(method))
+                    || args == null || args.length != 6 || !(args[0] instanceof ComponentName)
+                    || !(args[1] instanceof IBinder) || !(args[2] instanceof Integer)
+                    || args[3] != null && !(args[3] instanceof android.app.Notification)
+                    || !(args[4] instanceof Integer) || !(args[5] instanceof Integer)) {
+                ServiceContractDiagnostics.record("ForegroundService", method.getName(), "rejected", "unsupported_signature");
+                throw new UnsupportedOperationException("Unsupported guest foreground service signature");
+            }
+            return com.nexbox.core.proxy.GuestForegroundServices.setForeground(who, method, args);
+        }
+    }
+
+    @ProxyMethod("getForegroundServiceType")
+    public static class GetForegroundServiceType extends MethodHook {
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!NexBoxCore.get().isGuestProcess()) return invokeServiceMethod(who, method, args);
+            if (!ForegroundServiceCallPolicy.supportsGetForegroundType(method.getDeclaringClass().getName(),
+                    method.getName(), method.getReturnType().getName(), getParameterTypeNames(method))
+                    || args == null || args.length != 2 || !(args[0] instanceof ComponentName) || !(args[1] instanceof IBinder)) {
+                throw new UnsupportedOperationException("Unsupported foreground type query signature");
+            }
+            return com.nexbox.core.proxy.GuestForegroundServices.getType((ComponentName) args[0], (IBinder) args[1]);
         }
     }
 

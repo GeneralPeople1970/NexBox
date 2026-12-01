@@ -30,13 +30,18 @@ public final class GuestBroadcastCompletion {
     }
 
     public static boolean register(PendingResultData data) {
+        return register(data, null);
+    }
+
+    static boolean register(PendingResultData data,
+            java.util.function.Consumer<PendingResultData> completion) {
         if (data == null || data.mToken == null || data.mBToken == null || data.mFinished) {
             throw new IllegalArgumentException("Incomplete virtual broadcast completion");
         }
         synchronized (PENDING) {
             if (OWNED.containsKey(data.mToken)) return false;
             OWNED.put(data.mToken, Boolean.TRUE);
-            Entry entry = new Entry(data);
+            Entry entry = new Entry(data, completion);
             PENDING.put(data.mToken, entry);
             if (!HANDLER.postDelayed(entry.expire, RETENTION_MS)) {
                 PENDING.remove(data.mToken);
@@ -68,9 +73,17 @@ public final class GuestBroadcastCompletion {
             data.mResultExtras = extras;
             data.mAbortBroadcast = abort;
             data.mFinished = true;
-            report(data, entry.id, outcome);
+            data.mDeliveryFailed = "deliveryFailed".equals(outcome);
+            data.mDeliverySkipped = "unregistered".equals(outcome);
+            if (entry.completion == null) report(data, entry.id, outcome);
+            else entry.completion.accept(data);
         }
         return true;
+    }
+
+    public static void skip(PendingResultData original) {
+        finish(original.mToken, original.mResultCode, original.mResultData,
+                original.mResultExtras, false, "unregistered");
     }
 
     public static void fail(PendingResultData original, BroadcastReceiver.PendingResult pending) {
@@ -109,9 +122,11 @@ public final class GuestBroadcastCompletion {
         final PendingResultData data;
         final Runnable expire;
         final long id = NEXT_DELIVERY.incrementAndGet();
+        final java.util.function.Consumer<PendingResultData> completion;
 
-        Entry(PendingResultData data) {
+        Entry(PendingResultData data, java.util.function.Consumer<PendingResultData> completion) {
             this.data = data;
+            this.completion = completion;
             expire = () -> {
                 boolean expired = false;
                 synchronized (PENDING) {

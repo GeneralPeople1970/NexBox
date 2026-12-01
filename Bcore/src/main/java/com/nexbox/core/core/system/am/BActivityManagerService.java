@@ -59,6 +59,15 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         synchronized (mUserSpace) { mUserSpace.remove(userId); }
     }
 
+    public void processRetired(ProcessRecord owner) {
+        UserSpace space;
+        synchronized (mUserSpace) { space = mUserSpace.get(owner.userId); }
+        if (space != null) synchronized (space.mActiveServices) {
+            synchronized (mPms.getLifecycleLock()) { space.mActiveServices.processRetired(owner); }
+        }
+        com.nexbox.core.core.system.notification.BNotificationManagerService.get().cleanupForegroundProcess(owner);
+    }
+
     /** Called in-process after the guarded name save, without holding the lifecycle lock. */
     public void refreshUserTaskLabels(BUserInfo user, Bundle result) {
         ActivityStack stack;
@@ -183,6 +192,19 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override
     public Intent prepareBroadcast(Intent intent, String resolvedType, String[] permissions, String[] excludedPermissions, String[] excludedPackages, int userId) {
         return mBroadcastManager.prepare(intent, resolvedType, permissions, excludedPermissions, excludedPackages, userId);
+    }
+
+    @Override
+    public int broadcastIntent(Intent intent, String resolvedType, String[] permissions,
+            String[] excludedPermissions, String[] excludedPackages, PendingResultData initialResult,
+            IBinder resultReceiver, int userId) throws RemoteException {
+        return mBroadcastManager.send(intent, resolvedType, permissions, excludedPermissions,
+                excludedPackages, initialResult, resultReceiver, userId);
+    }
+
+    @Override
+    public boolean isBroadcastDeliveryCurrent(IBinder token, String deliveryId, long generation) {
+        return mBroadcastManager.isDeliveryCurrent(token, deliveryId, generation);
     }
 
     @Override
@@ -1203,6 +1225,34 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override public Bundle contentObserverOperation(String operation, Bundle request) {
         return VirtualContentObservers.operation(operation, request);
     }
+    @Override public Bundle clipboardOperation(String operation, Bundle request) {
+        return VirtualClipboard.operation(operation, request);
+    }
+    @Override public Bundle foregroundServiceOperation(String operation, Bundle request) {
+        ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
+        if (request == null) throw new IllegalArgumentException("Missing foreground service request");
+        UserSpace space;
+        synchronized (mUserSpace) { space = mUserSpace.get(caller.userId); }
+        if (space == null) throw new SecurityException("Foreground service user space expired");
+        synchronized (space.mActiveServices) {
+            synchronized (mPms.getLifecycleLock()) {
+                requireCurrentUserCaller(caller.userId);
+                if (request.getLong("generation") != caller.userGeneration
+                        || !caller.equals(request.getBinder("processToken"))
+                        || BProcessManagerService.get().findProcessByPid(Binder.getCallingPid()) != caller) {
+                    throw new SecurityException("Foreground service process lifetime expired");
+                }
+                try {
+                    return space.mActiveServices.foregroundOperation(operation, request, caller);
+                } catch (RuntimeException failure) {
+                    com.nexbox.core.utils.ForegroundServiceDiagnostics.record("action=operation stage=failed package=" + caller.getPackageName()
+                            + " userId=" + caller.userId + " generation=" + caller.userGeneration
+                            + " reason=" + failure.getClass().getSimpleName());
+                    throw failure;
+                }
+            }
+        }
+    }
     @Override public void validateScreenCaptureActivity(IBinder token) {
         ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
         UserSpace space;
@@ -1248,12 +1298,17 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
                 || BProcessManagerService.get().findProcessByPid(Binder.getCallingPid()) != caller) {
             throw new SecurityException("Clipboard caller lifetime expired");
         }
+        return hasGuestTopResumedActivity(caller);
+    }
+    boolean hasGuestTopResumedActivity(ProcessRecord caller) {
+        if (caller == null || caller.bActivityThread == null) return false;
         UserSpace space;
         synchronized (mUserSpace) { space = mUserSpace.get(caller.userId); }
         if (space == null || !space.mStack.hasTopResumedActivity(caller)) return false;
-        return captureCallerGeneration(caller.userId) == generation
+        com.nexbox.core.core.system.user.BUserInfo user = BUserManagerService.get().getUserInfo(caller.userId);
+        return user != null && user.createTime == caller.userGeneration
                 && caller.bActivityThread.asBinder().isBinderAlive()
-                && BProcessManagerService.get().findProcessByPid(Binder.getCallingPid()) == caller;
+                && BProcessManagerService.get().findProcessByPid(caller.pid) == caller;
     }
     boolean hasVirtualPermission(String packageName, String permission, int userId) {
         return mBroadcastManager.hasPermission(packageName, permission, userId);
@@ -1266,8 +1321,9 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         UserSpace space = getOrCreateSpaceLocked(userId);
         synchronized (space.mStack) { return space.mStack.prepareHostDocumentActivity(intent, userId); }
     }
-    public void dispatchPendingBroadcast(Intent intent, int userId, long generation, String creator) {
-        mBroadcastManager.dispatchPending(intent, userId, generation, creator);
+    public void dispatchPendingBroadcast(Intent intent, int userId, long generation, String creator,
+            android.content.BroadcastReceiver receiver) {
+        mBroadcastManager.dispatchPending(intent, userId, generation, creator, receiver);
     }
 
     /** Prepare without global locks; dispatch only into the originally captured user space. */

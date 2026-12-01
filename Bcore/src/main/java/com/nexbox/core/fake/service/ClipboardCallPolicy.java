@@ -2,7 +2,7 @@ package com.nexbox.core.fake.service;
 
 import java.lang.reflect.Method;
 
-/** Version-aware Binder identity mapping, deliberately independent of clipboard payloads. */
+/** Explicit platform signatures admitted to the virtual clipboard; never calls system clipboard. */
 final class ClipboardCallPolicy {
     private static final String CLIPBOARD_SERVICE = "android.content.IClipboard";
 
@@ -26,10 +26,19 @@ final class ClipboardCallPolicy {
     }
 
     static boolean mayDeliverClipboardChange(boolean virtualClipboardBackendAvailable,
-            boolean systemCaller, boolean ownerLifetimeMatches,
+            boolean owningCoreCaller, boolean ownerLifetimeMatches,
             boolean guestHasTopResumedActivity) {
-        return virtualClipboardBackendAvailable && systemCaller && ownerLifetimeMatches
+        return virtualClipboardBackendAvailable && owningCoreCaller && ownerLifetimeMatches
                 && guestHasTopResumedActivity;
+    }
+
+    static void requireDefaultDevice(Method method, Object[] args) {
+        Class<?>[] types = method.getParameterTypes();
+        if (types.length >= 2 && types[types.length - 1] == int.class
+                && types[types.length - 2] == int.class
+                && (!(args[args.length - 1] instanceof Integer) || (Integer) args[args.length - 1] != 0)) {
+            throw new SecurityException("Virtual clipboard device is unsupported");
+        }
     }
 
     static boolean exposeGuestWrapper(boolean guestProcess) {

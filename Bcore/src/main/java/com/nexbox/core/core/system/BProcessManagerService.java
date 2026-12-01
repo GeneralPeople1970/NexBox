@@ -754,6 +754,15 @@ public class BProcessManagerService implements ISystemService {
         boolean starting = pending != null && pending.record == record;
         if (!current && !starting && (!ownsSlot || lease.retired)) return;
         mLiveIdentityProcesses.remove(record.pid, record);
+        // Registry cleanup takes its own locks; do not invert registry -> process lookups.
+        NexBoxCore.get().getHandler().post(() -> {
+            try { com.nexbox.core.core.system.am.VirtualClipboard.removeProcess(record); }
+            catch (RuntimeException failure) { Slog.w(TAG, "action=retireClipboard stage=failed reason=" + failure.getClass().getSimpleName()); }
+            try { com.nexbox.core.core.system.am.VirtualContentObservers.removeProcess(record); }
+            catch (RuntimeException failure) { Slog.w(TAG, "action=retireContentObservers stage=failed reason=" + failure.getClass().getSimpleName()); }
+            try { com.nexbox.core.core.system.am.BActivityManagerService.get().processRetired(record); }
+            catch (RuntimeException failure) { Slog.w(TAG, "action=retireServices stage=failed reason=" + failure.getClass().getSimpleName()); }
+        });
         if (starting) {
             pending.cancelled = true;
             pending.result = null;

@@ -13,6 +13,7 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -42,10 +43,12 @@ import com.nexbox.core.entity.am.PendingResultData;
 import com.nexbox.core.entity.am.ReceiverData;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.utils.compat.PackageSignaturesCompat;
+import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
 /** Owns host carrier results and individual virtual receiver lifetimes. */
 public final class BroadcastManager implements PackageMonitor {
     public static final int TIMEOUT = 9000;
+    private static final int PRIVATE_BATCH_TIMEOUT = 55_000;
     private static BroadcastManager instance;
     private final BPackageManagerService packages;
     private final Handler timer = new Handler(Looper.getMainLooper());
@@ -55,6 +58,10 @@ public final class BroadcastManager implements PackageMonitor {
     private final Map<String, List<BroadcastReceiver>> registrations = new HashMap<>();
     private final Map<IBinder, Dynamic> dynamic = new HashMap<>();
     private final Map<IBinder, Delivery> deliveries = new HashMap<>();
+    private final Set<Batch> batches = new HashSet<>();
+    private final MicrophoneMuteSignalRelay microphoneMuteSignal = new MicrophoneMuteSignalRelay();
+    private long logWindow;
+    private int logCount;
 
     public static synchronized BroadcastManager startSystem(BActivityManagerService ams, BPackageManagerService pm) {
         if (instance == null) instance = new BroadcastManager(pm);
@@ -118,19 +125,81 @@ public final class BroadcastManager implements PackageMonitor {
         return new Intent(carrierAction).setPackage(NexBoxCore.getHostPkg()).putExtra("ticket", ticket);
     }
 
+    public int send(Intent intent, String type, String[] permissions, String[] excludedPermissions,
+            String[] excludedPackages, PendingResultData initial, IBinder resultReceiver, int userId)
+            throws RemoteException {
+        ProcessRecord sender = caller();
+        if (sender.userId != userId || intent == null || initial == null) {
+            throw new SecurityException("Broadcast user or initial result is invalid");
+        }
+        if (isProtected(intent.getAction())) throw new SecurityException("Protected broadcast");
+        Request request = new Request(intent, type, permissions, sender.userId,
+                sender.userGeneration, sender.getPackageName(), excludedPermissions, excludedPackages);
+        request.origin = sender;
+        request.resultReceiver = resultReceiver;
+        PendingResultData pending = new PendingResultData();
+        // Never trust a caller-supplied completion token, abort state, receiver type or sender.
+        pending.mOrderedHint = initial.mOrderedHint;
+        pending.mResultCode = initial.mResultCode;
+        pending.mResultData = initial.mResultData;
+        pending.mResultExtras = initial.mResultExtras == null ? null : new Bundle(initial.mResultExtras);
+        pending.mSendingUser = sender.userId;
+        pending.mUserGeneration = sender.userGeneration;
+        pending.mFlags = intent.getFlags();
+        enqueueResolved(request, pending, null, null);
+        logLifecycle(() -> "action=sendBroadcast stage=accepted userId=" + userId
+                + " generation=" + sender.userGeneration + " package=" + sender.getPackageName()
+                + " ordered=" + pending.mOrderedHint + " finalReceiver=" + (resultReceiver != null));
+        return 0; // ActivityManager.BROADCAST_SUCCESS: accepted, not receiver completion.
+    }
+
     private boolean isProtected(String action) {
         try {
-            Object pm = Class.forName("android.app.AppGlobals").getMethod("getPackageManager").invoke(null);
-            return Boolean.TRUE.equals(Class.forName("android.content.pm.IPackageManager")
-                    .getMethod("isProtectedBroadcast", String.class).invoke(pm, action));
+            Class<?> globals = Class.forName("android.app.AppGlobals", false, IBinder.class.getClassLoader());
+            Class<?> manager = Class.forName("android.content.pm.IPackageManager", false, IBinder.class.getClassLoader());
+            java.lang.reflect.Method getManager = platformMethod(globals, "getPackageManager");
+            java.lang.reflect.Method query = platformMethod(manager, "isProtectedBroadcast", String.class);
+            Object pm = getManager.invoke(null);
+            if (pm == null || query.getReturnType() != boolean.class) {
+                throw new IllegalStateException("Broadcast protection service unavailable");
+            }
+            return Boolean.TRUE.equals(query.invoke(pm, action));
         } catch (ReflectiveOperationException failure) {
             throw new SecurityException("Cannot verify broadcast protection", failure);
         }
     }
 
+    private static java.lang.reflect.Method platformMethod(Class<?> type, String name, Class<?>... args)
+            throws ReflectiveOperationException {
+        java.lang.reflect.Method method;
+        try {
+            method = type.getMethod(name, args);
+            method.setAccessible(true);
+            return method;
+        } catch (NoSuchMethodException | RuntimeException hidden) {
+            method = HiddenApiBypass.getDeclaredMethod(type, name, args);
+        }
+        method.setAccessible(true);
+        return method;
+    }
+
     public void registerDynamic(IBinder binder, IntentFilter filter, String permission, int flags) throws RemoteException {
         ProcessRecord process = caller();
         if (binder == null || filter == null) throw new IllegalArgumentException("Missing receiver");
+        if (binder.equals(process.bActivityThread.asBinder())) {
+            throw new IllegalArgumentException("An application-thread Binder is not a registered receiver");
+        }
+        if ((flags & (Context.RECEIVER_EXPORTED | Context.RECEIVER_NOT_EXPORTED))
+                == (Context.RECEIVER_EXPORTED | Context.RECEIVER_NOT_EXPORTED) || (flags & ~7) != 0) {
+            throw new IllegalArgumentException("Invalid receiver export flags");
+        }
+        if (MicrophoneMuteSignalRelay.observes(filter)) {
+            if (!isProtected(android.media.AudioManager.ACTION_MICROPHONE_MUTE_CHANGED)) {
+                throw new SecurityException("Microphone state signal is not protected by this platform");
+            }
+            // Never hold the dynamic registry monitor while registering with system_server.
+            microphoneMuteSignal.ensureRegistered(dispatch, this::microphoneMuteChanged);
+        }
         synchronized (this) {
             Dynamic current = dynamic.get(binder);
             if (current != null) {
@@ -144,16 +213,70 @@ public final class BroadcastManager implements PackageMonitor {
                 return;
             }
             Dynamic registration = new Dynamic(binder, process);
+            if (dynamic.size() >= 1024 || dynamic.values().stream().filter(entry -> entry.owner == process).count() >= 256) {
+                throw new IllegalStateException("Too many registered broadcast receivers");
+            }
             registration.filters.add(new Filter(filter, permission, flags));
-            registration.death = () -> { synchronized (BroadcastManager.this) { dynamic.remove(binder); } };
+            registration.death = () -> retireDynamic(registration);
             binder.linkToDeath(registration.death, 0);
+            registration.processBinder = process.bActivityThread.asBinder();
+            try {
+                registration.processBinder.linkToDeath(registration.death, 0);
+            } catch (RemoteException | RuntimeException failure) {
+                binder.unlinkToDeath(registration.death, 0);
+                throw failure;
+            }
             dynamic.put(binder, registration);
         }
     }
 
-    void dispatchPending(Intent intent, int userId, long generation, String creator) {
+    private void microphoneMuteChanged() {
+        Set<ProcessRecord> owners = new HashSet<>();
+        synchronized (this) {
+            for (Dynamic registration : dynamic.values()) {
+                for (Filter filter : registration.filters) {
+                    if (MicrophoneMuteSignalRelay.observes(filter.intent)) {
+                        owners.add(registration.owner);
+                        break;
+                    }
+                }
+            }
+        }
+        Map<Integer, Long> recipients = new HashMap<>();
+        for (ProcessRecord owner : owners) {
+            if (live(owner)) recipients.put(owner.userId, owner.userGeneration);
+        }
+        // Registered-only prevents creating guest processes or delivering this signal to a
+        // manifest receiver. The existing queue rechecks exact Dynamic/ProcessRecord lifetimes.
+        for (Map.Entry<Integer, Long> recipient : recipients.entrySet()) {
+            if (!valid(recipient.getKey(), recipient.getValue())) continue;
+            enqueue(new Request(MicrophoneMuteSignalRelay.signal(), null, null,
+                    recipient.getKey(), recipient.getValue(), null), new PendingResultData(), null);
+        }
+    }
+
+    void dispatchPending(Intent intent, int userId, long generation, String creator, BroadcastReceiver receiver) {
         if (!valid(userId, generation) || isProtected(intent.getAction())) throw new SecurityException("Invalid pending broadcast");
-        enqueue(new Request(intent, intent.getType(), null, userId, generation, creator), new PendingResultData(), null);
+        Request request = new Request(intent, intent.getType(), null, userId, generation, creator);
+        request.pendingReceipt = receiver != null;
+        if (receiver == null) enqueue(request, new PendingResultData(), null);
+        else enqueueHost(request, receiver, null);
+    }
+
+    private void retireDynamic(Dynamic registration) {
+        synchronized (this) {
+            if (dynamic.get(registration.binder) != registration) return;
+            dynamic.remove(registration.binder);
+            unlinkDynamic(registration);
+            for (Delivery delivery : new ArrayList<>(deliveries.values())) {
+                if (delivery.target.dynamic == registration) complete(delivery, null, "receiverDied");
+            }
+        }
+    }
+
+    private static void unlinkDynamic(Dynamic registration) {
+        registration.binder.unlinkToDeath(registration.death, 0);
+        if (registration.processBinder != null) registration.processBinder.unlinkToDeath(registration.death, 0);
     }
 
     private static boolean sameFilter(IntentFilter first, IntentFilter second) {
@@ -175,7 +298,13 @@ public final class BroadcastManager implements PackageMonitor {
             Dynamic registration = dynamic.get(binder);
             if (registration != null && registration.owner != process) throw new SecurityException("Receiver owner mismatch");
             dynamic.remove(binder);
-            if (registration != null) binder.unlinkToDeath(registration.death, 0);
+            if (registration != null) unlinkDynamic(registration);
+            for (Delivery delivery : new ArrayList<>(deliveries.values())) {
+                // Already-dispatched goAsync results retain their own lifetime until finish/death.
+                if (registration != null && delivery.target.dynamic == registration && delivery.owner == null) {
+                    complete(delivery, null, "unregistered");
+                }
+            }
         }
     }
 
@@ -297,7 +426,8 @@ public final class BroadcastManager implements PackageMonitor {
         } catch (RuntimeException | android.os.RemoteException failure) {
             Slog.e("BroadcastManager", "Cannot resolve virtual broadcast", failure);
         } finally {
-            if (!queued) finishHost(host, pending, "enqueueFailed");
+            if (!queued) finishHost(host, pending, "enqueueFailed",
+                    request.pendingReceipt ? request.intent : null, false);
         }
     }
 
@@ -338,10 +468,19 @@ public final class BroadcastManager implements PackageMonitor {
             }
         }
         targets.sort((a, b) -> Integer.compare(b.priority, a.priority));
+        if (targets.size() > 1024) throw new IllegalStateException("Too many broadcast targets");
         Batch batch = new Batch(request, pending, targets, host);
-        if (!timer.postDelayed(batch.timeout, TIMEOUT)) throw new IllegalStateException("Broadcast timer unavailable");
+        synchronized (this) {
+            if (batches.size() >= 256) throw new IllegalStateException("Too many active broadcasts");
+            batches.add(batch);
+        }
+        if (!timer.postDelayed(batch.timeout, host == null ? PRIVATE_BATCH_TIMEOUT : TIMEOUT)) {
+            synchronized (this) { batches.remove(batch); }
+            throw new IllegalStateException("Broadcast timer unavailable");
+        }
         if (!dispatch.post(() -> advance(batch))) {
             timer.removeCallbacks(batch.timeout);
+            synchronized (this) { batches.remove(batch); }
             throw new IllegalStateException("Broadcast dispatch queue unavailable");
         }
     }
@@ -351,16 +490,17 @@ public final class BroadcastManager implements PackageMonitor {
         boolean shouldClose;
         synchronized (this) {
             if (batch.finished) return;
-            shouldClose = !valid(batch.request.userId, batch.request.generation)
-                    || (batch.pending.mOrderedHint && batch.pending.mAbortBroadcast);
-            while (!shouldClose && batch.next < batch.targets.size()) {
-                Delivery delivery = new Delivery(batch, batch.targets.get(batch.next++));
+            shouldClose = !valid(batch.request.userId, batch.request.generation);
+            if (!shouldClose) for (int index : batch.sequence.take(batch.pending.mAbortBroadcast)) {
+                Target target = index == BroadcastQueueState.FINAL
+                        ? new Target(new Dynamic(batch.request.resultReceiver, batch.request.origin))
+                        : batch.targets.get(index);
+                Delivery delivery = new Delivery(batch, target, index);
                 deliveries.put(delivery.token, delivery);
                 batch.active.add(delivery);
                 ready.add(delivery);
-                if (batch.pending.mOrderedHint) break;
             }
-            shouldClose |= batch.active.isEmpty() && batch.next == batch.targets.size();
+            shouldClose |= batch.sequence.finished();
         }
         if (shouldClose) { close(batch); return; }
         for (Delivery delivery : ready) deliver(delivery);
@@ -371,10 +511,14 @@ public final class BroadcastManager implements PackageMonitor {
         try {
             synchronized (this) {
                 if (delivery.batch.finished || deliveries.get(delivery.token) != delivery) return;
-                if (delivery.target.dynamic != null && dynamic.get(delivery.target.dynamic.binder) != delivery.target.dynamic) {
+                if (delivery.target.dynamic != null && !delivery.target.finalReceiver
+                        && dynamic.get(delivery.target.dynamic.binder) != delivery.target.dynamic) {
                     complete(delivery, null);
                     return;
                 }
+            }
+            if (!timer.postDelayed(delivery.timeout, TIMEOUT)) {
+                throw new IllegalStateException("Broadcast delivery timer unavailable");
             }
             ActivityInfo receiverInfo = delivery.target.info;
             synchronized (packages.getLifecycleLock()) {
@@ -405,7 +549,7 @@ public final class BroadcastManager implements PackageMonitor {
                 }
                 synchronized (this) {
                     if (delivery.batch.finished || deliveries.get(delivery.token) != delivery) return;
-                    if (delivery.target.dynamic != null
+                    if (delivery.target.dynamic != null && !delivery.target.finalReceiver
                             && (dynamic.get(delivery.target.dynamic.binder) != delivery.target.dynamic
                             || !dynamicDeliveryPermitted(request, delivery.target.dynamic))) {
                         complete(delivery, null);
@@ -418,20 +562,25 @@ public final class BroadcastManager implements PackageMonitor {
                     }
                     delivery.owner = process;
                     delivery.processBinder = process.bActivityThread.asBinder();
-                    delivery.death = () -> complete(delivery, null);
+                    delivery.death = () -> complete(delivery, null, "processDied");
                     delivery.processBinder.linkToDeath(delivery.death, 0);
                     data.intent = new Intent(request.intent);
                     data.activityInfo = receiverInfo;
                     data.data = delivery.batch.pending.copyForReceiver(delivery.token);
+                    // abortBroadcast only suppresses ordinary receivers, never the final result.
+                    if (delivery.target.finalReceiver) data.data.mAbortBroadcast = false;
+                    if (delivery.target.finalReceiver) data.data.mOrderedHint = false;
                     data.data.mSendingUser = request.userId;
+                    data.data.mUserGeneration = request.generation;
                     delivery.resultId = data.data.mBToken;
                 }
             }
             if (delivery.target.dynamic == null) process.bActivityThread.scheduleReceiver(data);
-            else IBroadcastDelivery.Stub.asInterface(delivery.target.dynamic.binder).receive(data);
+            else process.bActivityThread.scheduleRegisteredReceiver(delivery.target.dynamic.binder, data);
         } catch (Throwable failure) {
-            Slog.e("BroadcastManager", "Virtual receiver delivery failed", failure);
-            complete(delivery, null);
+            Slog.w("BroadcastManager", "action=deliverBroadcast stage=dispatch result=failed reason="
+                    + failure.getClass().getSimpleName());
+            complete(delivery, null, "dispatchFailed");
         }
     }
 
@@ -458,51 +607,107 @@ public final class BroadcastManager implements PackageMonitor {
     }
 
     public void finish(PendingResultData result) {
-        if (result == null) return;
+        if (result == null || !result.mFinished) return;
         ProcessRecord caller = BProcessManagerService.get().findProcessByPid(Binder.getCallingPid());
         if (Binder.getCallingUid() != NexBoxCore.getHostUid() || caller == null || !live(caller)) return;
         synchronized (this) {
             Delivery delivery = deliveries.get(result.mToken);
             if (delivery == null || delivery.owner != caller
                     || !Objects.equals(delivery.resultId, result.mBToken)
+                    || result.mUserGeneration != caller.userGeneration
                     || !valid(caller.userId, caller.userGeneration)) return;
             complete(delivery, result);
         }
     }
 
-    private synchronized void complete(Delivery delivery, PendingResultData result) {
+    public boolean isDeliveryCurrent(IBinder token, String resultId, long generation) {
+        ProcessRecord process = caller();
+        synchronized (this) {
+            Delivery delivery = deliveries.get(token);
+            return delivery != null && delivery.owner == process && !delivery.batch.finished
+                    && Objects.equals(delivery.resultId, resultId)
+                    && process.userGeneration == generation
+                    && delivery.batch.request.generation == generation;
+        }
+    }
+
+    private void complete(Delivery delivery, PendingResultData result) {
+        complete(delivery, result, result == null ? "skipped"
+                : result.mDeliveryFailed ? "deliveryFailed"
+                : result.mDeliverySkipped ? "unregistered" : "receiverFinished");
+    }
+
+    private synchronized void complete(Delivery delivery, PendingResultData result, String outcome) {
         if (deliveries.remove(delivery.token) != delivery) return;
+        timer.removeCallbacks(delivery.timeout);
         if (delivery.processBinder != null && delivery.death != null) delivery.processBinder.unlinkToDeath(delivery.death, 0);
         Batch batch = delivery.batch;
         batch.active.remove(delivery);
-        if (result != null && batch.pending.mOrderedHint) {
+        batch.sequence.complete(delivery.index);
+        if ("receiverTimeout".equals(outcome) || "processDied".equals(outcome)
+                || "receiverDied".equals(outcome) || "dispatchFailed".equals(outcome)
+                || "deliveryFailed".equals(outcome)) batch.unconfirmed = true;
+        if (result != null && batch.pending.mOrderedHint && !delivery.target.finalReceiver) {
             batch.pending.mResultCode = result.mResultCode;
             batch.pending.mResultData = result.mResultData;
-            batch.pending.mResultExtras = result.mResultExtras;
+            batch.pending.mResultExtras = result.mResultExtras == null ? null : new Bundle(result.mResultExtras);
             batch.pending.mAbortBroadcast = result.mAbortBroadcast && (batch.request.intent.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0;
         }
-        if (batch.pending.mOrderedHint || batch.active.isEmpty()) dispatch.post(() -> advance(batch));
+        logLifecycle(() -> "action=finishBroadcast stage=receiverReleased userId="
+                + batch.request.userId + " generation=" + batch.request.generation
+                + " kind=" + (delivery.target.finalReceiver ? "final" : delivery.target.dynamic == null ? "manifest" : "dynamic")
+                + " outcome=" + outcome);
+        if (batch.pending.mOrderedHint || batch.active.isEmpty()) {
+            if (!dispatch.post(() -> advance(batch))) {
+                // HandlerThread is process-owned and never intentionally stopped. Failure is
+                // unconfirmed; retain the host deadline rather than call Binder while locked.
+                Slog.w("BroadcastManager", "action=finishBroadcast stage=queueUnavailable result=unconfirmed");
+            }
+        }
+    }
+
+    private void logLifecycle(java.util.function.Supplier<String> message) {
+        if (!Slog.isLoggable("BroadcastManager", android.util.Log.DEBUG)) return;
+        synchronized (this) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - logWindow >= 60_000) { logWindow = now; logCount = 0; }
+            if (logCount++ >= 60) return;
+        }
+        Slog.dLazy("BroadcastManager", message);
     }
 
     private void close(Batch batch) {
+        boolean receiptConfirmed;
         synchronized (this) {
             if (batch.finished) return;
+            receiptConfirmed = batch.sequence.finished() && batch.active.isEmpty()
+                    && valid(batch.request.userId, batch.request.generation)
+                    && !batch.unconfirmed;
             batch.finished = true;
+            batch.sequence.close();
+            batches.remove(batch);
             timer.removeCallbacks(batch.timeout);
             for (Delivery delivery : new ArrayList<>(batch.active)) {
                 deliveries.remove(delivery.token);
+                timer.removeCallbacks(delivery.timeout);
                 if (delivery.processBinder != null && delivery.death != null) delivery.processBinder.unlinkToDeath(delivery.death, 0);
             }
             batch.active.clear();
         }
         // The OS Binder call must not hold the virtual broadcast registry lock.
-        finishHost(batch.host, batch.pending, "batchClosed");
+        finishHost(batch.host, batch.pending, "batchClosed",
+                batch.request.pendingReceipt ? batch.request.intent : null, receiptConfirmed);
     }
 
     private static void finishHost(HostBroadcastResult host, PendingResultData state, String reason) {
+        finishHost(host, state, reason, null, true);
+    }
+
+    private static void finishHost(HostBroadcastResult host, PendingResultData state, String reason,
+            Intent dispatched, boolean confirmed) {
         if (host == null) return;
         try {
-            if (host.finish(state)) {
+            if (host.finish(state, dispatched, confirmed)) {
                 Slog.dLazy("BroadcastManager", () -> "action=finishBroadcast stage=hostFinishRequested reason=" + reason);
             }
         } catch (Throwable failure) {
@@ -591,6 +796,8 @@ public final class BroadcastManager implements PackageMonitor {
         final Intent intent; final String type; final String[] permissions; final int userId; final long generation; final String sender;
         final String[] excludedPermissions; final String[] excludedPackages;
         ProcessRecord origin; // Captured server-side; never taken from caller-supplied extras.
+        IBinder resultReceiver;
+        boolean pendingReceipt;
         Request(Intent intent, String type, String[] permissions, int userId, long generation, String sender) {
             this(intent, type, permissions, userId, generation, sender, null, null);
         }
@@ -607,30 +814,50 @@ public final class BroadcastManager implements PackageMonitor {
     }
     private static final class Dynamic {
         final IBinder binder; final ProcessRecord owner; final List<Filter> filters = new ArrayList<>();
+        IBinder processBinder;
         IBinder.DeathRecipient death;
         Dynamic(IBinder binder, ProcessRecord owner) { this.binder = binder; this.owner = owner; }
     }
     private static final class Target {
         final ActivityInfo info; final Dynamic dynamic; final int priority;
-        Target(ActivityInfo info, Dynamic dynamic, int priority) { this.info = info; this.dynamic = dynamic; this.priority = priority; }
+        final boolean finalReceiver;
+        Target(ActivityInfo info, Dynamic dynamic, int priority) { this.info = info; this.dynamic = dynamic; this.priority = priority; finalReceiver = false; }
+        Target(Dynamic result) { info = null; dynamic = result; priority = 0; finalReceiver = true; }
     }
     private final class Batch {
         final Request request; final PendingResultData pending; final List<Target> targets; final Set<Delivery> active = new HashSet<>();
         final HostBroadcastResult host;
-        int next; volatile boolean finished;
+        final BroadcastQueueState sequence;
+        volatile boolean finished;
+        boolean unconfirmed;
         final Runnable timeout;
         Batch(Request request, PendingResultData pending, List<Target> targets, HostBroadcastResult host) {
             this.request = request; this.pending = pending; this.targets = targets;
             this.host = host;
+            sequence = new BroadcastQueueState(targets.size(), pending.mOrderedHint, request.resultReceiver != null);
             timeout = () -> {
-                Slog.w("BroadcastManager", "Broadcast deadline expired user=" + request.userId);
+                Slog.w("BroadcastManager", "action=finishBroadcast stage=batchDeadline result=unconfirmed"
+                        + " route=" + (host == null ? "virtual" : "host")
+                        + " userId=" + request.userId + " generation=" + request.generation);
                 close(this);
             };
         }
     }
-    private static final class Delivery {
+    private final class Delivery {
         final IBinder token = new Binder(); final Batch batch; final Target target;
+        final int index;
+        final Runnable timeout;
         ProcessRecord owner; IBinder processBinder; IBinder.DeathRecipient death; String resultId;
-        Delivery(Batch batch, Target target) { this.batch = batch; this.target = target; }
+        Delivery(Batch batch, Target target, int index) {
+            this.batch = batch; this.target = target; this.index = index;
+            timeout = () -> {
+                synchronized (BroadcastManager.this) {
+                    if (deliveries.get(token) != this) return;
+                    Slog.w("BroadcastManager", "action=finishBroadcast stage=receiverTimeout result=unconfirmed"
+                            + " userId=" + batch.request.userId + " generation=" + batch.request.generation);
+                    complete(this, null, "receiverTimeout");
+                }
+            };
+        }
     }
 }

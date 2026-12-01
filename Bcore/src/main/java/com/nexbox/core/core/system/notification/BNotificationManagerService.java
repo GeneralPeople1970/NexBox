@@ -40,6 +40,7 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     public static final String CHANNEL_NAMESPACE = UserResourceNamespace.CHANNEL_MARKER;
     public static final String GROUP_NAMESPACE = UserResourceNamespace.GROUP_MARKER;
     private final NotificationManager real = NexBoxCore.getContext().getSystemService(NotificationManager.class);
+    private final java.util.Map<Integer, ForegroundIdentity> foregroundIds = new java.util.HashMap<>();
     public static BNotificationManagerService get() { return INSTANCE; }
     @Override public void systemReady() { NotificationChannelManager.get(); }
 
@@ -175,6 +176,138 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         real.notify(tag(tag, pkg, userId), id, mapped);
     }
 
+    /** Called only after ActiveServices has checked the exact live service/process token. */
+    public Notification prepareForegroundNotification(ProcessRecord owner, Notification source) {
+        if (caller(owner.userId) != owner || source == null || source.getSmallIcon() == null) {
+            throw new SecurityException("Foreground notification owner or icon is unavailable");
+        }
+        String channel = scoped(source.getChannelId(), CHANNEL_NAMESPACE, owner.getPackageName(), owner.userId);
+        if (channel == null || real.getNotificationChannel(channel) == null) {
+            throw new IllegalArgumentException("Foreground notification channel does not exist");
+        }
+        android.os.Bundle extras = source.extras == null ? android.os.Bundle.EMPTY : source.extras;
+        // SystemUI cannot inflate guest resources under the host package. Use the host's
+        // standard template and retain the notification's visible text and action capabilities.
+        Notification.Builder builder = new Notification.Builder(NexBoxCore.getContext(), channel)
+                .setSmallIcon(NexBoxCore.getContext().getApplicationInfo().icon)
+                .setContentTitle(extras.getCharSequence(Notification.EXTRA_TITLE))
+                .setContentText(extras.getCharSequence(Notification.EXTRA_TEXT))
+                .setSubText(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
+                .setContentIntent(source.contentIntent)
+                .setDeleteIntent(source.deleteIntent)
+                .setCategory(source.category)
+                .setWhen(source.when)
+                .setShowWhen(extras.getBoolean(Notification.EXTRA_SHOW_WHEN, true))
+                .setColor(source.color)
+                .setVisibility(source.visibility)
+                .setOnlyAlertOnce((source.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+                .setOngoing(true);
+        if (source.actions != null) for (Notification.Action action : source.actions) {
+            // Guest resource icons cannot be loaded by SystemUI; labels and PendingIntents remain.
+            Notification.Action.Builder mappedAction = new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(
+                    NexBoxCore.getContext(), NexBoxCore.getContext().getApplicationInfo().icon),
+                    action.title, action.actionIntent).addExtras(action.getExtras())
+                    .setAllowGeneratedReplies(action.getAllowGeneratedReplies()).setSemanticAction(action.getSemanticAction())
+                    .setContextual(action.isContextual()).setAuthenticationRequired(action.isAuthenticationRequired());
+            if (action.getRemoteInputs() != null) for (android.app.RemoteInput input : action.getRemoteInputs()) mappedAction.addRemoteInput(input);
+            if (action.getDataOnlyRemoteInputs() != null) for (android.app.RemoteInput input : action.getDataOnlyRemoteInputs()) mappedAction.addRemoteInput(input);
+            builder.addAction(mappedAction.build());
+        }
+        Notification result = builder.build();
+        BRNotificationO.get(result)._set_mGroupKey(scoped(source.getGroup(), GROUP_NAMESPACE,
+                owner.getPackageName(), owner.userId));
+        return result;
+    }
+
+    public boolean isUntaggedNotificationIdInUse(int id) {
+        for (StatusBarNotification notification : real.getActiveNotifications()) {
+            if (notification.getTag() == null && notification.getId() == id) return true;
+        }
+        return false;
+    }
+
+    public void rememberForeground(ProcessRecord owner, int systemId, int guestId, boolean detached) {
+        if (systemId == 0 || guestId == 0) return;
+        java.util.Map<Integer, ForegroundIdentity> replaced = new java.util.HashMap<>();
+        synchronized (foregroundIds) {
+            for (java.util.Map.Entry<Integer, ForegroundIdentity> entry : foregroundIds.entrySet()) {
+                ForegroundIdentity old = entry.getValue();
+                if (entry.getKey() != systemId && old.detached && !old.foreground
+                        && old.guestId == guestId && old.belongsTo(owner)) replaced.put(entry.getKey(), old);
+            }
+        }
+        // A guest reusing the same (tag=null, id) updates its old notification even
+        // after DETACH. A different guest ID keeps the detached notification intact.
+        for (Integer id : replaced.keySet()) real.cancel(null, id);
+        synchronized (foregroundIds) {
+            for (java.util.Map.Entry<Integer, ForegroundIdentity> entry : replaced.entrySet()) {
+                foregroundIds.remove(entry.getKey(), entry.getValue());
+            }
+            foregroundIds.put(systemId, new ForegroundIdentity(owner, guestId, detached));
+        }
+    }
+
+    public void requireForegroundCapacity() {
+        java.util.Map<Integer, ForegroundIdentity> snapshot;
+        synchronized (foregroundIds) {
+            if (foregroundIds.size() < 128) return;
+            snapshot = new java.util.HashMap<>(foregroundIds);
+        }
+        java.util.HashSet<Integer> active = new java.util.HashSet<>();
+        for (StatusBarNotification value : real.getActiveNotifications()) if (value.getTag() == null) active.add(value.getId());
+        long now = SystemClock.elapsedRealtime();
+        synchronized (foregroundIds) {
+            for (java.util.Map.Entry<Integer, ForegroundIdentity> entry : snapshot.entrySet()) {
+                if (!entry.getValue().foreground && now - entry.getValue().createdAt > 30_000L && !active.contains(entry.getKey())) {
+                    foregroundIds.remove(entry.getKey(), entry.getValue());
+                }
+            }
+            if (foregroundIds.size() >= 2048) throw new IllegalStateException("Foreground notification ownership capacity reached");
+        }
+    }
+
+    public void finishForeground(ProcessRecord owner, int systemId, int flags) {
+        synchronized (foregroundIds) {
+            ForegroundIdentity existing = foregroundIds.get(systemId);
+            if (existing == null || existing.owner != owner) return;
+            if (flags == 1) foregroundIds.remove(systemId);
+            else {
+                ForegroundIdentity retained = new ForegroundIdentity(owner, existing.guestId, flags == 2);
+                retained.foreground = false;
+                foregroundIds.put(systemId, retained);
+            }
+        }
+    }
+
+    public void cleanupForegroundProcess(ProcessRecord owner) {
+        java.util.ArrayList<Integer> removed = new java.util.ArrayList<>();
+        synchronized (foregroundIds) {
+            java.util.Iterator<java.util.Map.Entry<Integer, ForegroundIdentity>> entries = foregroundIds.entrySet().iterator();
+            while (entries.hasNext()) {
+                java.util.Map.Entry<Integer, ForegroundIdentity> entry = entries.next();
+                if (entry.getValue().owner == owner && !entry.getValue().detached) {
+                    removed.add(entry.getKey()); entries.remove();
+                }
+            }
+        }
+        for (Integer id : removed) real.cancel(null, id);
+    }
+
+    private static final class ForegroundIdentity {
+        final ProcessRecord owner;
+        final int guestId;
+        final boolean detached;
+        final long createdAt = SystemClock.elapsedRealtime();
+        boolean foreground = true;
+        ForegroundIdentity(ProcessRecord owner, int guestId, boolean detached) {
+            this.owner = owner; this.guestId = guestId; this.detached = detached;
+        }
+        boolean belongsTo(ProcessRecord caller) {
+            return owner.userId == caller.userId && owner.userGeneration == caller.userGeneration
+                    && owner.getPackageName().equals(caller.getPackageName());
+        }
+    }
+
     private void requireNotificationPermission(ProcessRecord owner, int userId, String packageName) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             PackageInfo guestPackage = BPackageManagerService.get().getPackageInfo(
@@ -214,8 +347,19 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         }
     }
     @Override public void cancelNotificationWithTag(int id, String tag, int userId) {
-        String pkg = caller(userId).getPackageName();
+        ProcessRecord owner = caller(userId);
+        String pkg = owner.getPackageName();
         real.cancel(tag(tag, pkg, userId), id);
+        if (tag == null) {
+            java.util.ArrayList<Integer> matching = new java.util.ArrayList<>();
+            synchronized (foregroundIds) {
+                for (java.util.Map.Entry<Integer, ForegroundIdentity> entry : foregroundIds.entrySet()) {
+                    if (entry.getValue().belongsTo(owner) && entry.getValue().guestId == id) matching.add(entry.getKey());
+                }
+            }
+            // Android retains notifications belonging to a running FGS; detached entries can be removed.
+            for (Integer systemId : matching) real.cancel(null, systemId);
+        }
         // Retire only the legacy slot derived from this caller and original ID.
         real.cancel(UserResourceNamespace.notificationTag(userId, generation(userId)), getNotificationId(userId, id, pkg));
     }
@@ -224,6 +368,20 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         String pkg = owner.getPackageName(), prefix = tagPrefix(pkg, userId);
         List<StatusBarNotification> result = new ArrayList<>();
         for (StatusBarNotification active : real.getActiveNotifications()) {
+            if (active.getTag() == null) {
+                ForegroundIdentity identity;
+                synchronized (foregroundIds) { identity = foregroundIds.get(active.getId()); }
+                if (identity != null && identity.belongsTo(owner)) {
+                    Notification notification = active.getNotification().clone();
+                    BRNotificationO.get(notification)._set_mChannelId(original(notification.getChannelId(), CHANNEL_NAMESPACE, pkg, userId));
+                    BRNotificationO.get(notification)._set_mGroupKey(original(notification.getGroup(), GROUP_NAMESPACE, pkg, userId));
+                    @SuppressWarnings("deprecation")
+                    StatusBarNotification mapped = new StatusBarNotification(pkg, pkg, identity.guestId, null,
+                            owner.getVirtualUid(), identity.owner.pid, 0, notification, active.getUser(), active.getPostTime());
+                    result.add(mapped);
+                }
+                continue;
+            }
             if (active.getTag() == null || !active.getTag().startsWith(prefix)) continue;
             String encoded = active.getTag().substring(prefix.length());
             if (!encoded.equals("n") && !encoded.startsWith("s")) continue;
@@ -243,13 +401,20 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         return result;
     }
     @Override public void cancelAllNotifications(int userId) {
-        String prefix = tagPrefix(caller(userId).getPackageName(), userId);
+        ProcessRecord owner = caller(userId);
+        String prefix = tagPrefix(owner.getPackageName(), userId);
         for (StatusBarNotification active : real.getActiveNotifications()) {
             if (active.getTag() != null && active.getTag().startsWith(prefix)) real.cancel(active.getTag(), active.getId());
+            else if (active.getTag() == null) {
+                ForegroundIdentity identity;
+                synchronized (foregroundIds) { identity = foregroundIds.get(active.getId()); }
+                if (identity != null && identity.belongsTo(owner)) real.cancel(null, active.getId());
+            }
         }
     }
     public void removeUser(int userId) {
         if (userId < 0) return;
+        synchronized (foregroundIds) { foregroundIds.entrySet().removeIf(entry -> entry.getValue().owner.userId == userId); }
         for (StatusBarNotification active : real.getActiveNotifications()) {
             if (UserResourceNamespace.notificationTagBelongsToUser(active.getTag(), userId) ||
                     (active.getTag() == null && UserResourceNamespace.belongsToUser(active.getNotification().getChannelId(), CHANNEL_NAMESPACE, userId))) real.cancel(active.getTag(), active.getId());
@@ -263,11 +428,32 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
             throw new IllegalArgumentException("A captured notification owner is required");
         }
         String prefix = tagPrefix(packageName, userId, userGeneration);
-        for (StatusBarNotification active : real.getActiveNotifications()) if (active.getTag() != null && active.getTag().startsWith(prefix)) real.cancel(active.getTag(), active.getId());
-        for (NotificationChannel channel : real.getNotificationChannels()) if (original(channel.getId(), CHANNEL_NAMESPACE, packageName, userId, userGeneration) != null) real.deleteNotificationChannel(channel.getId());
-        for (NotificationChannelGroup group : real.getNotificationChannelGroups()) if (original(group.getId(), GROUP_NAMESPACE, packageName, userId, userGeneration) != null) real.deleteNotificationChannelGroup(group.getId());
+        java.util.HashSet<Integer> foregroundSystemIds = new java.util.HashSet<>();
+        synchronized (foregroundIds) {
+            // Process retirement cleans live FGS by exact ProcessRecord separately. Package
+            // cleanup must not erase another process's owner or a detached notification.
+            for (java.util.Map.Entry<Integer, ForegroundIdentity> entry : foregroundIds.entrySet()) {
+                ForegroundIdentity identity = entry.getValue();
+                if (identity.owner.userId == userId && identity.owner.userGeneration == userGeneration
+                        && identity.owner.getPackageName().equals(packageName)) foregroundSystemIds.add(entry.getKey());
+            }
+        }
+        for (StatusBarNotification active : real.getActiveNotifications()) {
+            if (active.getTag() != null && active.getTag().startsWith(prefix)) real.cancel(active.getTag(), active.getId());
+        }
+        // NMS can defer posting a newly promoted FGS. Absence from active notifications
+        // is not proof that deleting its channel/group is safe.
+        if (foregroundSystemIds.isEmpty()) {
+            for (NotificationChannel channel : real.getNotificationChannels()) {
+                if (original(channel.getId(), CHANNEL_NAMESPACE, packageName, userId, userGeneration) != null) real.deleteNotificationChannel(channel.getId());
+            }
+            for (NotificationChannelGroup group : real.getNotificationChannelGroups()) {
+                if (original(group.getId(), GROUP_NAMESPACE, packageName, userId, userGeneration) != null) real.deleteNotificationChannelGroup(group.getId());
+            }
+        }
         Slog.dLazy("BNotificationManager", () -> "action=cleanupProcessNotifications stage=requestsDispatched package="
-                + packageName + " userId=" + userId + " generation=" + userGeneration);
+                + packageName + " userId=" + userId + " generation=" + userGeneration
+                + " foregroundOwnersPreserved=" + foregroundSystemIds.size());
     }
     public static int getNotificationId(int userId, int id, String pkg) { return (pkg + userId + id).hashCode(); }
 }

@@ -9,6 +9,7 @@ final class AudioServiceGuestApiPolicy {
         LOCAL_EMPTY,
         LOCAL_DEFAULT,
         LOCAL_NOOP,
+        READ_SYSTEM,
         REJECT,
         REJECT_UNSUPPORTED_SIGNATURE
     }
@@ -82,7 +83,7 @@ final class AudioServiceGuestApiPolicy {
                         ? Decision.LOCAL_DEFAULT : Decision.REJECT_UNSUPPORTED_SIGNATURE;
             case "isMicrophoneMuted":
                 return matches(returnType, parameterTypes, "boolean")
-                        ? Decision.REJECT : Decision.REJECT_UNSUPPORTED_SIGNATURE;
+                        ? Decision.READ_SYSTEM : Decision.REJECT_UNSUPPORTED_SIGNATURE;
             case "isSpeakerphoneOn":
             case "isBluetoothScoOn":
                 return matches(returnType, parameterTypes, "boolean")
@@ -138,6 +139,9 @@ final class AudioServiceGuestApiPolicy {
                 || "unregisterRecordingCallback".equals(methodName)
                 || "getActiveRecordingConfigurations".equals(methodName)) {
             return "guest_recording_config_backend_unavailable";
+        }
+        if ("isMicrophoneMuted".equals(methodName) && decision == Decision.READ_SYSTEM) {
+            return "public_microphone_mute_state_read_only";
         }
         if ("setMicrophoneMute".equals(methodName) || "isMicrophoneMuted".equals(methodName)) {
             return "guest_microphone_mute_state_not_virtualized";

@@ -46,6 +46,7 @@ final class ActivityManagerHookReadinessPolicy {
                     "registerReceiverWithFeature",
                     "registerReceiver",
                     "setServiceForeground",
+                    "getForegroundServiceType",
                     "updateServiceGroup",
                     "getHistoricalProcessExitReasons",
                     "getCurrentUser",

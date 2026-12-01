@@ -9,6 +9,8 @@ import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.os.Bundle;
+import android.app.Notification;
 
 import java.util.HashMap;
 import java.util.ArrayList;
@@ -32,6 +34,8 @@ import com.nexbox.core.proxy.record.ProxyServiceRecord;
 
 public class ActiveServices {
     public static final String TAG = "ActiveServices";
+    private static final AtomicInteger NEXT_FOREGROUND_ID = new AtomicInteger(0x60000000);
+    private static volatile java.lang.reflect.Method systemForegroundType;
 
     private final Map<ComponentName, RunningServiceRecord> mRunningServiceRecords = new HashMap<>();
     private final Map<IBinder, RunningServiceRecord> mRunningTokens = new HashMap<>();
@@ -45,10 +49,6 @@ public class ActiveServices {
 
     ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId,
                                ProcessRecord preparedProcess, long expectedGeneration) {
-        if (requireForeground) {
-            Slog.w(TAG, "action=startService stage=rejected reason=foreground_service_lifecycle_unsupported");
-            throw new UnsupportedOperationException("Guest foreground services are unsupported");
-        }
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
             return null;
@@ -70,30 +70,73 @@ public class ActiveServices {
             if (GmsCompat.isCorePackage(serviceInfo.packageName)) return null;
             throw new RuntimeException("Unable to create " + serviceInfo.name);
         }
-        boolean existed = findRunningServiceRecord(intent) != null;
+        if (requireForeground) requireForegroundPermissions(processRecord, serviceInfo,
+                VirtualForegroundServicePolicy.startType(serviceInfo.getForegroundServiceType()));
+        RunningServiceRecord previousRecord = findRunningServiceRecord(intent);
+        if (previousRecord != null && previousRecord.mOwnerProcessToken != processRecord
+                && previousRecord.mOwnerProcessToken instanceof ProcessRecord) {
+            processRetired((ProcessRecord) previousRecord.mOwnerProcessToken);
+            previousRecord = null;
+        }
+        boolean existed = previousRecord != null && !previousRecord.mStopping;
         RunningServiceRecord runningServiceRecord = getOrCreateRunningServiceRecord(intent);
         runningServiceRecord.mServiceInfo = serviceInfo;
         int previousStartId = runningServiceRecord.mStartId.get();
+        boolean previousRequired = runningServiceRecord.mForegroundRequired;
+        runningServiceRecord.mForegroundRequired |= requireForeground && !runningServiceRecord.mForeground;
         runningServiceRecord.mStartId.set(runningServiceRecord.mNextStartId.incrementAndGet());
         final Intent stubServiceIntent = createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
         boolean accepted = false;
         long identity = Binder.clearCallingIdentity();
         try {
-            ComponentName receipt = NexBoxCore.getContext().startService(stubServiceIntent);
+            ComponentName receipt = requireForeground
+                    ? NexBoxCore.getContext().startForegroundService(stubServiceIntent)
+                    : NexBoxCore.getContext().startService(stubServiceIntent);
             accepted = receipt != null;
+            if (accepted && runningServiceRecord.mForegroundRequired) {
+                scheduleForegroundDeadline(runningServiceRecord, processRecord);
+            }
             Slog.d(TAG, "action=startService stage=systemReceipt package=" + serviceInfo.packageName
-                    + " service=" + serviceInfo.name + " userId=" + userId + " accepted=" + accepted);
+                    + " service=" + serviceInfo.name + " userId=" + userId + " accepted=" + accepted
+                    + " foregroundRequired=" + requireForeground + " foregroundConfirmed=false");
             return accepted ? new ComponentName(serviceInfo.packageName, serviceInfo.name) : null;
         } finally {
             Binder.restoreCallingIdentity(identity);
             if (!accepted) {
                 runningServiceRecord.mStartId.set(previousStartId);
+                runningServiceRecord.mForegroundRequired = previousRequired;
                 if (!existed) {
-                    mRunningServiceRecords.remove(intent.getComponent());
+                    mRunningServiceRecords.remove(intent.getComponent(), runningServiceRecord);
                     mRunningTokens.remove(runningServiceRecord);
+                    if (previousRecord != null) mRunningServiceRecords.put(intent.getComponent(), previousRecord);
                 }
             }
         }
+    }
+
+    private void scheduleForegroundDeadline(RunningServiceRecord service, ProcessRecord process) {
+        if (service.mForegroundDeadline != null) return;
+        service.mForegroundDeadline = () -> {
+            synchronized (ActiveServices.this) {
+                synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                    if (mRunningTokens.get(service) != service || service.mForeground || !service.mForegroundRequired
+                            || service.mOwnerProcessToken != process || BProcessManagerService.get().findProcessByPid(process.pid) != process) return;
+                    com.nexbox.core.core.system.user.BUserInfo user = com.nexbox.core.core.system.user.BUserManagerService.get().getUserInfo(process.userId);
+                    if (user == null || user.createTime != process.userGeneration) return;
+                    boolean requested = process.requestExit("foreground_promotion_timeout");
+                    com.nexbox.core.utils.ForegroundServiceDiagnostics.record("action=promotionDeadline stage=expired package=" + process.getPackageName()
+                            + " userId=" + process.userId + " generation=" + process.userGeneration
+                            + " exitRequested=" + requested + " processDeath=unconfirmed");
+                }
+            }
+        };
+        NexBoxCore.get().getHandler().postDelayed(service.mForegroundDeadline, 10_000L);
+    }
+
+    private static void cancelForegroundDeadline(RunningServiceRecord service) {
+        if (service.mForegroundDeadline == null) return;
+        NexBoxCore.get().getHandler().removeCallbacks(service.mForegroundDeadline);
+        service.mForegroundDeadline = null;
     }
 
     public int stopService(Intent intent, String resolvedType, int userId) {
@@ -110,20 +153,22 @@ public class ActiveServices {
             if (runningServiceRecord == null) {
                 return 0;
             }
+            if (runningServiceRecord.mStopping) return 1;
             runningServiceRecord.mStartId.set(0);
             ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(
                     serviceInfo.packageName, serviceInfo.processName, userId);
             if (processRecord == null) {
                 mRunningServiceRecords.remove(intent.getComponent());
                 mRunningTokens.remove(runningServiceRecord);
+                cancelForegroundDeadline(runningServiceRecord);
                 return 0;
             }
             if (runningServiceRecord.mBindCount.get() > 0) return 1;
             try {
                 Intent stopped = createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
                 processRecord.bActivityThread.stopService(stopped);
-                mRunningServiceRecords.remove(intent.getComponent(), runningServiceRecord);
-                mRunningTokens.remove(runningServiceRecord);
+                runningServiceRecord.mStopping = true;
+                // Keep the token until onDestroy acknowledges it, including foreground cleanup.
                 return 1;
             } catch (RemoteException failure) {
                 throw new IllegalStateException("Could not stop the virtual service", failure);
@@ -215,7 +260,9 @@ public class ActiveServices {
                 }
             }
 
-            RunningServiceRecord existingRecord = findRunningServiceRecord(intent);
+            RunningServiceRecord stoppedRecord = findRunningServiceRecord(intent);
+            if (stoppedRecord != null && !stoppedRecord.mStopping) stoppedRecord = null;
+            RunningServiceRecord existingRecord = stoppedRecord == null ? findRunningServiceRecord(intent) : null;
             ServiceInfo previousServiceInfo = existingRecord == null ? null : existingRecord.mServiceInfo;
             RunningServiceRecord runningServiceRecord = existingRecord;
             Intent.FilterComparison key = null;
@@ -248,6 +295,7 @@ public class ActiveServices {
                             && runningServiceRecord.mStartId.get() == 0) {
                         mRunningServiceRecords.remove(intent.getComponent(), runningServiceRecord);
                         mRunningTokens.remove(runningServiceRecord);
+                        if (stoppedRecord != null) mRunningServiceRecords.put(intent.getComponent(), stoppedRecord);
                     } else if (existingRecord != null) {
                         runningServiceRecord.mServiceInfo = previousServiceInfo;
                     }
@@ -298,6 +346,7 @@ public class ActiveServices {
     public boolean stopServiceTokenIfCurrent(ComponentName className, IBinder token, int startId, int userId) {
         RunningServiceRecord runningServiceByToken = findRunningServiceByToken(token);
         if (runningServiceByToken == null || className == null
+                || findRunningServiceRecord(runningServiceByToken.mIntent) != runningServiceByToken
                 || !className.equals(runningServiceByToken.mIntent.getComponent())
                 || runningServiceByToken.mStartId.get() == 0
                 || (startId >= 0 && startId != runningServiceByToken.mStartId.get())) return false;
@@ -345,6 +394,237 @@ public class ActiveServices {
         requireGuestServiceProcess(proxyIntent, userId, caller);
     }
 
+    Bundle foregroundOperation(String action, Bundle request, ProcessRecord caller) {
+        Intent proxyIntent = request.getParcelable("proxyIntent");
+        requireGuestServiceProcess(proxyIntent, caller.userId, caller);
+        ProxyServiceRecord payload = ProxyServiceRecord.create(proxyIntent);
+        RunningServiceRecord running = findRunningServiceByToken(payload.mToken);
+        BActivityManagerService.requirePreparedProcess(caller, running.mServiceInfo,
+                caller.userId, caller.userGeneration);
+        ServiceInfo currentInfo = BPackageManagerService.get().getServiceInfo(payload.mServiceIntent.getComponent(), 0, caller.userId);
+        if (currentInfo == null || !currentInfo.enabled || currentInfo.applicationInfo == null
+                || !currentInfo.applicationInfo.enabled || currentInfo.applicationInfo.uid != caller.getVirtualUid()
+                || !java.util.Objects.equals(currentInfo.processName, caller.processName)
+                || !java.util.Objects.equals(currentInfo.applicationInfo.sourceDir, caller.info.sourceDir)
+                || !java.util.Arrays.equals(currentInfo.applicationInfo.splitSourceDirs, caller.info.splitSourceDirs)) {
+            throw new SecurityException("Foreground service code lifetime changed");
+        }
+        if ("attach".equals(action)) {
+            IBinder proxy = request.getBinder("proxyToken");
+            if (proxy == null || proxy.equals(payload.mToken) || proxy.equals(caller)
+                    || !proxy.isBinderAlive() || running.mProxyToken != null && !running.mProxyToken.equals(proxy)) {
+                throw new SecurityException("Foreground framework service token mismatch");
+            }
+            for (RunningServiceRecord other : mRunningServiceRecords.values()) {
+                if (other.mOwnerProcessToken == caller && other.mProxyToken != null && !other.mProxyToken.equals(proxy)) {
+                    throw new SecurityException("Foreground proxy process token changed");
+                }
+            }
+            running.mProxyToken = proxy;
+            Bundle result = new Bundle();
+            result.putBoolean("foregroundRequired", running.mForegroundRequired && !running.mForeground);
+            return result;
+        }
+        if (running.mProxyToken == null || !running.mProxyToken.isBinderAlive()) {
+            throw new SecurityException("Foreground framework service is not attached");
+        }
+        if ("queryType".equals(action)) {
+            if (!running.mForegroundConfirmed) throw new IllegalStateException("Foreground system state is unconfirmed");
+            boolean anyForeground = false;
+            for (RunningServiceRecord other : mRunningTokens.values()) {
+                if (other.mOwnerProcessToken == caller && other.mForeground) anyForeground = true;
+            }
+            requireSystemForegroundType(caller, running.mProxyToken,
+                    anyForeground ? VirtualForegroundServicePolicy.DATA_SYNC : 0);
+            Bundle result = new Bundle();
+            result.putInt("type", running.mForeground ? VirtualForegroundServicePolicy.DATA_SYNC : 0);
+            return result;
+        }
+        if ("prepare".equals(action)) {
+            if (running.mForegroundReceipt != null) throw new IllegalStateException("Foreground operation is already pending");
+            int id = request.getInt("id");
+            if (id != 0) for (RunningServiceRecord other : mRunningTokens.values()) {
+                if (other.mOwnerProcessToken == caller && !other.mForegroundConfirmed) {
+                    throw new IllegalStateException("Foreground proxy state must be resolved by teardown");
+                }
+            }
+            int flags = request.getInt("flags");
+            VirtualForegroundServicePolicy.requireStopFlags(flags);
+            Notification notification = request.getParcelable("notification");
+            if (id != 0 && flags != 0 || id == 0 && notification != null) {
+                throw new IllegalArgumentException("Malformed foreground promotion/demotion");
+            }
+            int type = 0;
+            Notification mapped = null;
+            if (id != 0) {
+                if (running.mStopping) throw new SecurityException("A stopping service cannot become foreground");
+                if (notification == null) throw new IllegalArgumentException("Foreground notification is required");
+                type = requireForegroundPermissions(caller, currentInfo, request.getInt("type"));
+                com.nexbox.core.core.system.notification.BNotificationManagerService.get().requireForegroundCapacity();
+                mapped = com.nexbox.core.core.system.notification.BNotificationManagerService.get()
+                        .prepareForegroundNotification(caller, notification);
+                if (running.mForegroundNotificationId == 0) {
+                    for (RunningServiceRecord other : mRunningTokens.values()) {
+                        if (other.mOwnerProcessToken == caller && other.mForegroundNotificationId != 0) {
+                            running.mForegroundNotificationId = other.mForegroundNotificationId;
+                            break;
+                        }
+                    }
+                }
+                if (running.mForegroundNotificationId == 0) {
+                    int candidate;
+                    do {
+                        candidate = NEXT_FOREGROUND_ID.incrementAndGet();
+                        if (candidate <= 0) throw new IllegalStateException("Foreground notification IDs exhausted");
+                    } while (com.nexbox.core.core.system.notification.BNotificationManagerService.get()
+                            .isUntaggedNotificationIdInUse(candidate));
+                    running.mForegroundNotificationId = candidate;
+                }
+            }
+            running.mForegroundReceipt = new Binder();
+            running.mPendingForeground = id != 0;
+            running.mPendingGuestNotificationId = id;
+            Bundle result = new Bundle();
+            result.putBinder("receipt", running.mForegroundReceipt);
+            result.putInt("notificationId", running.mForegroundNotificationId);
+            result.putInt("type", type);
+            result.putParcelable("notification", mapped);
+            return result;
+        }
+        if ("commit".equals(action) || "abort".equals(action)) {
+            if ("abort".equals(action) && request.getBoolean("uncertain")) {
+                for (RunningServiceRecord other : mRunningTokens.values()) {
+                    if (other.mOwnerProcessToken == caller) other.mForegroundConfirmed = false;
+                }
+                if (running.mForegroundReceipt != null && running.mForegroundReceipt.equals(request.getBinder("receipt"))) {
+                    running.mForegroundReceipt = null;
+                }
+                com.nexbox.core.utils.ForegroundServiceDiagnostics.record("action=setForeground stage=unconfirmed package=" + caller.getPackageName()
+                        + " userId=" + caller.userId + " generation=" + caller.userGeneration);
+                return new Bundle();
+            }
+            if (running.mForegroundReceipt == null
+                    || !running.mForegroundReceipt.equals(request.getBinder("receipt"))) {
+                throw new SecurityException("Foreground completion receipt is stale");
+            }
+            if ("commit".equals(action)) {
+                IBinder representativeToken = request.getBinder("representativeToken");
+                RunningServiceRecord representative = representativeToken == null ? null : findRunningServiceByToken(representativeToken);
+                if (representativeToken != null && (representative == null || representative.mOwnerProcessToken != caller
+                        || !(representative == running ? running.mPendingForeground : representative.mForeground))) {
+                    throw new SecurityException("Foreground notification representative is not owned");
+                }
+                if (representative == null) for (RunningServiceRecord other : mRunningTokens.values()) {
+                    if (other.mOwnerProcessToken == caller && (other == running ? running.mPendingForeground : other.mForeground)) {
+                        throw new SecurityException("Foreground completion omitted an active service");
+                    }
+                }
+                // AOSP may return from setServiceForeground without promoting (AppOps /
+                // background admission). A client receipt alone is not a system state check.
+                requireSystemForegroundType(caller, running.mProxyToken,
+                        representative == null ? 0 : VirtualForegroundServicePolicy.DATA_SYNC);
+                running.mForeground = running.mPendingForeground;
+                for (RunningServiceRecord other : mRunningTokens.values()) {
+                    if (other.mOwnerProcessToken == caller) other.mForegroundConfirmed = true;
+                }
+                if (running.mForeground) {
+                    running.mForegroundRequired = false;
+                    cancelForegroundDeadline(running);
+                    running.mGuestNotificationId = running.mPendingGuestNotificationId;
+                }
+                if (representative != null) {
+                    com.nexbox.core.core.system.notification.BNotificationManagerService.get().rememberForeground(
+                            caller, representative.mForegroundNotificationId, representative.mGuestNotificationId, false);
+                } else {
+                    com.nexbox.core.core.system.notification.BNotificationManagerService.get().finishForeground(
+                            caller, running.mForegroundNotificationId, request.getInt("flags"));
+                    if (request.getInt("flags") == android.app.Service.STOP_FOREGROUND_DETACH) {
+                        int detachedId = running.mForegroundNotificationId;
+                        for (RunningServiceRecord other : mRunningTokens.values()) {
+                            if (other.mOwnerProcessToken == caller && other.mForegroundNotificationId == detachedId) {
+                                other.mForegroundNotificationId = 0;
+                            }
+                        }
+                    }
+                }
+                com.nexbox.core.utils.ForegroundServiceDiagnostics.record("action=setForeground stage=systemReturned package=" + caller.getPackageName()
+                        + " userId=" + caller.userId + " generation=" + caller.userGeneration
+                        + " foreground=" + running.mForeground + " systemTypeVerified=true");
+            }
+            running.mForegroundReceipt = null;
+            return new Bundle();
+        }
+        throw new UnsupportedOperationException("Unknown foreground service operation");
+    }
+
+    private void requireSystemForegroundType(ProcessRecord owner, IBinder proxyToken, int expected) {
+        int actual;
+        try {
+            actual = readSystemForegroundType(owner, proxyToken);
+        } catch (RuntimeException failure) {
+            markForegroundUnconfirmed(owner);
+            throw failure;
+        }
+        if (actual != expected) {
+            markForegroundUnconfirmed(owner);
+            com.nexbox.core.utils.ForegroundServiceDiagnostics.record("action=verifySystemType stage=mismatch package="
+                    + owner.getPackageName() + " userId=" + owner.userId + " generation=" + owner.userGeneration
+                    + " expectedType=" + expected + " actualType=" + actual);
+            throw new IllegalStateException("System foreground service type was not confirmed");
+        }
+    }
+
+    private void markForegroundUnconfirmed(ProcessRecord owner) {
+        for (RunningServiceRecord other : mRunningTokens.values()) {
+            if (other.mOwnerProcessToken == owner) other.mForegroundConfirmed = false;
+        }
+    }
+
+    private static int readSystemForegroundType(ProcessRecord owner, IBinder proxyToken) {
+        try {
+            java.lang.reflect.Method method = systemForegroundType;
+            if (method == null) {
+                Class<?> contract = Class.forName("android.app.IActivityManager", false, IBinder.class.getClassLoader());
+                method = org.lsposed.hiddenapibypass.HiddenApiBypass.getDeclaredMethod(contract,
+                        "getForegroundServiceType", ComponentName.class, IBinder.class);
+                if (method.getReturnType() != int.class || java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                    throw new NoSuchMethodException("Unsupported system foreground type contract");
+                }
+                method.setAccessible(true);
+                systemForegroundType = method;
+            }
+            long identity = Binder.clearCallingIdentity();
+            try {
+                Object platform = black.android.app.BRActivityManagerNative.get().getDefault();
+                if (platform == null) throw new IllegalStateException("System activity manager unavailable");
+                return (Integer) method.invoke(platform, new ComponentName(NexBoxCore.getHostPkg(),
+                        ProxyManifest.getProxyService(owner.bpid)), proxyToken);
+            } finally { Binder.restoreCallingIdentity(identity); }
+        } catch (java.lang.reflect.InvocationTargetException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof Error) throw (Error) cause;
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            throw new IllegalStateException("System foreground type query failed", cause);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("System foreground type contract unavailable", failure);
+        }
+    }
+
+    private static int requireForegroundPermissions(ProcessRecord owner, ServiceInfo info, int requestedType) {
+        if (owner == null || info == null || info.applicationInfo == null || !info.enabled || !info.applicationInfo.enabled) {
+            throw new SecurityException("Foreground service owner is unavailable");
+        }
+        int type = VirtualForegroundServicePolicy.resolveType(requestedType, info.getForegroundServiceType());
+        if (!BActivityManagerService.get().hasVirtualPermission(owner, "android.permission.FOREGROUND_SERVICE")
+                || info.applicationInfo.targetSdkVersion >= 34 && !BActivityManagerService.get()
+                        .hasVirtualPermission(owner, "android.permission.FOREGROUND_SERVICE_DATA_SYNC")) {
+            com.nexbox.core.fake.service.ServiceContractDiagnostics.record("ForegroundService", "authorize", "rejected",
+                    "guest_foreground_permission_not_granted");
+            throw new SecurityException("Foreground service permission is not granted to this guest");
+        }
+        return type;
+    }
+
     public void onServiceDestroy(Intent proxyIntent, int userId, ProcessRecord caller) {
         requireGuestServiceProcess(proxyIntent, userId, caller);
         if (proxyIntent == null)
@@ -353,10 +633,22 @@ public class ActiveServices {
         if (proxyServiceRecord.mServiceIntent == null || proxyServiceRecord.mToken == null) return;
         proxyIntent = proxyServiceRecord.mServiceIntent;
         synchronized (mRunningServiceRecords) {
-            RunningServiceRecord current = findRunningServiceRecord(proxyIntent);
+            RunningServiceRecord current = findRunningServiceByToken(proxyServiceRecord.mToken);
             if (current != proxyServiceRecord.mToken) return;
-            if (mRunningServiceRecords.remove(proxyIntent.getComponent(), current)) {
-                mRunningTokens.remove(current);
+            mRunningServiceRecords.remove(proxyIntent.getComponent(), current);
+            mRunningTokens.remove(current);
+            cancelForegroundDeadline(current);
+            boolean stillUsed = false;
+            for (RunningServiceRecord other : mRunningTokens.values()) {
+                if (other.mOwnerProcessToken == caller) { stillUsed = true; break; }
+            }
+            if (!stillUsed) {
+                com.nexbox.core.core.system.notification.BNotificationManagerService.get().cleanupForegroundProcess(caller);
+                long identity = Binder.clearCallingIdentity();
+                try {
+                    NexBoxCore.getContext().stopService(new Intent().setComponent(new ComponentName(
+                            NexBoxCore.getHostPkg(), ProxyManifest.getProxyService(caller.bpid))));
+                } finally { Binder.restoreCallingIdentity(identity); }
             }
         }
     }
@@ -391,9 +683,10 @@ public class ActiveServices {
             throw new SecurityException("Service lifecycle metadata is unavailable");
         }
         synchronized (mRunningServiceRecords) {
-            RunningServiceRecord owner = findRunningServiceRecord(payload.mServiceIntent);
+            RunningServiceRecord owner = findRunningServiceByToken(payload.mToken);
             if (owner == null || owner != payload.mToken || owner.mServiceInfo == null
-                    || owner.mServiceInfo.applicationInfo == null || owner.mIntent == null) {
+                    || owner.mServiceInfo.applicationInfo == null || owner.mIntent == null
+                    || !owner.mStopping && findRunningServiceRecord(payload.mServiceIntent) != owner) {
                 throw new SecurityException("Service lifecycle token is stale");
             }
             boolean processStillRegistered = BProcessManagerService.get()
@@ -437,13 +730,24 @@ public class ActiveServices {
 
     private RunningServiceRecord getOrCreateRunningServiceRecord(Intent intent) {
         RunningServiceRecord runningServiceRecord = findRunningServiceRecord(intent);
-        if (runningServiceRecord == null) {
+        if (runningServiceRecord == null || runningServiceRecord.mStopping) {
             runningServiceRecord = new RunningServiceRecord();
             runningServiceRecord.mIntent = intent;
             mRunningServiceRecords.put(intent.getComponent(), runningServiceRecord);
             mRunningTokens.put(runningServiceRecord, runningServiceRecord);
         }
         return runningServiceRecord;
+    }
+
+    void processRetired(ProcessRecord owner) {
+        synchronized (mRunningServiceRecords) {
+            for (RunningServiceRecord record : new ArrayList<>(mRunningTokens.values())) {
+                if (record.mOwnerProcessToken != owner) continue;
+                mRunningTokens.remove(record);
+                mRunningServiceRecords.remove(record.mIntent.getComponent(), record);
+                cancelForegroundDeadline(record);
+            }
+        }
     }
 
     private RunningServiceRecord findRunningServiceRecord(Intent intent) {
@@ -470,6 +774,10 @@ public class ActiveServices {
                 .getRunningServicesAsUser(callerPackage, userId, userGeneration, services);
         synchronized (this) {
             info.mRunningServiceInfoList.removeIf(service -> mRunningServiceRecords.get(service.service) != snapshot.get(service.service));
+            for (android.app.ActivityManager.RunningServiceInfo service : info.mRunningServiceInfoList) {
+                RunningServiceRecord record = snapshot.get(service.service);
+                service.foreground = record != null && record.mForeground && record.mForegroundConfirmed;
+            }
         }
         return info;
     }
@@ -512,6 +820,17 @@ public class ActiveServices {
         private IBinder mOwnerProcessToken;
         private int mOwnerUserId = -1;
         private long mOwnerGeneration;
+        private IBinder mProxyToken;
+        private boolean mForegroundRequired;
+        private boolean mForeground;
+        private int mForegroundNotificationId;
+        private IBinder mForegroundReceipt;
+        private boolean mPendingForeground;
+        private boolean mForegroundConfirmed = true;
+        private boolean mStopping;
+        private int mGuestNotificationId;
+        private int mPendingGuestNotificationId;
+        private Runnable mForegroundDeadline;
 
         public int decrementBindCountAndGet() {
             return mBindCount.decrementAndGet();

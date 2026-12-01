@@ -102,6 +102,21 @@ public class BActivityThread extends IBActivityThread.Stub {
     private AppConfig mAppConfig;
     private volatile AppConfig mDiagnosticAppConfig;
     private volatile int mCorePid = -1;
+
+    /** Only the core process which attached this lifetime may deliver internal callbacks. */
+    public boolean isCoreCallbackCaller() {
+        return mCorePid > 0 && Binder.getCallingPid() == mCorePid
+                && Binder.getCallingUid() == NexBoxCore.getHostUid()
+                && mDiagnosticAppConfig != null && mDiagnosticAppConfig.token != null
+                && mDiagnosticAppConfig.token.isBinderAlive();
+    }
+
+    @Override public void verifyContentObserverOwner(IBinder observer, long challenge, IBinder callbackToken) throws RemoteException {
+        // This callback is oneway: do not use the synchronous caller-PID guard. The private
+        // proof binds the exact Transport and captured lifetime without main/config locks.
+        com.nexbox.core.fake.service.context.VirtualContentClient.confirmObserverOwner(
+                observer, challenge, callbackToken, mDiagnosticAppConfig);
+    }
     private final List<ProviderInfo> mProviders = new ArrayList<>();
     private final Handler mH = NexBoxCore.get().getHandler();
     private static final Object mConfigLock = new Object();
@@ -1230,6 +1245,7 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     @Override
     public void scheduleReceiver(ReceiverData data) throws RemoteException {
+        if (!isCoreCallbackCaller()) throw new SecurityException("Manifest broadcast delivery is core-owned");
         if (data == null || data.intent == null || data.activityInfo == null) {
             throw new IllegalArgumentException("Incomplete manifest broadcast delivery");
         }
@@ -1259,6 +1275,18 @@ public class BActivityThread extends IBActivityThread.Stub {
             GuestBroadcastCompletion.fail(data.data, null);
             Slog.e(TAG, "action=deliverBroadcast stage=handlerPost kind=manifest result=failed");
         }
+    }
+
+    @Override
+    public void scheduleRegisteredReceiver(IBinder receiver, ReceiverData data) throws RemoteException {
+        if (!isCoreCallbackCaller()) throw new SecurityException("Registered broadcast delivery is core-owned");
+        if (data == null || data.data == null || data.intent == null
+                || data.data.mSendingUser != getUserId()
+                || mDiagnosticAppConfig == null
+                || data.data.mUserGeneration != mDiagnosticAppConfig.userGeneration) {
+            throw new SecurityException("Registered broadcast user is not current");
+        }
+        com.nexbox.core.fake.delegate.InnerReceiverDelegate.deliver(receiver, data);
     }
 
     public static Activity getActivityByToken(IBinder token) {

@@ -1,90 +1,76 @@
 package com.nexbox.core.fake.service;
 
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.IInterface;
-import android.os.Parcel;
-import android.os.Process;
-import android.os.RemoteException;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.core.system.am.IBClipboardListener;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.fake.frameworks.BActivityManager;
-import com.nexbox.core.utils.Slog;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.HashMap;
 import java.util.Map;
 
+/** The guest holds Android listeners locally; only the attaching core may signal changes. */
 final class ClipboardListenerRelay {
     private static final String DESCRIPTOR = "android.content.IOnPrimaryClipChangedListener";
-    private static final int MAX_LISTENERS = 256;
-    private static final boolean VIRTUAL_CLIPBOARD_BACKEND_AVAILABLE = false;
     private static final Map<IBinder, RelayRecord> RELAYS = new HashMap<>();
-    private static volatile int callbackTransaction = -1;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile Method callbackMethod;
-    private static volatile Method asInterfaceMethod;
 
     private ClipboardListenerRelay() { }
 
     static IInterface wrap(IInterface listener) throws Exception {
-        if (listener == null || listener.asBinder() == null) {
-            throw new IllegalArgumentException("Missing clipboard listener");
-        }
-        IBinder original = listener.asBinder();
-        if (original.queryLocalInterface(DESCRIPTOR) == null) {
-            ServiceContractDiagnostics.record("Clipboard", "addPrimaryClipChangedListener", "rejected",
-                    "remote_listener_unsupported");
-            throw new SecurityException("Guest clipboard listeners must belong to the current process");
-        }
+        if (!isLocalListener(listener)) throw new SecurityException("Clipboard listener must be local");
         synchronized (RELAYS) {
-            RelayRecord existing = RELAYS.get(original);
-            if (existing != null) {
-                existing.beginAdd();
-                return existing.interfaceProxy;
-            }
-            if (RELAYS.size() >= MAX_LISTENERS) {
-                ServiceContractDiagnostics.record("Clipboard", "addPrimaryClipChangedListener", "rejected",
-                        "listener_capacity_reached");
-                throw new IllegalStateException("Guest clipboard listener capacity reached");
-            }
+            RelayRecord existing = RELAYS.get(listener.asBinder());
+            if (existing != null) { existing.beginAdd(); return existing.interfaceProxy; }
+            if (RELAYS.size() >= 64) throw new IllegalStateException("Clipboard listener capacity reached");
             AppConfig owner = BActivityThread.getAppConfig();
-            if (owner == null || owner.packageName == null || owner.packageName.isEmpty()
-                    || owner.userId < 0 || owner.userGeneration <= 0 || owner.buid <= 0) {
-                ServiceContractDiagnostics.record("Clipboard", "addPrimaryClipChangedListener", "rejected",
-                        "owner_identity_unavailable");
-                throw new SecurityException("Clipboard listener owner identity is unavailable");
+            if (owner == null || owner.token == null || owner.userGeneration <= 0) {
+                throw new SecurityException("Clipboard listener owner is unavailable");
             }
-            Relay relay = new Relay(listener, owner.packageName, owner.userId,
-                    owner.userGeneration, owner.buid);
-            IInterface wrapped = asInterface(relay);
-            RelayRecord record = new RelayRecord(wrapped, owner.packageName, owner.userId,
+            Relay relay = new Relay(listener, owner);
+            RelayRecord record = new RelayRecord(relay, owner.packageName, owner.userId,
                     owner.userGeneration, owner.buid);
             record.beginAdd();
-            RELAYS.put(original, record);
-            return wrapped;
+            RELAYS.put(listener.asBinder(), record);
+            return relay;
         }
     }
 
-    static void registrationSucceeded(IInterface listener) {
-        if (listener == null || listener.asBinder() == null) return;
+    static void registrationSucceeded(IInterface listener, long registrationId) {
+        IInterface relay = null;
         synchronized (RELAYS) {
             RelayRecord record = RELAYS.get(listener.asBinder());
-            if (record != null) record.addSucceeded();
+            if (record != null) {
+                record.registrationId = registrationId;
+                record.addSucceeded();
+                relay = record.interfaceProxy;
+            }
         }
+        if (relay instanceof Relay) ((Relay) relay).schedulePending();
     }
 
     static IInterface forRemoval(IInterface listener) {
-        if (listener == null || listener.asBinder() == null) return listener;
         synchronized (RELAYS) {
-            RelayRecord relay = RELAYS.get(listener.asBinder());
-            return relay == null ? listener : relay.interfaceProxy;
+            RelayRecord record = RELAYS.get(listener.asBinder());
+            return record == null ? null : record.interfaceProxy;
         }
+    }
+
+    static void prepareRegistration(IInterface relay, Bundle request) {
+        if (!(relay instanceof Relay)) throw new SecurityException("Clipboard relay is not local");
+        request.putBinder("callbackToken", ((Relay) relay).callbackToken);
     }
 
     static boolean isLocalListener(IInterface listener) {
@@ -97,23 +83,20 @@ final class ClipboardListenerRelay {
         AppConfig current = BActivityThread.getAppConfig();
         if (current == null) return false;
         synchronized (RELAYS) {
-            RelayRecord relay = RELAYS.get(listener.asBinder());
-            return relay != null && relay.isRetained()
-                    && relay.belongsTo(current.packageName, current.userId,
-                    current.userGeneration, current.buid);
+            RelayRecord record = RELAYS.get(listener.asBinder());
+            return record != null && record.isRetained() && record.belongsTo(current.packageName,
+                    current.userId, current.userGeneration, current.buid);
         }
     }
 
     static void registrationFailed(IInterface listener) {
-        if (listener == null || listener.asBinder() == null) return;
         synchronized (RELAYS) {
-            RelayRecord relay = RELAYS.get(listener.asBinder());
-            if (relay != null && relay.addFailed()) RELAYS.remove(listener.asBinder());
+            RelayRecord record = RELAYS.get(listener.asBinder());
+            if (record != null && record.addFailed()) RELAYS.remove(listener.asBinder());
         }
     }
 
     static void registrationRemoved(IInterface listener) {
-        if (listener == null || listener.asBinder() == null) return;
         synchronized (RELAYS) {
             RelayRecord record = RELAYS.get(listener.asBinder());
             if (record != null && record.removeSucceeded()) RELAYS.remove(listener.asBinder());
@@ -128,6 +111,7 @@ final class ClipboardListenerRelay {
         private final int virtualAppId;
         private boolean registered;
         private int pendingAdds;
+        private long registrationId;
 
         RelayRecord(IInterface interfaceProxy, String packageName, int userId,
                 long userGeneration, int virtualAppId) {
@@ -137,189 +121,137 @@ final class ClipboardListenerRelay {
             this.userGeneration = userGeneration;
             this.virtualAppId = virtualAppId;
         }
-
-        void beginAdd() {
-            pendingAdds++;
-        }
-
-        void addSucceeded() {
-            if (pendingAdds > 0) pendingAdds--;
-            registered = true;
-        }
-
-        boolean addFailed() {
-            if (pendingAdds > 0) pendingAdds--;
-            return !registered && pendingAdds == 0;
-        }
-
-        boolean removeSucceeded() {
-            registered = false;
-            return pendingAdds == 0;
-        }
-
-        boolean isRetained() {
-            return registered || pendingAdds > 0;
-        }
-
-        boolean belongsTo(String callerPackage, int callerUserId, long callerGeneration,
-                int callerVirtualAppId) {
-            return packageName.equals(callerPackage) && userId == callerUserId
-                    && userGeneration == callerGeneration && virtualAppId == callerVirtualAppId;
+        void beginAdd() { pendingAdds++; }
+        void addSucceeded() { if (pendingAdds > 0) pendingAdds--; registered = true; }
+        boolean addFailed() { if (pendingAdds > 0) pendingAdds--; return !registered && pendingAdds == 0; }
+        boolean removeSucceeded() { registered = false; return pendingAdds == 0; }
+        boolean isRetained() { return registered || pendingAdds > 0; }
+        boolean belongsTo(String pkg, int user, long generation, int appId) {
+            return packageName.equals(pkg) && userId == user && userGeneration == generation && virtualAppId == appId;
         }
     }
 
-    private static IInterface asInterface(IBinder binder) throws Exception {
-        Method method = asInterfaceMethod;
-        if (method == null) {
-            Class<?> stub = Class.forName(DESCRIPTOR + "$Stub", false, IBinder.class.getClassLoader());
-            try {
-                method = stub.getDeclaredMethod("asInterface", IBinder.class);
-            } catch (NoSuchMethodException | SecurityException ordinaryFailure) {
-                method = HiddenApiBypass.getDeclaredMethod(stub, "asInterface", IBinder.class);
-            }
-            if (!Modifier.isStatic(method.getModifiers())
-                    || method.getReturnType() != Class.forName(DESCRIPTOR, false, IBinder.class.getClassLoader())) {
-                throw new IllegalStateException("Unexpected clipboard listener interface contract");
-            }
-            method.setAccessible(true);
-            asInterfaceMethod = method;
-        }
-        Object result;
-        try {
-            result = method.invoke(null, binder);
-        } catch (InvocationTargetException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof Exception) throw (Exception) cause;
-            throw failure;
-        }
-        if (!(result instanceof IInterface) || ((IInterface) result).asBinder() != binder) {
-            throw new IllegalStateException("Clipboard listener relay interface did not retain its Binder");
-        }
-        return (IInterface) result;
-    }
-
-    private static Method callbackMethod() throws Exception {
+    private static Method callbackMethod() throws ReflectiveOperationException {
         Method method = callbackMethod;
         if (method != null) return method;
-        Class<?> listenerType = Class.forName(DESCRIPTOR, false, IBinder.class.getClassLoader());
-        try {
-            method = listenerType.getDeclaredMethod("dispatchPrimaryClipChanged");
-        } catch (NoSuchMethodException | SecurityException ordinaryFailure) {
-            method = HiddenApiBypass.getDeclaredMethod(listenerType, "dispatchPrimaryClipChanged");
+        Class<?> type = Class.forName(DESCRIPTOR, false, IBinder.class.getClassLoader());
+        try { method = type.getDeclaredMethod("dispatchPrimaryClipChanged"); }
+        catch (NoSuchMethodException | SecurityException failure) {
+            method = HiddenApiBypass.getDeclaredMethod(type, "dispatchPrimaryClipChanged");
         }
         if (method.getReturnType() != void.class || method.getParameterTypes().length != 0) {
-            throw new IllegalStateException("Unexpected clipboard listener callback signature");
+            throw new NoSuchMethodException("Unsupported clipboard callback contract");
         }
         method.setAccessible(true);
         callbackMethod = method;
         return method;
     }
 
-    private static int callbackTransaction() throws Exception {
-        int cached = callbackTransaction;
-        if (cached > 0) return cached;
-        Class<?> stub = Class.forName(DESCRIPTOR + "$Stub", false, IBinder.class.getClassLoader());
-        Field field;
-        try {
-            field = stub.getDeclaredField("TRANSACTION_dispatchPrimaryClipChanged");
-        } catch (NoSuchFieldException | SecurityException ordinaryFailure) {
-            field = null;
-            for (Field candidate : HiddenApiBypass.getStaticFields(stub)) {
-                if ("TRANSACTION_dispatchPrimaryClipChanged".equals(candidate.getName())) {
-                    field = candidate;
-                    break;
-                }
-            }
-            if (field == null) throw new NoSuchFieldException("Clipboard callback transaction");
-        }
-        if (field.getType() != int.class || !Modifier.isStatic(field.getModifiers())) {
-            throw new IllegalStateException("Unexpected clipboard callback transaction field");
-        }
-        field.setAccessible(true);
-        cached = field.getInt(null);
-        if (cached <= 0) throw new IllegalStateException("Invalid clipboard callback transaction");
-        callbackTransaction = cached;
-        return cached;
-    }
+    private static final class Relay extends IBClipboardListener.Stub {
+        final IInterface listener;
+        final AppConfig owner;
+        final Method callback;
+        final IBinder callbackToken = new Binder();
+        private boolean dispatchQueued;
+        private boolean pendingChange;
+        private long pendingRegistrationId;
 
-    private static final class Relay extends Binder {
-        private final IInterface listener;
-        private final String packageName;
-        private final int userId;
-        private final long userGeneration;
-        private final int virtualAppId;
-        private final Method callback;
-        private final int transaction;
-
-        Relay(IInterface listener, String packageName, int userId, long userGeneration,
-                int virtualAppId) throws Exception {
+        Relay(IInterface listener, AppConfig owner) throws ReflectiveOperationException {
             this.listener = listener;
-            this.packageName = packageName;
-            this.userId = userId;
-            this.userGeneration = userGeneration;
-            this.virtualAppId = virtualAppId;
+            this.owner = owner;
             callback = callbackMethod();
-            transaction = callbackTransaction();
-            attachInterface(null, DESCRIPTOR);
         }
 
-        @Override
-        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-            if (code == INTERFACE_TRANSACTION) {
-                if (reply != null) reply.writeString(DESCRIPTOR);
-                return true;
+        private void requireCore(IBinder proof) {
+            // Oneway Binder delivers callingPid=0. Only the core received this private
+            // per-relay token in the authenticated registration; shared UID alone is insufficient.
+            if (Binder.getCallingUid() != NexBoxCore.getHostUid() || proof != callbackToken
+                    || owner.token == null || !owner.token.isBinderAlive()) {
+                throw new SecurityException("Clipboard callback caller is not the owning core");
             }
-            if (code != transaction) return super.onTransact(code, data, reply, flags);
-            data.enforceInterface(DESCRIPTOR);
-            if (data.dataAvail() != 0) throw new IllegalArgumentException("Unexpected clipboard callback payload");
-            boolean systemCaller = Binder.getCallingUid() == Process.SYSTEM_UID;
-            if (!systemCaller) {
-                ServiceContractDiagnostics.record("Clipboard", "dispatchPrimaryClipChanged", "rejected",
-                        "unexpected_callback_caller");
-                return true;
-            }
-            AppConfig current = BActivityThread.getAppConfig();
-            boolean ownerLifetimeMatches = current != null && packageName.equals(current.packageName)
-                    && current.userId == userId && current.userGeneration == userGeneration
-                    && current.buid == virtualAppId;
-            if (!ownerLifetimeMatches) {
-                return true;
-            }
+        }
+
+        @Override public void verifyOwner(long challenge, IBinder proof) {
+            requireCore(proof);
             long identity = Binder.clearCallingIdentity();
             try {
-                try {
-                    VirtualUserQueries.current();
-                } catch (Exception failure) {
-                    ServiceContractDiagnostics.record("Clipboard", "dispatchPrimaryClipChanged",
-                            "suppressed", "guest_generation_unavailable");
-                    return true;
+                Bundle request = VirtualClipboardClient.request(owner);
+                request.putBinder("listener", this);
+                request.putLong("challenge", challenge);
+                VirtualClipboardClient.call("confirmListener", request);
+            } catch (RuntimeException failure) {
+                ServiceContractDiagnostics.record("Clipboard", "verifyOwner", "rejected",
+                        "listener_owner_confirmation_failed");
+            } finally { Binder.restoreCallingIdentity(identity); }
+        }
+
+        @Override public void onPrimaryClipChanged(long registrationId, IBinder proof) {
+            requireCore(proof);
+            synchronized (this) {
+                pendingChange = true;
+                pendingRegistrationId = registrationId;
+            }
+            schedulePending();
+        }
+
+        private void schedulePending() {
+            synchronized (this) {
+                if (!pendingChange || dispatchQueued) return;
+                dispatchQueued = true;
+            }
+            if (!MAIN.post(() -> {
+                long registrationId;
+                synchronized (this) {
+                    dispatchQueued = false;
+                    if (!pendingChange) return;
+                    registrationId = pendingRegistrationId;
                 }
-                boolean guestHasTopResumedActivity =
-                        BActivityManager.get().hasCurrentGuestTopResumedActivity();
-                if (!ClipboardCallPolicy.mayDeliverClipboardChange(
-                        VIRTUAL_CLIPBOARD_BACKEND_AVAILABLE, systemCaller,
-                        ownerLifetimeMatches, guestHasTopResumedActivity)) return true;
+                // A background add can receive a change before its registration receipt.
+                // Keep one pending signal until registrationSucceeded publishes that ID.
+                if (!isRegistered(registrationId)) return;
+                synchronized (this) {
+                    if (pendingRegistrationId == registrationId) pendingChange = false;
+                }
+                dispatch(registrationId);
+            })) {
+                synchronized (this) { dispatchQueued = false; }
+                ServiceContractDiagnostics.record("Clipboard", "dispatchPrimaryClipChanged", "suppressed",
+                        "listener_main_queue_unavailable");
+            }
+        }
+
+        private void dispatch(long registrationId) {
+            AppConfig current = BActivityThread.getAppConfig();
+            if (current == null || current.token != owner.token || current.userGeneration != owner.userGeneration) return;
+            long identity = Binder.clearCallingIdentity();
+            try {
+                if (!isRegistered(registrationId)) return;
+                Bundle request = VirtualClipboardClient.request(owner);
+                request.putBinder("listener", this);
+                request.putLong("registrationId", registrationId);
+                if (!VirtualClipboardClient.call("validateListener", request).getBoolean("valid")
+                        || !BActivityManager.get().hasCurrentGuestTopResumedActivity()
+                        || !isRegistered(registrationId)) return;
+                // Framework dispatch itself posts to the manager's Handler. Application
+                // callbacks and Binder calls must never run under a relay/listener monitor.
                 callback.invoke(listener);
             } catch (InvocationTargetException failure) {
-                Throwable cause = failure.getCause();
-                if (cause instanceof RemoteException) throw (RemoteException) cause;
-                if (cause instanceof RuntimeException) throw (RuntimeException) cause;
-                RemoteException remoteFailure =
-                        new RemoteException("Guest clipboard listener callback failed");
-                remoteFailure.initCause(cause);
-                throw remoteFailure;
-            } catch (ReflectiveOperationException failure) {
-                RemoteException remoteFailure =
-                        new RemoteException("Guest clipboard listener callback unavailable");
-                remoteFailure.initCause(failure);
-                throw remoteFailure;
-            } catch (RuntimeException failure) {
+                if (failure.getCause() instanceof Error) throw (Error) failure.getCause();
+                // Android listener dispatch posts to its Handler; never log application payloads.
+                ServiceContractDiagnostics.record("Clipboard", "dispatchPrimaryClipChanged", "failed",
+                        "listener_callback_failed");
+            } catch (ReflectiveOperationException | RuntimeException failure) {
                 ServiceContractDiagnostics.record("Clipboard", "dispatchPrimaryClipChanged", "suppressed",
                         failure.getClass().getSimpleName());
-            } finally {
-                Binder.restoreCallingIdentity(identity);
+            } finally { Binder.restoreCallingIdentity(identity); }
+        }
+
+        private boolean isRegistered(long registrationId) {
+            synchronized (RELAYS) {
+                RelayRecord record = RELAYS.get(listener.asBinder());
+                return record != null && record.interfaceProxy == this && record.registered
+                        && record.registrationId == registrationId;
             }
-            return true;
         }
     }
 }

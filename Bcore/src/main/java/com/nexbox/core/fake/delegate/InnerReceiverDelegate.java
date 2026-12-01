@@ -5,11 +5,13 @@ import android.content.Context;
 import android.content.IIntentReceiver;
 import android.content.IntentFilter;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.IBinder;
 import android.os.RemoteException;
 import java.util.HashMap;
 import java.util.Map;
 import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.app.GuestBroadcastCompletion;
 import com.nexbox.core.app.GuestBroadcastDispatcher;
 import com.nexbox.core.core.system.am.IBroadcastDelivery;
@@ -19,6 +21,9 @@ import com.nexbox.core.utils.Slog;
 /** OS callbacks remain OS callbacks; virtual callbacks carry server-issued completion tokens. */
 public final class InnerReceiverDelegate {
     private static final Map<IBinder, InnerReceiverDelegate> RECEIVERS = new HashMap<>();
+    private static final Map<IBinder, ResultEntry> RESULTS = new HashMap<>();
+    private static final Handler RESULT_RETENTION = new Handler(Looper.getMainLooper());
+    private static final ThreadLocal<IBinder> LOCAL_DELIVERY = new ThreadLocal<>();
     private final IIntentReceiver original;
     private final ReceiverDispatcherCompat dispatcher;
     private final BroadcastReceiver receiver;
@@ -27,6 +32,7 @@ public final class InnerReceiverDelegate {
     private volatile boolean registered;
     private final IBroadcastDelivery delivery = new IBroadcastDelivery.Stub() {
         @Override public void receive(ReceiverData data) {
+            requireLocalDelivery(asBinder());
             if (data == null || data.data == null || data.data.mToken == null || data.intent == null) {
                 throw new IllegalArgumentException("Incomplete virtual broadcast delivery");
             }
@@ -37,6 +43,100 @@ public final class InnerReceiverDelegate {
             }
         }
     };
+
+    private static void requireCoreCaller() {
+        if (!BActivityThread.currentActivityThread().isCoreCallbackCaller()) {
+            throw new SecurityException("Virtual broadcast delivery is core-owned");
+        }
+    }
+
+    private static void requireLocalDelivery(IBinder key) {
+        // receive is declared oneway. Its remote Binder identity is never authorization;
+        // only the authenticated synchronous process entry may call this local object.
+        if (!key.equals(LOCAL_DELIVERY.get())) {
+            throw new SecurityException("Broadcast callback requires local process delivery");
+        }
+    }
+
+    /** A final receiver is not a registration and must not share its application-thread token. */
+    public static IBinder resultReceiver(IIntentReceiver original) {
+        if (original == null) return null;
+        IBinder binder = original.asBinder();
+        if (binder == null || binder.queryLocalInterface("android.content.IIntentReceiver") != original) {
+            throw new SecurityException("Broadcast result receiver must be local");
+        }
+        ReceiverDispatcherCompat result = ReceiverDispatcherCompat.resolve(original);
+        IBroadcastDelivery resultDelivery = new IBroadcastDelivery.Stub() {
+            @Override public void receive(ReceiverData data) {
+                requireLocalDelivery(asBinder());
+                if (data == null || data.data == null || data.intent == null) {
+                    throw new IllegalArgumentException("Incomplete broadcast result");
+                }
+                if (!GuestBroadcastCompletion.register(data.data)) return;
+                if (!result.handler.post(() -> {
+                    // Keep the framework callback alive until its original scheduler consumes it.
+                    if (!original.asBinder().isBinderAlive()) {
+                        GuestBroadcastCompletion.fail(data.data, null);
+                        return;
+                    }
+                    GuestBroadcastDispatcher.dispatch(result.receiver, result.context, data, "final");
+                })) {
+                    GuestBroadcastCompletion.fail(data.data, null);
+                }
+            }
+        };
+        IBinder key = resultDelivery.asBinder();
+        ResultEntry entry = new ResultEntry(resultDelivery);
+        synchronized (InnerReceiverDelegate.class) {
+            if (RESULTS.size() >= 256) throw new IllegalStateException("Too many broadcast result receivers");
+            RESULTS.put(key, entry);
+            if (!RESULT_RETENTION.postDelayed(entry.expire, 60_000)) {
+                RESULTS.remove(key);
+                throw new IllegalStateException("Broadcast result retention unavailable");
+            }
+        }
+        return key;
+    }
+
+    public static synchronized void discardResultReceiver(IBinder key) {
+        ResultEntry entry = RESULTS.remove(key);
+        if (entry != null) RESULT_RETENTION.removeCallbacks(entry.expire);
+    }
+
+    private static final class ResultEntry {
+        final IBroadcastDelivery callback;
+        final Runnable expire;
+        ResultEntry(IBroadcastDelivery callback) {
+            this.callback = callback;
+            expire = () -> discardResultReceiver(callback.asBinder());
+        }
+    }
+
+    /** Core addresses the captured process, which resolves only its own callbacks. Possession
+     * of another guest's callback Binder cannot register or invoke it on behalf of this process. */
+    public static void deliver(IBinder key, ReceiverData data) throws RemoteException {
+        requireCoreCaller();
+        IBroadcastDelivery callback;
+        synchronized (InnerReceiverDelegate.class) {
+            ResultEntry result = RESULTS.remove(key);
+            callback = result == null ? null : result.callback;
+            if (result != null) RESULT_RETENTION.removeCallbacks(result.expire);
+            if (callback == null) for (InnerReceiverDelegate delegate : RECEIVERS.values()) {
+                if (delegate.registered && delegate.delivery.asBinder().equals(key)) {
+                    callback = delegate.delivery;
+                    break;
+                }
+            }
+        }
+        if (callback == null) throw new SecurityException("Broadcast callback is not owned by this process");
+        IBinder previous = LOCAL_DELIVERY.get();
+        LOCAL_DELIVERY.set(key);
+        try { callback.receive(data); }
+        finally {
+            if (previous == null) LOCAL_DELIVERY.remove();
+            else LOCAL_DELIVERY.set(previous);
+        }
+    }
 
     private InnerReceiverDelegate(IIntentReceiver original) {
         this.original = original;
@@ -96,7 +196,7 @@ public final class InnerReceiverDelegate {
     private void receiveVirtual(ReceiverData data) {
         try {
             if (!registered || dispatcher.isForgotten()) {
-                GuestBroadcastCompletion.fail(data.data, null);
+                GuestBroadcastCompletion.skip(data.data);
                 Slog.dLazy("InnerReceiverDelegate", () -> "action=deliverBroadcast stage=registrationCheck"
                         + " result=cancelled reason=unregistered");
                 return;

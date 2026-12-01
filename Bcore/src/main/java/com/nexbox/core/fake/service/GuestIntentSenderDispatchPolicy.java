@@ -3,6 +3,7 @@ package com.nexbox.core.fake.service;
 final class GuestIntentSenderDispatchPolicy {
     enum Decision {
         ALLOW_VIRTUAL,
+        ALLOW_CANCELLED_VIRTUAL,
         ALLOW_UNREGISTERED_SUPPORTED_TYPE,
         ALLOW_UNREGISTERED_ACTIVITY_CONFIRMATION,
         REJECT_UNREGISTERED_TYPE,
@@ -19,6 +20,10 @@ final class GuestIntentSenderDispatchPolicy {
     }
 
     static Decision classify(String classification, int senderType, boolean activityManagerSend) {
+        if ("cancelled_virtual".equals(classification)) {
+            return activityManagerSend && isSupportedType(senderType)
+                    ? Decision.ALLOW_CANCELLED_VIRTUAL : Decision.REJECT_VIRTUAL_TYPE;
+        }
         if ("virtual".equals(classification)) {
             return isSupportedType(senderType)
                     ? Decision.ALLOW_VIRTUAL : Decision.REJECT_VIRTUAL_TYPE;
@@ -35,6 +40,7 @@ final class GuestIntentSenderDispatchPolicy {
 
     static boolean isAllowed(Decision decision) {
         return decision == Decision.ALLOW_VIRTUAL
+                || decision == Decision.ALLOW_CANCELLED_VIRTUAL
                 || decision == Decision.ALLOW_UNREGISTERED_SUPPORTED_TYPE
                 || decision == Decision.ALLOW_UNREGISTERED_ACTIVITY_CONFIRMATION;
     }
