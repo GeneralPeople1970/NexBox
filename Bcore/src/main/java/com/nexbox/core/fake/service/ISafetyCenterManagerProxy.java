@@ -2,6 +2,8 @@ package com.nexbox.core.fake.service;
 
 import android.content.pm.PackageManager;
 import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
 
 import java.lang.reflect.Method;
 
@@ -42,6 +44,25 @@ public final class ISafetyCenterManagerProxy extends BinderInvocationStub {
     public boolean isBadEnv() {
         IBinder binder = BRServiceManager.get().getService(SERVICE);
         return binder != null && binder != this;
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && SafetyCenterRawIpcPolicy.exposeWrapperBinder(NexBoxCore.get().isGuestProcess())) {
+            return this;
+        }
+        return super.invoke(proxy, method, args);
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (SafetyCenterRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "SafetyCenter", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest Safety Center transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     @ProxyMethod("isSafetyCenterEnabled")

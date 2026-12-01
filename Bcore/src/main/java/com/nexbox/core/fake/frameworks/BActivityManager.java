@@ -17,6 +17,7 @@ import com.nexbox.core.entity.UnbindRecord;
 import com.nexbox.core.entity.am.PendingResultData;
 import com.nexbox.core.entity.am.RunningAppProcessInfo;
 import com.nexbox.core.entity.am.RunningServiceInfo;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 import com.nexbox.core.utils.Slog;
 
 
@@ -33,7 +34,7 @@ public class BActivityManager extends CoreServiceManager<IBActivityManagerServic
         return ServiceManager.ACTIVITY_MANAGER;
     }
 
-    public AppConfig initProcess(String packageName, String processName, int userId) {
+    public AppConfig initProviderProcess(String authority, int userId) {
         int retryCount = 0;
         final int maxRetries = 3;
         
@@ -41,17 +42,20 @@ public class BActivityManager extends CoreServiceManager<IBActivityManagerServic
             try {
                 IBActivityManagerService service = getService();
                 if (service != null) {
-                    AppConfig result = service.initProcess(packageName, processName, userId);
+                    AppConfig result = service.initProviderProcess(authority, userId);
                     if (result != null) {
                         return result;
                     } else {
-                        Slog.w(TAG, "initProcess returned null for package: " + packageName + ", process: " + processName + ", retry " + (retryCount + 1) + "/" + maxRetries);
+                        Slog.w(TAG, "initProviderProcess returned null for authority: " + authority
+                                + ", retry " + (retryCount + 1) + "/" + maxRetries);
                     }
                 } else {
-                    Slog.w(TAG, "ActivityManager service is null for initProcess, retry " + (retryCount + 1) + "/" + maxRetries);
+                    Slog.w(TAG, "ActivityManager service is null for initProviderProcess, retry "
+                            + (retryCount + 1) + "/" + maxRetries);
                 }
             } catch (DeadObjectException e) {
-                Slog.w(TAG, "ActivityManager service died during initProcess, clearing cache and retrying " + (retryCount + 1) + "/" + maxRetries, e);
+                Slog.w(TAG, "ActivityManager service died during initProviderProcess, clearing cache and retrying "
+                        + (retryCount + 1) + "/" + maxRetries, e);
                 clearServiceCache();
                 try {
                     Thread.sleep(100);
@@ -60,17 +64,34 @@ public class BActivityManager extends CoreServiceManager<IBActivityManagerServic
                     break;
                 }
             } catch (RemoteException e) {
-                Slog.e(TAG, "RemoteException in initProcess", e);
+                Slog.e(TAG, "RemoteException in initProviderProcess", e);
                 break;
             } catch (Exception e) {
-                Slog.e(TAG, "Unexpected error in initProcess", e);
+                Slog.e(TAG, "Unexpected error in initProviderProcess", e);
                 break;
             }
             retryCount++;
         }
         
-        Slog.e(TAG, "Failed to initProcess after " + maxRetries + " retries for package: " + packageName + ", process: " + processName);
+        Slog.e(TAG, "Failed to initProviderProcess after " + maxRetries
+                + " retries for authority: " + authority);
         return null;
+    }
+
+    public AppConfig authorizePendingProviderInit(String authority, int originPid, int originUid) {
+        IBActivityManagerService service = getService();
+        if (service == null) {
+            ServiceContractDiagnostics.record(
+                    "ProviderBootstrap", "authorizePendingProviderInit", "unavailable", "process_state_unavailable");
+            throw new IllegalStateException("ActivityManager service unavailable");
+        }
+        try {
+            return service.authorizePendingProviderInit(authority, originPid, originUid);
+        } catch (RemoteException failure) {
+            ServiceContractDiagnostics.record(
+                    "ProviderBootstrap", "authorizePendingProviderInit", "unavailable", "process_state_unavailable");
+            throw new IllegalStateException("Provider process initialization authorization failed", failure);
+        }
     }
 
     public void restartProcess(String packageName, String processName, int userId) {
@@ -81,6 +102,29 @@ public class BActivityManager extends CoreServiceManager<IBActivityManagerServic
             }
         } catch (RemoteException e) {
             Slog.e("BActivityManager", "Container operation failed", e);
+        }
+    }
+
+    public boolean recoverActivityProcess(IBinder activityRecord, IBinder systemActivityToken) {
+        try {
+            IBActivityManagerService service = getService();
+            return service != null && service.recoverActivityProcess(activityRecord, systemActivityToken);
+        } catch (RemoteException | RuntimeException failure) {
+            Slog.w("ActivityRecovery", "action=recoverActivityProcess stage=failed exceptionType="
+                    + failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    public boolean hasCurrentGuestTopResumedActivity() {
+        IBActivityManagerService service = getService();
+        if (service == null) return false;
+        try {
+            return service.hasCurrentGuestTopResumedActivity();
+        } catch (RemoteException | RuntimeException failure) {
+            Slog.w("ClipboardFocus", "action=checkGuestFocus stage=failed exceptionType="
+                    + failure.getClass().getSimpleName());
+            return false;
         }
     }
 
@@ -266,6 +310,15 @@ public class BActivityManager extends CoreServiceManager<IBActivityManagerServic
             if (service != null) {
                 service.onActivityResumed(token);
             }
+        } catch (RemoteException e) {
+            Slog.e("BActivityManager", "Container operation failed", e);
+        }
+    }
+
+    public void onActivityPaused(IBinder token) {
+        try {
+            IBActivityManagerService service = getService();
+            if (service != null) service.onActivityPaused(token);
         } catch (RemoteException e) {
             Slog.e("BActivityManager", "Container operation failed", e);
         }

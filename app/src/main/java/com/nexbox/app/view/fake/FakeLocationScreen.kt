@@ -113,13 +113,15 @@ private enum class LocationPointOrigin { DEFAULT, CACHED, CURRENT, APPROXIMATE, 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FakeLocationScreen(
-    userId: Int = 0,
+    userId: Int,
+    expectedGeneration: Long,
     onBack: () -> Unit = {},
     onOpenScope: () -> Unit = {}
 ) {
     // 玻璃采样由 NavDestination.routeAllowsGlass 在外壳层统一关闭。此处不再重复提供：
     // 导航栏是内容的兄弟节点，页面内的 provider 覆盖不到它。
-    FakeLocationContent(userId = userId, onBack = onBack, onOpenScope = onOpenScope)
+    FakeLocationContent(userId = userId, expectedGeneration = expectedGeneration,
+        onBack = onBack, onOpenScope = onOpenScope)
 }
 
 /** A separate navigation destination, sharing the map editor but never the group's saved point. */
@@ -147,18 +149,15 @@ private fun FakeLocationContent(
     val context = LocalContext.current
     val repo = remember { FakeLocationRepository() }
     val hostRepository = remember(context.applicationContext) { HostLocationRepository(context) }
-    val cachedHostLocation = remember(hostRepository, userId, packageName, expectedGeneration) {
-        hostRepository.cachedLocation()
-    }
     val scope = rememberCoroutineScope()
     val refreshLifecycle = rememberPageRefreshLifecycle()
 
     // Keep a draft selection when appearance, navigation or configuration changes.
     val latState = rememberSaveable(userId, packageName, expectedGeneration) {
-        mutableStateOf(cachedHostLocation?.latitude ?: DEFAULT_LAT)
+        mutableStateOf(DEFAULT_LAT)
     }
     val lonState = rememberSaveable(userId, packageName, expectedGeneration) {
-        mutableStateOf(cachedHostLocation?.longitude ?: DEFAULT_LON)
+        mutableStateOf(DEFAULT_LON)
     }
     var savedLatitude by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(DEFAULT_LAT) }
     var savedLongitude by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(DEFAULT_LON) }
@@ -174,9 +173,8 @@ private fun FakeLocationContent(
     var restoredIdentity by rememberSaveable(userId, packageName, expectedGeneration) { mutableLongStateOf(0L) }
     var selectionEdited by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     val selectionVersion = rememberSaveable(userId, packageName, expectedGeneration) { mutableIntStateOf(0) }
-    var automaticSelectionHandled by rememberSaveable(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     var pointOrigin by rememberSaveable(userId, packageName, expectedGeneration) {
-        mutableStateOf(if (cachedHostLocation == null) LocationPointOrigin.DEFAULT else LocationPointOrigin.CACHED)
+        mutableStateOf(LocationPointOrigin.DEFAULT)
     }
     val busy = remember(userId, packageName, expectedGeneration) { mutableStateOf(false) }
     var stopFailure by remember(userId, packageName, expectedGeneration) { mutableStateOf<ConfigurationStopException?>(null) }
@@ -225,23 +223,26 @@ private fun FakeLocationContent(
         lonState.value = longitude
         selectionEdited = edited
         selectionVersion.intValue++
-        automaticSelectionHandled = true
         pointOrigin = origin
         mapView.controller.animateTo(GeoPoint(latitude, longitude))
     }
 
-    val hostLocation = rememberHostLocation(refreshLifecycle, selectionVersion, hostRepository) { fix, explicit ->
-        if (!busy.value && (explicit || !automaticSelectionHandled)) {
+    val hostLocation = rememberHostLocation(refreshLifecycle, selectionVersion, hostRepository,
+        selectionReady = !restoring && !busy.value) { fix ->
+        if (!busy.value && !restoring) {
             val display = fix ?: hostRepository.cachedLocation()
-            selectPoint(display?.latitude ?: DEFAULT_LAT, display?.longitude ?: DEFAULT_LON, edited = explicit,
+            if (display != null) selectPoint(display.latitude, display.longitude,
                 origin = when {
-                    display == null -> LocationPointOrigin.DEFAULT
                     fix == null -> LocationPointOrigin.CACHED
                     fix.approximate -> LocationPointOrigin.APPROXIMATE
                     else -> LocationPointOrigin.CURRENT
                 })
+            NexLog.i("Location", "action=previewHostLocation stage=completed userId=$userId"
+                + " package=$packageName generation=$restoredIdentity available=${display != null}"
+                + " cached=${fix == null && display != null} saved=false")
         }
     }
+    val rocker = rememberLocationRockerControl(refreshLifecycle)
     val favorites = rememberLocationFavorites(refreshLifecycle, latState.value, lonState.value) { place ->
         if (!busy.value && !restoring) selectPoint(place.latitude, place.longitude)
     }
@@ -264,14 +265,14 @@ private fun FakeLocationContent(
                     RestoredLocation(current.createTime, current.point, current.enabled, 1, false,
                         current.selected, current.independent)
                 } else {
-                    val user = UsersRepository.users().firstOrNull { it.id == userId }
-                    if (user == null) RestoredLocation(null, null, false, 0, false) else {
-                        val current = repo.loadScope(userId)
-                        val restored = (!current.enabled && current.independentPackages.isEmpty()) ||
-                            repo.reconcileLocations(userId, current.createTime)
-                        RestoredLocation(current.createTime, current.point, current.enabled,
-                            current.apps.size, !restored)
-                    }
+                    val identity = checkNotNull(expectedGeneration)
+                    check(identity > 0L) { "Location user generation is missing" }
+                    val current = repo.loadScope(userId)
+                    check(current.createTime == identity) { "Location user changed" }
+                    val restored = (!current.enabled && current.independentPackages.isEmpty()) ||
+                        repo.reconcileLocations(userId, identity)
+                    RestoredLocation(current.createTime, current.point, current.enabled,
+                        current.apps.size, !restored)
                 }
             }
             val sameIdentity = (restored.identity ?: 0L) == restoredIdentity
@@ -282,16 +283,17 @@ private fun FakeLocationContent(
             val savedPointChanged = nextLatitude != savedLatitude || nextLongitude != savedLongitude
             savedLatitude = nextLatitude
             savedLongitude = nextLongitude
-            // Initial host positioning is a preview. Only user-selected points become unsaved changes.
-            if (restoredSelection && (!sameIdentity || (!hasDraft && savedPointChanged))) {
+            if (!restoredSelection || !sameIdentity || (!hasDraft && savedPointChanged)) {
                 latState.value = savedLatitude
                 lonState.value = savedLongitude
                 selectionEdited = false
                 selectionVersion.intValue++
-                automaticSelectionHandled = true
                 pointOrigin = if (restored.point == null) LocationPointOrigin.DEFAULT else LocationPointOrigin.SAVED
                 confirmLeave = false
                 mapView.controller.setCenter(GeoPoint(latState.value, lonState.value))
+                NexLog.d("Location", "action=restoreScreenPoint stage=completed userId=$userId"
+                    + " package=$packageName generation=${restored.identity ?: 0L}"
+                    + " source=${if (restored.point == null) "default" else "saved"}")
             }
             restoredSelection = true
             restoredIdentity = restored.identity ?: 0L
@@ -417,7 +419,6 @@ private fun FakeLocationContent(
 
     fun applyLocation(leaveAfterSave: Boolean = false) {
         if (busy.value || restoring) return
-        automaticSelectionHandled = true
         selectionVersion.intValue++
         val latitude = latState.value
         val longitude = lonState.value
@@ -446,7 +447,9 @@ private fun FakeLocationContent(
                     return@launch
                 }
                 val current = withContext(Dispatchers.IO) {
-                    if (UsersRepository.users().none { it.id == userId }) null else repo.loadScope(userId)
+                    val expected = checkNotNull(expectedGeneration)
+                    check(expected > 0L) { "Location user generation is missing" }
+                    repo.loadScope(userId).also { check(it.createTime == expected) { "Location user changed" } }
                 }
                 if (current == null || current.apps.isEmpty()) {
                     noClonedApps = true
@@ -460,7 +463,8 @@ private fun FakeLocationContent(
                     return@launch
                 }
                 val applied = withContext(Dispatchers.IO) {
-                    val identity = restoredIdentity.takeIf { it > 0L } ?: current.createTime
+                    val identity = checkNotNull(expectedGeneration)
+                    check(current.createTime == identity) { "Location user changed" }
                     if (leaveAfterSave) {
                         if (repo.saveGlobalPoint(userId, identity, latitude, longitude)) 0 else -1
                     } else repo.applyGlobalLocation(userId, latitude, longitude, identity)
@@ -503,13 +507,12 @@ private fun FakeLocationContent(
 
     fun clearLocation() {
         if (packageName != null || busy.value || restoring) return
-        automaticSelectionHandled = true
         selectionVersion.intValue++
         busy.value = true
         scope.launch {
             try {
                 val cleared = withContext(Dispatchers.IO) {
-                    repo.clearGlobalLocation(userId, restoredIdentity.takeIf { it > 0L })
+                    repo.clearGlobalLocation(userId, checkNotNull(expectedGeneration))
                 }
                 if (cleared) {
                     enabled = false
@@ -536,7 +539,6 @@ private fun FakeLocationContent(
 
     fun useGroupLocation() {
         if (packageName == null || busy.value || restoring) return
-        automaticSelectionHandled = true
         selectionVersion.intValue++
         busy.value = true
         scope.launch {
@@ -596,7 +598,7 @@ private fun FakeLocationContent(
                 onBack = ::requestBack,
                 actions = {
                     val locationDescription = stringResource(
-                        if (hostLocation.locating) R.string.location_locating else R.string.location_current
+                        if (hostLocation.locating) R.string.location_locating else R.string.location_get_current
                     )
                     IconButton(onClick = hostLocation.request,
                         enabled = !busy.value && !restoring && !hostLocation.locating,
@@ -606,7 +608,7 @@ private fun FakeLocationContent(
                     }
                     FakeLocationMoreMenu(enabled = !busy.value && !restoring,
                         onMapSource = { sourceSaveFailed = false; showSourceDialog = true },
-                        onFavorites = favorites.open)
+                        onFavorites = favorites.open, rocker = rocker)
                 }
             )
         }
@@ -679,7 +681,6 @@ private fun FakeLocationContent(
                                 modifier = Modifier.clearAndSetSemantics { contentDescription = coordinateDescription })
                         }
                         IconButton(onClick = {
-                            automaticSelectionHandled = true
                             selectionVersion.intValue++
                             favorites.editCurrent()
                         }, enabled = favorites.ready && !busy.value && !restoring) {
@@ -687,6 +688,13 @@ private fun FakeLocationContent(
                                 stringResource(if (favorites.selected == null) R.string.location_favorite_add else R.string.location_favorite_edit),
                                 tint = if (favorites.selected == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
                         }
+                    }
+
+                    if (!hostLocation.permissionGranted) {
+                        Text(stringResource(R.string.location_permission_required),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = NexBoxSpacing.xs))
                     }
 
                     if (!restoring && noClonedApps) {
@@ -729,8 +737,12 @@ private fun FakeLocationContent(
                             else R.string.device_restore_global),
                         showSecondary = if (packageName == null) enabled else true,
                         secondaryEnabled = packageName == null || independent,
-                        applyLabelOverride = if (packageName != null && !selectedInScope)
-                            stringResource(R.string.location_save_position) else null,
+                        applyLabelOverride = when {
+                            packageName != null && !selectedInScope -> stringResource(R.string.location_save_position)
+                            pointOrigin == LocationPointOrigin.CURRENT || pointOrigin == LocationPointOrigin.APPROXIMATE ||
+                                pointOrigin == LocationPointOrigin.CACHED -> stringResource(R.string.location_update_position)
+                            else -> null
+                        },
                         modifier = Modifier.fillMaxWidth().padding(top = NexBoxSpacing.md)
                     )
                     Text(mapSource.attribution, style = MaterialTheme.typography.labelSmall,

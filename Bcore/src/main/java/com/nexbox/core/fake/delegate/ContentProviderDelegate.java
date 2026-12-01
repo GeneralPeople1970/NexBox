@@ -9,7 +9,6 @@ import android.text.TextUtils;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -29,7 +28,7 @@ import black.android.providers.BRSettingsSystem;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.core.env.BEnvironment;
-import com.nexbox.core.fake.hook.BinderInvocationStub;
+import com.nexbox.core.fake.service.IPackageManagerProxy;
 import com.nexbox.core.fake.service.context.providers.ContentProviderStub;
 import com.nexbox.core.fake.service.context.providers.SystemProviderStub;
 import com.nexbox.core.fake.service.context.providers.SettingsProviderStub;
@@ -99,11 +98,13 @@ public class ContentProviderDelegate {
         if (existing != null && existing.getRoute() == route
                 && Objects.equals(existing.getCallerPackage(), callerPackage)
                 && Objects.equals(existing.getAuthority(), authority)
-                && adapterMatches(existing, authority, route)) return provider;
+                && adapterMatches(existing, authority, route)
+                && (route != ContentProviderStub.Route.GUEST
+                        || existing.hasSameGuestCallMetadata(info))) return provider;
 
         IInterface base = unwrapOwn(provider);
         if (route == ContentProviderStub.Route.GUEST) {
-            return new ContentProviderStub().wrapperGuest(base, callerPackage, authority);
+            return new ContentProviderStub().wrapperGuest(base, callerPackage, authority, info);
         }
         switch (authority) {
             case "media":
@@ -192,38 +193,23 @@ public class ContentProviderDelegate {
         // host data directory before giving an unmarked cached binder a host caller identity.
         // Virtual media deliberately presents the public authority "media" while its actual
         // component is our private media provider. Confirm the component, not that public alias.
-        ProviderInfo host = readHostProviderInfo(new ComponentName(info.packageName, info.name));
-        return sameProvider(info, host) ? ContentProviderStub.Route.SYSTEM : null;
+        return readHostProviderInfo(info) ? ContentProviderStub.Route.SYSTEM : null;
     }
 
-    private static ProviderInfo readHostProviderInfo(ComponentName component) {
+    private static boolean readHostProviderInfo(ProviderInfo observed) {
         try {
             IInterface current = BRActivityThread.get().sPackageManager();
             if (current == null) throw new IllegalStateException("Package service unavailable");
-            // Our PackageManager proxy does not intercept asBinder(): it returns its original
-            // system binder. Rebuild the interface instead of using a guest-first cached PM.
-            IBinder binder = current.asBinder();
-            if (binder == null || binder instanceof BinderInvocationStub) {
-                throw new IllegalStateException("Unconfirmed host package-service binder");
+            if (!Proxy.isProxyClass(current.getClass())) {
+                throw new IllegalStateException("Package service proxy is unavailable");
             }
-            Method asInterface = Class.forName("android.content.pm.IPackageManager$Stub")
-                    .getDeclaredMethod("asInterface", IBinder.class);
-            asInterface.setAccessible(true);
-            Object host = asInterface.invoke(null, binder);
-            if (host == null) throw new IllegalStateException("Host package service unavailable");
-            for (Method method : host.getClass().getMethods()) {
-                Class<?>[] parameters = method.getParameterTypes();
-                if (!"getProviderInfo".equals(method.getName()) || parameters.length != 3
-                        || parameters[0] != ComponentName.class || parameters[2] != int.class
-                        || (parameters[1] != int.class && parameters[1] != long.class)
-                        || method.getReturnType() != ProviderInfo.class) continue;
-                Object flags;
-                if (parameters[1] == long.class) flags = 0L;
-                else flags = 0;
-                method.setAccessible(true);
-                return (ProviderInfo) method.invoke(host, component, flags, NexBoxCore.getHostUserId());
+            InvocationHandler handler = Proxy.getInvocationHandler(current);
+            if (!(handler instanceof IPackageManagerProxy)) {
+                throw new IllegalStateException("Unrecognized package service proxy");
             }
-            throw new NoSuchMethodException("IPackageManager.getProviderInfo");
+            ComponentName component = new ComponentName(observed.packageName, observed.name);
+            return ((IPackageManagerProxy) handler)
+                    .isHostProvider(component, observed, NexBoxCore.getHostUserId());
         } catch (InvocationTargetException failure) {
             throw new IllegalStateException("Host provider metadata read failed", failure.getCause());
         } catch (ReflectiveOperationException failure) {

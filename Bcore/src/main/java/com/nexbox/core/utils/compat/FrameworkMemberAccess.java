@@ -22,6 +22,27 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Explicit boot-class members only; never changes the process's hidden-API policy. */
 public final class FrameworkMemberAccess {
     public enum Member {
+        USER_HANDLE_IDENTIFIER("android.os.UserHandle", "mHandle", "int"),
+        ACTIVITY_TOKEN("android.app.Activity", "mToken", "android.os.IBinder"),
+        SERVICE_TOKEN("android.app.Service", "mToken", "android.os.IBinder"),
+        SERVICE_BIND_TOKEN("android.app.ActivityThread$BindServiceData", "token", "android.os.IBinder"),
+        SERVICE_BIND_REQUEST("android.app.ActivityThread$BindServiceData", "bindToken", "android.os.IBinder"),
+        SERVICE_BIND_INTENT("android.app.ActivityThread$BindServiceData", "intent", "android.content.Intent"),
+        SERVICE_BIND_REBIND("android.app.ActivityThread$BindServiceData", "rebind", "boolean"),
+        USER_MANAGER_SERVICE("android.os.UserManager", "mService", "android.os.IUserManager", true),
+        DEVICE_POLICY_MANAGER_SERVICE("android.app.admin.DevicePolicyManager", "mService", "android.app.admin.IDevicePolicyManager", true),
+        SUPERVISION_MANAGER_SERVICE("android.app.supervision.SupervisionManager", "mService", "android.app.supervision.ISupervisionManager", true),
+        SUPERVISION_MANAGER_CONTEXT("android.app.supervision.SupervisionManager", "mContext", "android.content.Context"),
+        SUPERVISION_MANAGER_POLICIES_CACHE("android.app.supervision.SupervisionManager", "mGetPoliciesCache", "android.os.IpcDataCache", true),
+        FINGERPRINT_MANAGER_SERVICE("android.hardware.fingerprint.FingerprintManager", "mService", "android.hardware.fingerprint.IFingerprintService", true),
+        PERMISSION_CHECKER_SERVICE("android.permission.PermissionCheckerManager", "mService", "android.permission.IPermissionChecker", true),
+        PERMISSION_MANAGER_SERVICE("android.permission.PermissionManager", "mPermissionManager", "android.permission.IPermissionManager", true),
+        BIOMETRIC_MANAGER_SERVICE("android.hardware.biometrics.BiometricManager", "mService", "android.hardware.biometrics.IAuthService", true),
+        SENSOR_PRIVACY_MANAGER_SERVICE("android.hardware.SensorPrivacyManager", "mService", "android.hardware.ISensorPrivacyManager", true),
+        WIFI_SCANNER_SERVICE("android.net.wifi.WifiScanner", "mService", "android.net.wifi.IWifiScanner", true),
+        WIFI_MANAGER_SERVICE("android.net.wifi.WifiManager", "mService", "android.net.wifi.IWifiManager", true),
+        SYSTEM_UPDATE_MANAGER_SERVICE("android.os.SystemUpdateManager", "mService", "android.os.ISystemUpdateManager", true),
+        FINGERPRINT_AUTH_USER("android.hardware.fingerprint.FingerprintAuthenticateOptions", "mUserId", "int", true),
         RECEIVERS("android.app.LoadedApk", "mReceivers", "java.util.Map"),
         RECEIVER("android.app.LoadedApk$ReceiverDispatcher", "mReceiver", "android.content.BroadcastReceiver"),
         RECEIVER_CONTEXT("android.app.LoadedApk$ReceiverDispatcher", "mContext", "android.content.Context"),
@@ -43,7 +64,16 @@ public final class FrameworkMemberAccess {
         ACTIVITY_TASK("android.app.Activity", "mTaskDescription", "android.app.ActivityManager$TaskDescription"),
         TASK_LABEL("android.app.ActivityManager$TaskDescription", "mLabel", "java.lang.String", true),
         TASK_ICON("android.app.ActivityManager$TaskDescription", "mIcon", "android.graphics.drawable.Icon", true),
-        TASK_ICON_FILE("android.app.ActivityManager$TaskDescription", "mIconFilename", "java.lang.String");
+        TASK_ICON_FILE("android.app.ActivityManager$TaskDescription", "mIconFilename", "java.lang.String"),
+        GEOCODER_UID("android.location.GeocoderParams", "mUid", "int", true),
+        GEOCODER_PACKAGE("android.location.GeocoderParams", "mPackageName", "java.lang.String", true),
+        GEOCODER_ATTRIBUTION("android.location.GeocoderParams", "mAttributionTag", "java.lang.String", true),
+        FORWARD_GEOCODE_UID("android.location.provider.ForwardGeocodeRequest", "mCallingUid", "int", true),
+        FORWARD_GEOCODE_PACKAGE("android.location.provider.ForwardGeocodeRequest", "mCallingPackage", "java.lang.String", true),
+        FORWARD_GEOCODE_ATTRIBUTION("android.location.provider.ForwardGeocodeRequest", "mCallingAttributionTag", "java.lang.String", true),
+        REVERSE_GEOCODE_UID("android.location.provider.ReverseGeocodeRequest", "mCallingUid", "int", true),
+        REVERSE_GEOCODE_PACKAGE("android.location.provider.ReverseGeocodeRequest", "mCallingPackage", "java.lang.String", true),
+        REVERSE_GEOCODE_ATTRIBUTION("android.location.provider.ReverseGeocodeRequest", "mCallingAttributionTag", "java.lang.String", true);
 
         private final String owner;
         private final String name;
@@ -90,6 +120,19 @@ public final class FrameworkMemberAccess {
             Field field = resolve();
             requireTarget(field, target);
             return field.get(target);
+        }
+
+        public boolean isPresent() throws ReflectiveOperationException {
+            if (confirmedAbsent) return false;
+            try {
+                resolve();
+                return true;
+            } catch (ReflectiveOperationException failure) {
+                // A filtered/inaccessible field is not an absent capability.
+                if (restrictedFields(bootClass(owner)).containsKey(name)) throw failure;
+                confirmedAbsent = true;
+                return false;
+            }
         }
 
         public int readInt(Object target) throws ReflectiveOperationException {

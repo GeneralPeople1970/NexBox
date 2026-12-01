@@ -16,7 +16,9 @@ import com.nexbox.core.entity.am.PendingResultData;
 import com.nexbox.core.entity.am.RunningServiceInfo;
 
 interface IBActivityManagerService {
-    AppConfig initProcess(String packageName, String processName, int userId);
+    AppConfig initProviderProcess(String authority, int userId);
+    // originPid/Uid are captured by the trusted Provider; the service verifies both call hops.
+    AppConfig authorizePendingProviderInit(String authority, int originPid, int originUid);
     void restartProcess(String packageName, String processName, int userId);
 
     void startActivity(in Intent intent, int userId);
@@ -41,6 +43,7 @@ interface IBActivityManagerService {
 
     void onActivityCreated(int taskId, IBinder token, IBinder activityRecord);
     void onActivityResumed(IBinder token);
+    void onActivityPaused(IBinder token);
     void onActivityDestroyed(IBinder token);
     void onFinishActivity(IBinder token);
 
@@ -74,4 +77,12 @@ interface IBActivityManagerService {
     Bundle documentOperation(String operation, in Bundle request);
     // Host launches carry the selected profile identity through splash/deferred dispatch.
     void startActivityIfMatches(in Intent intent, int userId, long expectedUserCreateTime);
+    // A retained core-issued ActivityRecord and OS token authorize only this process recovery.
+    boolean recoverActivityProcess(IBinder activityRecord, IBinder systemActivityToken);
+    // Observer routing derives package/user/generation from the live Binder caller.
+    Bundle contentObserverOperation(String operation, in Bundle request);
+    // A screenshot observer may use only the bound guest's current real Activity token.
+    void validateScreenCaptureActivity(IBinder token);
+    // Clipboard reads must distinguish a resumed guest task from other processes sharing host UID.
+    boolean hasCurrentGuestTopResumedActivity();
 }

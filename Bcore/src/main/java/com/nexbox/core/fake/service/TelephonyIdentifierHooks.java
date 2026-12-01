@@ -16,6 +16,7 @@ public final class TelephonyIdentifierHooks {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (!DeviceSpoofManager.isCurrentProcessEnabled()) return method.invoke(who, args);
+            TelephonyCallIdentity.requireSyntheticIdentifierDeclaration(method);
             String name = method.getName();
             // Subscriber IDs are NOT slot indices. Only these APIs take a slot/phone index.
             if ("getImeiForSlot".equals(name) || "getDeviceIdForPhone".equals(name)) {

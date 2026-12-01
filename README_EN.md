@@ -16,10 +16,7 @@
 - Virtual location
 - Shared gallery
 - App freezing
-
-## Planned
-
-- Google services
+- Google services environment management
 
 ## License & credits
 

@@ -12,6 +12,8 @@ public final class CrashMonitor {
         if (initialized) return;
         Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(createHandler(previous, () -> {
+            ProcessLifecycleLog.self("exitRequested", "uncaught_exception_fallback",
+                    "target=self signal=SIGKILL fallbackExitCode=10 processDeath=unconfirmed");
             android.os.Process.killProcess(android.os.Process.myPid());
             System.exit(10);
         }));
@@ -23,13 +25,22 @@ public final class CrashMonitor {
         ThreadLocal<Boolean> handling = new ThreadLocal<>();
         return (thread, throwable) -> {
             if (Boolean.TRUE.equals(handling.get())) {
-                terminate.run();
+                try {
+                    ProcessLifecycleLog.self("terminalHandler", "recursive_uncaught_exception",
+                            "exceptionType=" + throwable.getClass().getName() + " processDeath=unconfirmed");
+                } finally {
+                    terminate.run();
+                }
                 return;
             }
             handling.set(true);
             try {
                 try {
                     RuntimeLog.crash(thread, throwable);
+                    ProcessLifecycleLog.self("terminalHandler", "uncaught_exception",
+                            "exceptionType=" + throwable.getClass().getName()
+                                    + " previousHandler=" + (previous == null ? "absent" : "present")
+                                    + " processDeath=unconfirmed");
                 } catch (Throwable ignored) {
                     // Diagnostic failure must not prevent the system's terminal handler.
                 }

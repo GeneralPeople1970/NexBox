@@ -122,7 +122,7 @@ private const val TAG = "AppsScreen"
 fun AppsScreen(
     selectedUserId: Int = 0,
     onSelectedUserChange: (Int) -> Unit = {},
-    onNavigateToAppPicker: (Int) -> Unit = {}
+    onNavigateToAppPicker: (CloneTarget) -> Unit = {}
 ) {
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
@@ -436,7 +436,12 @@ fun AppsScreen(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { onNavigateToAppPicker(selectedUserId) }) {
+            FloatingActionButton(onClick = {
+                val target = listOwner?.takeIf(::canActOn)
+                    ?: users.firstOrNull { it.id == selectedUserId }?.let { CloneTarget(it.id, it.createTime) }
+                    ?: CloneTarget(selectedUserId, 0L)
+                onNavigateToAppPicker(target)
+            }) {
                 Icon(
                     imageVector = Icons.Default.Add,
                     contentDescription = stringResource(id = R.string.choose_app)
@@ -553,7 +558,11 @@ fun AppsScreen(
                         userToManage = null
                         reloadToken++
                     } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { Toast.makeText(context, R.string.user_action_failed, Toast.LENGTH_SHORT).show() }
+                    catch (_: Exception) {
+                        userToManage = null
+                        reloadToken++
+                        Toast.makeText(context, R.string.user_delete_retry, Toast.LENGTH_SHORT).show()
+                    }
                     finally { userActionRunning = false }
                 }
             })

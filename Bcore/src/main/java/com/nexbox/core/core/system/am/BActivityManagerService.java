@@ -7,6 +7,7 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ComponentInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.DeadObjectException;
@@ -27,6 +28,7 @@ import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.core.system.ISystemService;
 import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.entity.AppConfig;
@@ -35,6 +37,8 @@ import com.nexbox.core.entity.am.PendingResultData;
 import com.nexbox.core.entity.am.ReceiverData;
 import com.nexbox.core.entity.am.RunningAppProcessInfo;
 import com.nexbox.core.entity.am.RunningServiceInfo;
+import com.nexbox.core.fake.service.GuestHostActivityUriGrantPolicy;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 import com.nexbox.core.utils.Slog;
 
 import static android.content.pm.PackageManager.GET_META_DATA;
@@ -43,11 +47,13 @@ import static android.content.pm.PackageManager.GET_META_DATA;
 public class BActivityManagerService extends IBActivityManagerService.Stub implements ISystemService {
     public static final String TAG = "BActivityManagerService";
     private static final long PROCESS_QUERY_FAILURE_LOG_INTERVAL_MS = 10_000L;
+    private static final long SERVICE_ACCESS_FAILURE_LOG_INTERVAL_MS = 10_000L;
     private static final BActivityManagerService sService = new BActivityManagerService();
     private final Map<Integer, UserSpace> mUserSpace = new HashMap<>();
     private final BPackageManagerService mPms = BPackageManagerService.get();
     private final BroadcastManager mBroadcastManager;
     private final AtomicLong mLastProcessQueryFailureLog = new AtomicLong(-PROCESS_QUERY_FAILURE_LOG_INTERVAL_MS);
+    private final AtomicLong mLastServiceAccessFailureLog = new AtomicLong(-SERVICE_ACCESS_FAILURE_LOG_INTERVAL_MS);
 
     public void removeUser(int userId) {
         synchronized (mUserSpace) { mUserSpace.remove(userId); }
@@ -102,6 +108,11 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
             if (providerInfo == null || providerInfo.authority == null || providerInfo.authority.isEmpty()) {
                 throw new SecurityException("Provider is not registered in the caller's profile");
             }
+            if (!VirtualProviderAccess.canAcquireProviderBinder(caller, providerInfo)) {
+                logServiceAccessFailure("provider_acquire", caller, providerInfo.packageName,
+                        providerInfo.name, "provider_access_denied");
+                throw new SecurityException("Guest cannot acquire this provider for call operations");
+            }
         }
         boolean google = GmsCompat.isCorePackage(providerInfo.packageName);
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(providerInfo.packageName,
@@ -120,7 +131,19 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
                     || BProcessManagerService.get().findProcessByPid(callingPid) != caller) {
                 throw new SecurityException("Provider caller expired while connecting");
             }
-            requirePreparedProcess(processRecord, providerInfo, caller.userId, caller.userGeneration);
+            ProviderInfo currentProvider = mPms.getProviderInfo(
+                    new ComponentName(providerInfo.packageName, providerInfo.name),
+                    PackageManager.GET_META_DATA, caller.userId);
+            String[] authorities = providerInfo.authority.split(";");
+            String primaryAuthority = authorities.length == 0 ? "" : authorities[0];
+            if (!ProviderProcessLaunchPolicy.matchesResolvedProvider(
+                    providerInfo, currentProvider, primaryAuthority)
+                    || !VirtualProviderAccess.canAcquireProviderBinder(caller, currentProvider)) {
+                throw new SecurityException("Provider access changed while connecting");
+            }
+            providerInfo = currentProvider;
+            requirePreparedProcess(processRecord, providerInfo,
+                    caller.userId, caller.userGeneration);
         }
         try {
             IBinder provider = processRecord.bActivityThread.acquireContentProviderClient(providerInfo);
@@ -178,9 +201,18 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
     @Override
     public IBinder peekService(Intent intent, String resolvedType, int userId) throws RemoteException {
+        ProcessRecord caller = requireServiceCaller(userId);
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            return userSpace.mActiveServices.peekService(intent, resolvedType, userId);
+            ServiceInfo serviceInfo;
+            synchronized (mPms.getLifecycleLock()) {
+                requireSameServiceCaller(caller, userId);
+                ResolveInfo resolved = mPms.resolveService(intent, 0, resolvedType, userId);
+                if (resolved == null || resolved.serviceInfo == null) return null;
+                enforceServiceAccess(caller, resolved.serviceInfo, userId);
+                serviceInfo = new ServiceInfo(resolved.serviceInfo);
+            }
+            return userSpace.mActiveServices.peekService(intent, userId, serviceInfo);
         }
     }
 
@@ -214,20 +246,68 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         }
         UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
         synchronized (userSpace.mStack) {
-            userSpace.mStack.onActivityResumed(process.userId, token);
+            userSpace.mStack.onActivityResumed(process, token);
         }
+    }
+
+    @Override
+    public void onActivityPaused(IBinder token) throws RemoteException {
+        int callingPid = Binder.getCallingPid();
+        ProcessRecord process = BProcessManagerService.get().findProcessByPid(callingPid);
+        if (process == null) return;
+        UserSpace userSpace;
+        synchronized (mUserSpace) {
+            userSpace = mUserSpace.get(process.userId);
+        }
+        if (userSpace == null) return;
+        synchronized (userSpace.mStack) {
+            userSpace.mStack.onActivityPaused(process, token);
+        }
+    }
+
+    public ActivityStack getActivityStackForUser(int userId) {
+        synchronized (mUserSpace) {
+            UserSpace userSpace = mUserSpace.get(userId);
+            return userSpace == null ? null : userSpace.mStack;
+        }
+    }
+
+    /** Caller holds the activity-stack monitor before the lifecycle lock. */
+    public boolean ownsActivity(ProcessRecord process, IBinder token, ActivityStack expectedStack, boolean requireResumed) {
+        if (process == null || token == null || expectedStack == null || !Thread.holdsLock(expectedStack)) return false;
+        synchronized (mUserSpace) {
+            UserSpace current = mUserSpace.get(process.userId);
+            if (current == null || current.mStack != expectedStack) return false;
+        }
+        return BProcessManagerService.get().findProcessByPid(process.pid) == process
+                && (requireResumed ? expectedStack.ownsResumedActivity(process, token)
+                        : expectedStack.ownsActivity(process, token));
+    }
+
+    private boolean ownsActivityLifecycleRecord(ProcessRecord process, IBinder token, ActivityStack expectedStack) {
+        if (process == null || token == null || expectedStack == null || !Thread.holdsLock(expectedStack)) return false;
+        synchronized (mUserSpace) {
+            UserSpace current = mUserSpace.get(process.userId);
+            if (current == null || current.mStack != expectedStack) return false;
+        }
+        return BProcessManagerService.get().findProcessByPid(process.pid) == process
+                && expectedStack.ownsActivityRecord(process, token);
     }
 
     @Override
     public void onActivityDestroyed(IBinder token) throws RemoteException {
         int callingPid = Binder.getCallingPid();
         ProcessRecord process = BProcessManagerService.get().findProcessByPid(callingPid);
-        if (process == null) {
-            return;
-        }
-        UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
-        synchronized (userSpace.mStack) {
-            userSpace.mStack.onActivityDestroyed(process.userId, token);
+        if (process == null) return;
+        ActivityStack stack = getActivityStackForUser(process.userId);
+        if (stack == null) return;
+        synchronized (stack) {
+            synchronized (mPms.getLifecycleLock()) {
+                BUserInfo user = BUserManagerService.get().getUserInfo(process.userId);
+                if (user == null || user.createTime != process.userGeneration
+                        || !ownsActivityLifecycleRecord(process, token, stack)) return;
+                stack.onActivityDestroyed(process, token);
+            }
         }
     }
 
@@ -235,12 +315,16 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     public void onFinishActivity(IBinder token) throws RemoteException {
         int callingPid = Binder.getCallingPid();
         ProcessRecord process = BProcessManagerService.get().findProcessByPid(callingPid);
-        if (process == null) {
-            return;
-        }
-        UserSpace userSpace = getOrCreateSpaceLocked(process.userId);
-        synchronized (userSpace.mStack) {
-            userSpace.mStack.onFinishActivity(process.userId, token);
+        if (process == null) return;
+        ActivityStack stack = getActivityStackForUser(process.userId);
+        if (stack == null) return;
+        synchronized (stack) {
+            synchronized (mPms.getLifecycleLock()) {
+                BUserInfo user = BUserManagerService.get().getUserInfo(process.userId);
+                if (user == null || user.createTime != process.userGeneration
+                        || !ownsActivityLifecycleRecord(process, token, stack)) return;
+                stack.onFinishActivity(process, token);
+            }
         }
     }
 
@@ -304,6 +388,25 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override
     public String getCallingPackage(IBinder token, int userId) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        int callerPid = Binder.getCallingPid();
+        ProcessRecord registeredCaller = BProcessManagerService.get().findProcessByPid(callerPid);
+        if (registeredCaller != null) {
+            ProcessRecord caller = requireGuestActivityQueryCaller(userId, callerPid, registeredCaller);
+            synchronized (userSpace.mStack) {
+                ActivityStack.CallingIdentity identity =
+                        userSpace.mStack.getCallingIdentityForGuest(token, userId, caller);
+                if (!identity.activityOwned) {
+                    logGuestActivityTokenQuery("getCallingPackage", "guest_activity_token_not_owned");
+                }
+                synchronized (mPms.getLifecycleLock()) {
+                    if (!isCurrentGuestActivityQueryCaller(callerPid, userId, caller)) {
+                        logGuestActivityTokenQuery("getCallingPackage", "guest_activity_query_lifetime_expired");
+                        return ActivityStack.fallbackCallingIdentity(caller).packageName;
+                    }
+                }
+                return identity.packageName;
+            }
+        }
         synchronized (userSpace.mStack) {
             return userSpace.mStack.getCallingPackage(token, userId);
         }
@@ -312,75 +415,247 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override
     public ComponentName getCallingActivity(IBinder token, int userId) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        int callerPid = Binder.getCallingPid();
+        ProcessRecord registeredCaller = BProcessManagerService.get().findProcessByPid(callerPid);
+        if (registeredCaller != null) {
+            ProcessRecord caller = requireGuestActivityQueryCaller(userId, callerPid, registeredCaller);
+            synchronized (userSpace.mStack) {
+                ActivityStack.CallingIdentity identity =
+                        userSpace.mStack.getCallingIdentityForGuest(token, userId, caller);
+                if (!identity.activityOwned) {
+                    logGuestActivityTokenQuery("getCallingActivity", "guest_activity_token_not_owned");
+                }
+                synchronized (mPms.getLifecycleLock()) {
+                    if (!isCurrentGuestActivityQueryCaller(callerPid, userId, caller)) {
+                        logGuestActivityTokenQuery("getCallingActivity", "guest_activity_query_lifetime_expired");
+                        return ActivityStack.fallbackCallingIdentity(caller).activity;
+                    }
+                }
+                return identity.activity;
+            }
+        }
         synchronized (userSpace.mStack) {
             return userSpace.mStack.getCallingActivity(token, userId);
         }
     }
 
+    private ProcessRecord requireGuestActivityQueryCaller(int userId, int callerPid,
+            ProcessRecord registeredCaller) {
+        requireCurrentUserCaller(userId);
+        ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
+        if (caller != registeredCaller || caller.pid != callerPid
+                || BProcessManagerService.get().findProcessByPid(callerPid) != caller) {
+            throw new SecurityException("Activity query caller changed during authentication");
+        }
+        return caller;
+    }
+
+    private boolean isCurrentGuestActivityQueryCaller(int callerPid, int userId, ProcessRecord caller) {
+        BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+        return caller != null && Binder.getCallingPid() == callerPid
+                && Binder.getCallingUid() == NexBoxCore.getHostUid()
+                && caller.pid == callerPid && caller.userId == userId
+                && user != null && user.status == com.nexbox.core.core.system.user.BUserStatus.ENABLE
+                && caller.userGeneration > 0L && user.createTime == caller.userGeneration
+                && caller.bActivityThread != null && caller.bActivityThread.asBinder().isBinderAlive()
+                && BProcessManagerService.get().findProcessByPid(callerPid) == caller;
+    }
+
+    private void logGuestActivityTokenQuery(String method, String reason) {
+        ServiceContractDiagnostics.record("ActivityManager", method, "isolated", reason);
+    }
+
     @Override
     public void getIntentSender(IBinder target, String packageName, int uid, int userId) {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mIntentSenderRecords) {
-            PendingIntentRecord record = new PendingIntentRecord();
-            record.uid = uid;
-            record.packageName = packageName;
-            userSpace.mIntentSenderRecords.put(target, record);
+        ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
+        synchronized (mPms.getLifecycleLock()) {
+            if (!PendingIntentRegistryPolicy.matchesCaller(caller.getPackageName(), caller.buid, caller.userId,
+                    packageName, uid, userId) || captureCallerGeneration(userId) != caller.userGeneration) {
+                throw new SecurityException("IntentSender identity does not belong to the current guest");
+            }
+            try {
+                if (!VirtualPendingIntents.ownsActiveToken(target, caller)) {
+                    throw new SecurityException("IntentSender token is not owned by the current guest");
+                }
+            } catch (SecurityException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw new IllegalStateException("IntentSender ownership could not be verified", failure);
+            }
+            UserSpace userSpace = getOrCreateSpaceLocked(userId);
+            synchronized (userSpace.mIntentSenderRecords) {
+                PendingIntentRecord record = new PendingIntentRecord();
+                record.appId = uid;
+                record.packageName = packageName;
+                record.userId = caller.userId;
+                record.userGeneration = caller.userGeneration;
+                userSpace.mIntentSenderRecords.put(target, record);
+            }
         }
     }
 
     @Override
     public String getPackageForIntentSender(IBinder target, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mIntentSenderRecords) {
-            PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
-            if (record != null) {
-                return record.packageName;
-            }
-        }
-        return null;
+        PendingIntentRecord record = currentIntentSenderRecord(target, userId);
+        return record == null ? null : record.packageName;
     }
 
     @Override
     public int getUidForIntentSender(IBinder target, int userId) throws RemoteException {
-        UserSpace userSpace = getOrCreateSpaceLocked(userId);
-        synchronized (userSpace.mIntentSenderRecords) {
-            PendingIntentRecord record = userSpace.mIntentSenderRecords.get(target);
-            if (record != null) {
-                return record.uid;
+        PendingIntentRecord record = currentIntentSenderRecord(target, userId);
+        return record == null ? -1
+                : PendingIntentRegistryPolicy.virtualUid(record.userId, record.appId);
+    }
+
+    private PendingIntentRecord currentIntentSenderRecord(IBinder target, int requestedUserId) {
+        ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
+        synchronized (mPms.getLifecycleLock()) {
+            if (requestedUserId != caller.userId) {
+                throw new SecurityException("IntentSender metadata cannot cross virtual users");
+            }
+            com.nexbox.core.core.system.user.BUserInfo user =
+                    com.nexbox.core.core.system.user.BUserManagerService.get().getUserInfo(caller.userId);
+            if (user == null || user.createTime != caller.userGeneration || caller.bActivityThread == null
+                    || !caller.bActivityThread.asBinder().isBinderAlive()) {
+                throw new SecurityException("IntentSender metadata belongs to an expired guest lifetime");
+            }
+            if (target == null) return null;
+            UserSpace userSpace = getOrCreateSpaceLocked(caller.userId);
+            PendingIntentRecord record;
+            synchronized (userSpace.mIntentSenderRecords) {
+                record = userSpace.mIntentSenderRecords.get(target);
+            }
+            if (record == null) return null;
+            boolean sameLifetime = PendingIntentRegistryPolicy.matchesMetadataLifetime(caller.userId,
+                    caller.userGeneration, requestedUserId, record.userId, record.userGeneration);
+            android.content.pm.ApplicationInfo owner = sameLifetime
+                    ? mPms.getApplicationInfo(record.packageName, 0, caller.userId) : null;
+            boolean active = owner != null && PendingIntentRegistryPolicy.matchesVirtualUid(
+                    record.userId, record.appId, owner.uid);
+            if (active) {
+                try {
+                    active = VirtualPendingIntents.isCurrentTokenForOwner(target, caller.userId,
+                            caller.userGeneration, record.packageName);
+                } catch (Exception failure) {
+                    throw new IllegalStateException("IntentSender metadata ownership could not be verified", failure);
+                }
+            }
+            if (active) return record;
+            synchronized (userSpace.mIntentSenderRecords) {
+                if (userSpace.mIntentSenderRecords.get(target) == record) {
+                    userSpace.mIntentSenderRecords.remove(target);
+                }
+            }
+            return null;
+        }
+    }
+
+    void removeIntentSenderRecord(IBinder target, int userId) {
+        if (target == null) return;
+        synchronized (mPms.getLifecycleLock()) {
+            UserSpace userSpace;
+            synchronized (mUserSpace) {
+                userSpace = mUserSpace.get(userId);
+            }
+            if (userSpace == null) return;
+            synchronized (userSpace.mIntentSenderRecords) {
+                userSpace.mIntentSenderRecords.remove(target);
             }
         }
-        return -1;
+    }
+
+    void removeIntentSenderOwner(int userId, String packageName) {
+        synchronized (mPms.getLifecycleLock()) {
+            UserSpace userSpace;
+            synchronized (mUserSpace) {
+                userSpace = mUserSpace.get(userId);
+            }
+            if (userSpace == null) return;
+            synchronized (userSpace.mIntentSenderRecords) {
+                java.util.Iterator<Map.Entry<IBinder, PendingIntentRecord>> iterator =
+                        userSpace.mIntentSenderRecords.entrySet().iterator();
+                while (iterator.hasNext()) {
+                    PendingIntentRecord record = iterator.next().getValue();
+                    if (record.userId == userId
+                            && (packageName == null || packageName.equals(record.packageName))) {
+                        iterator.remove();
+                    }
+                }
+            }
+        }
     }
 
     @Override
     public void onStartCommand(Intent intent, int userId) throws RemoteException {
+        ProcessRecord caller = requireGuestServiceLifecycleCaller(userId, "onStartCommand");
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.onStartCommand(intent, userId);
+            synchronized (mPms.getLifecycleLock()) {
+                requireSameServiceCaller(caller, userId);
+                try {
+                    userSpace.mActiveServices.onStartCommand(intent, userId, caller);
+                } catch (SecurityException denied) {
+                    ServiceContractDiagnostics.record(
+                            "ActivityManager", "onStartCommand", "rejected",
+                            "guest_service_owner_mismatch");
+                    throw denied;
+                }
+            }
         }
     }
 
     @Override
     public UnbindRecord onServiceUnbind(Intent proxyIntent, int userId) throws RemoteException {
+        ProcessRecord caller = requireGuestServiceLifecycleCaller(userId, "onServiceUnbind");
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            return userSpace.mActiveServices.onServiceUnbind(proxyIntent, userId);
+            synchronized (mPms.getLifecycleLock()) {
+                requireSameServiceCaller(caller, userId);
+                try {
+                    return userSpace.mActiveServices.onServiceUnbind(proxyIntent, userId, caller);
+                } catch (SecurityException denied) {
+                    ServiceContractDiagnostics.record(
+                            "ActivityManager", "onServiceUnbind", "rejected",
+                            "guest_service_owner_mismatch");
+                    throw denied;
+                }
+            }
         }
     }
 
     @Override
     public void onServiceDestroy(Intent proxyIntent, int userId) throws RemoteException {
+        ProcessRecord caller = requireGuestServiceLifecycleCaller(userId, "onServiceDestroy");
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.onServiceDestroy(proxyIntent, userId);
+            synchronized (mPms.getLifecycleLock()) {
+                requireSameServiceCaller(caller, userId);
+                try {
+                    userSpace.mActiveServices.onServiceDestroy(proxyIntent, userId, caller);
+                } catch (SecurityException denied) {
+                    ServiceContractDiagnostics.record(
+                            "ActivityManager", "onServiceDestroy", "rejected",
+                            "guest_service_owner_mismatch");
+                    throw denied;
+                }
+            }
         }
     }
 
     @Override
     public int stopService(Intent intent, String resolvedType, int userId) {
+        ProcessRecord caller = requireServiceCaller(userId);
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            return userSpace.mActiveServices.stopService(intent, resolvedType, userId);
+            ServiceInfo serviceInfo;
+            synchronized (mPms.getLifecycleLock()) {
+                requireSameServiceCaller(caller, userId);
+                ResolveInfo resolved = mPms.resolveService(intent, 0, resolvedType, userId);
+                if (resolved == null || resolved.serviceInfo == null) return 0;
+                enforceServiceAccess(caller, resolved.serviceInfo, userId);
+                serviceInfo = new ServiceInfo(resolved.serviceInfo);
+            }
+            return userSpace.mActiveServices.stopService(intent, resolvedType, userId, serviceInfo);
         }
     }
 
@@ -393,7 +668,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
             synchronized (mPms.getLifecycleLock()) {
                 requireServiceLaunch(launch, resolvedType, userId);
                 return launch.space.mActiveServices.bindService(launch.intent, binder, resolvedType,
-                        userId, launch.process, launch.generation);
+                        userId, launch.process, launch.generation, launch.caller);
             }
         }
     }
@@ -405,21 +680,26 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
         String name;
         String processName;
         ProcessRecord process;
+        ProcessRecord caller;
         long generation;
     }
 
     private PreparedServiceLaunch prepareServiceLaunch(Intent intent, String resolvedType, int userId) {
         if (intent == null) throw new IllegalArgumentException("A service intent is required");
+        ProcessRecord caller = requireServiceCaller(userId);
         PreparedServiceLaunch launch = new PreparedServiceLaunch();
         launch.intent = new Intent(intent);
         synchronized (mPms.getLifecycleLock()) {
             launch.generation = captureCallerGeneration(userId);
+            requireSameServiceCaller(caller, userId);
             launch.space = getOrCreateSpaceLocked(userId);
             ResolveInfo target = mPms.resolveService(launch.intent, 0, resolvedType, userId);
             if (target == null || target.serviceInfo == null) return null;
+            enforceServiceAccess(caller, target.serviceInfo, userId);
             launch.application = copyPendingApplication(target.serviceInfo.applicationInfo);
             launch.name = target.serviceInfo.name;
             launch.processName = target.serviceInfo.processName;
+            launch.caller = caller;
         }
         launch.process = BProcessManagerService.get().startProcessLocked(launch.application.packageName,
                 launch.processName, userId, -1, Binder.getCallingPid(), launch.generation);
@@ -431,6 +711,7 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
 
     private void requireServiceLaunch(PreparedServiceLaunch launch, String resolvedType, int userId) {
         if (captureCallerGeneration(userId) != launch.generation) throw new SecurityException("Service user lifetime expired");
+        requireSameServiceCaller(launch.caller, userId);
         requirePendingSpace(launch.space, launch.application, userId, launch.generation);
         ResolveInfo current = mPms.resolveService(launch.intent, 0, resolvedType, userId);
         if (current == null || current.serviceInfo == null
@@ -439,40 +720,196 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
                 || !samePendingApplication(launch.application, current.serviceInfo.applicationInfo)) {
             throw new SecurityException("Service target changed while connecting");
         }
+        enforceServiceAccess(launch.caller, current.serviceInfo, userId);
         requirePreparedProcess(launch.process, current.serviceInfo, userId, launch.generation);
+    }
+
+    private ProcessRecord requireServiceCaller(int userId) {
+        int callingPid = Binder.getCallingPid();
+        ProcessRecord registered = BProcessManagerService.get().findProcessByPid(callingPid);
+        if (registered == null) {
+            com.nexbox.core.core.system.xposed.XposedCallerGuard.enforceHostManagerOrCore();
+            captureCallerGeneration(userId);
+            return null;
+        }
+        ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
+        if (caller.userId != userId || captureCallerGeneration(userId) != caller.userGeneration
+                || BProcessManagerService.get().findProcessByPid(callingPid) != caller) {
+            throw new SecurityException("Service request belongs to another guest lifetime");
+        }
+        return caller;
+    }
+
+    private ProcessRecord requireGuestServiceLifecycleCaller(int userId, String operation) {
+        try {
+            ProcessRecord caller = requireServiceCaller(userId);
+            if (caller == null) {
+                throw new SecurityException("A guest service process is required");
+            }
+            return caller;
+        } catch (SecurityException denied) {
+            ServiceContractDiagnostics.record(
+                    "ActivityManager", operation, "rejected", "guest_service_owner_mismatch");
+            throw denied;
+        }
+    }
+
+    private void requireSameServiceCaller(ProcessRecord expected, int userId) {
+        if (requireServiceCaller(userId) != expected) {
+            throw new SecurityException("Service request caller changed");
+        }
+    }
+
+    private void enforceServiceAccess(ProcessRecord caller, ServiceInfo service, int userId) {
+        if (caller == null) return;
+        boolean permissionGranted = service != null && (service.permission == null
+                || VirtualServiceAccessPolicy.sameVirtualApp(caller, service, userId)
+                || mBroadcastManager.hasPermission(caller, service.permission, userId));
+        if (!VirtualServiceAccessPolicy.canAccess(caller, service, userId, permissionGranted)) {
+            String reason = service == null || service.applicationInfo == null
+                    ? "service_unavailable"
+                    : !service.enabled || !service.applicationInfo.enabled
+                            ? "service_disabled"
+                            : BUserHandle.getUserId(service.applicationInfo.uid) != userId
+                                    ? "service_user_mismatch"
+                                    : !VirtualServiceAccessPolicy.sameVirtualApp(caller, service, userId)
+                                            && !service.exported ? "service_not_exported" : "permission_denied";
+            logServiceAccessFailure("service_access", caller, service == null ? null : service.packageName,
+                    service == null ? null : service.name, reason);
+            throw new SecurityException("Guest cannot access the resolved service");
+        }
+    }
+
+    private void logServiceAccessFailure(String action, ProcessRecord caller, String targetPackage,
+            String targetComponent, String reason) {
+        long now = SystemClock.elapsedRealtime();
+        long previous = mLastServiceAccessFailureLog.get();
+        if (now - previous < SERVICE_ACCESS_FAILURE_LOG_INTERVAL_MS
+                || !mLastServiceAccessFailureLog.compareAndSet(previous, now)) return;
+        try {
+            Slog.w("ServiceContract", "action=" + action + " stage=rejected"
+                    + " userId=" + caller.userId + " generation=" + caller.userGeneration
+                    + " callerPackage=" + caller.getPackageName()
+                    + " targetPackage=" + targetPackage + " targetComponent=" + targetComponent
+                    + " reason=" + reason);
+        } catch (Throwable ignored) { }
     }
 
     @Override
     public void unbindService(IBinder binder, int userId) throws RemoteException {
+        ProcessRecord caller = requireServiceCaller(userId);
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.unbindService(binder, userId);
+            synchronized (mPms.getLifecycleLock()) {
+                requireSameServiceCaller(caller, userId);
+                userSpace.mActiveServices.unbindService(binder, userId, caller);
+            }
         }
     }
 
     @Override
     public void stopServiceToken(ComponentName className, IBinder token, int userId) throws RemoteException {
+        ProcessRecord caller = requireServiceCaller(userId);
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            userSpace.mActiveServices.stopServiceToken(className, token, userId);
+            if (caller == null) {
+                userSpace.mActiveServices.stopServiceToken(className, token, userId);
+            } else {
+                synchronized (mPms.getLifecycleLock()) {
+                    requireSameServiceCaller(caller, userId);
+                    try {
+                        userSpace.mActiveServices.stopServiceToken(className, token, userId, caller);
+                    } catch (SecurityException denied) {
+                        ServiceContractDiagnostics.record(
+                                "ActivityManager", "stopServiceToken", "rejected",
+                                "guest_service_owner_mismatch");
+                        throw denied;
+                    }
+                }
+            }
         }
     }
 
     @Override
-    public AppConfig initProcess(String packageName, String processName, int userId) throws RemoteException {
-        long generation = captureCallerGeneration(userId);
-        ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(
-                packageName, processName, userId, -1, Binder.getCallingPid(), generation);
-        if (processRecord == null)
-            return null;
-        return processRecord.getClientConfig();
+    public AppConfig initProviderProcess(String authority, int userId) throws RemoteException {
+        int callerPid = Binder.getCallingPid();
+        ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
+        long generation;
+        ProviderInfo provider;
+        synchronized (mPms.getLifecycleLock()) {
+            generation = captureCallerGeneration(userId);
+            if (caller.userId != userId || caller.userGeneration != generation
+                    || BProcessManagerService.get().findProcessByPid(callerPid) != caller
+                    || !ProviderProcessLaunchPolicy.isValidRequest(authority, userId, caller.userId,
+                            caller.userGeneration, generation)) {
+                throw new SecurityException("Provider process launch does not belong to the current guest");
+            }
+            provider = mPms.resolveContentProvider(authority, PackageManager.GET_META_DATA, userId);
+            if (!ProviderProcessLaunchPolicy.matchesResolvedProvider(provider, provider, authority)
+                    || provider.applicationInfo == null || provider.processName == null
+                    || provider.packageName == null || !VirtualProviderAccess.canAcquireProviderBinder(caller, provider)) {
+                throw new SecurityException("Guest cannot launch this provider process");
+            }
+        }
+        ProcessRecord process = BProcessManagerService.get().startProcessLocked(provider.packageName,
+                provider.processName, userId, -1, callerPid, generation);
+        if (process == null) return null;
+        synchronized (mPms.getLifecycleLock()) {
+            long currentGeneration = captureCallerGeneration(userId);
+            if (currentGeneration != generation || caller.userGeneration != generation
+                    || BProcessManagerService.get().findProcessByPid(callerPid) != caller) {
+                throw new SecurityException("Provider process caller expired during launch");
+            }
+            ProviderInfo current = mPms.resolveContentProvider(authority, PackageManager.GET_META_DATA, userId);
+            if (!ProviderProcessLaunchPolicy.matchesResolvedProvider(provider, current, authority)
+                    || !VirtualProviderAccess.canAcquireProviderBinder(caller, current)) {
+                throw new SecurityException("Provider identity changed while launching its process");
+            }
+            requirePreparedProcess(process, current, userId, generation);
+            return process.getClientConfig();
+        }
+    }
+
+    @Override
+    public AppConfig authorizePendingProviderInit(String authority, int originPid, int originUid) {
+        try {
+            return BProcessManagerService.get().authorizePendingProviderInit(
+                    authority, Binder.getCallingPid(), Binder.getCallingUid(), originPid, originUid);
+        } catch (SecurityException denied) {
+            ServiceContractDiagnostics.record(
+                    "ProviderBootstrap", "authorizePendingProviderInit", "rejected", "pending_slot_mismatch");
+            throw denied;
+        } catch (IllegalStateException unavailable) {
+            ServiceContractDiagnostics.record(
+                    "ProviderBootstrap", "authorizePendingProviderInit", "unavailable", "process_state_unavailable");
+            throw unavailable;
+        } catch (RuntimeException unavailable) {
+            ServiceContractDiagnostics.record(
+                    "ProviderBootstrap", "authorizePendingProviderInit", "unavailable", "process_state_unavailable");
+            throw unavailable;
+        }
     }
 
     @Override
     public boolean stopServiceTokenIfCurrent(ComponentName className, IBinder token, int startId, int userId) {
+        ProcessRecord caller = requireServiceCaller(userId);
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
-            return userSpace.mActiveServices.stopServiceTokenIfCurrent(className, token, startId, userId);
+            if (caller == null) {
+                return userSpace.mActiveServices.stopServiceTokenIfCurrent(className, token, startId, userId);
+            }
+            synchronized (mPms.getLifecycleLock()) {
+                requireSameServiceCaller(caller, userId);
+                try {
+                    return userSpace.mActiveServices.stopServiceTokenIfCurrent(
+                            className, token, startId, userId, caller);
+                } catch (SecurityException denied) {
+                    ServiceContractDiagnostics.record(
+                            "ActivityManager", "stopServiceTokenIfCurrent", "rejected",
+                            "guest_service_owner_mismatch");
+                    throw denied;
+                }
+            }
         }
     }
 
@@ -485,6 +922,127 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     public void restartProcess(String packageName, String processName, int userId) throws RemoteException {
         requireCurrentUserCaller(userId);
         BProcessManagerService.get().restartAppProcess(packageName, processName, userId);
+    }
+
+    @Override
+    public boolean recoverActivityProcess(IBinder activityRecord, IBinder systemActivityToken) {
+        int callingPid = Binder.getCallingPid();
+        ActivityRecord record = activityRecord instanceof ActivityRecord ? (ActivityRecord) activityRecord : null;
+        String stage = "capability";
+        try {
+            if (!NexBoxCore.get().isServerProcess() || Binder.getCallingUid() != NexBoxCore.getHostUid()
+                    || callingPid <= 0 || record == null || systemActivityToken == null
+                    || BProcessManagerService.get().findProcessByPid(callingPid) != null) {
+                throw new SecurityException("Recovery requires a core-issued activity capability and uninitialized slot");
+            }
+            int systemTaskId;
+            stage = "systemTask";
+            long identity = Binder.clearCallingIdentity();
+            try {
+                systemTaskId = black.android.app.BRIActivityManager.get(
+                        black.android.app.BRActivityManagerNative.get().getDefault())
+                        .getTaskForActivity(systemActivityToken, false);
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+            UserSpace space;
+            synchronized (mUserSpace) { space = mUserSpace.get(record.userId); }
+            if (space == null || record.info == null || record.processRecord == null || systemTaskId < 0) {
+                throw new SecurityException("Recovery activity lifetime is unavailable");
+            }
+            ProcessRecord previous;
+            ApplicationInfo expectedApplication;
+            ComponentName expectedComponent;
+            String expectedProcessName;
+            stage = "targetLifetime";
+            synchronized (space.mStack) {
+                synchronized (mPms.getLifecycleLock()) {
+                    BUserInfo user = BUserManagerService.get().getUserInfo(record.userId);
+                    if (user == null || user.createTime != record.userGeneration
+                            || !space.mStack.ownsRecoverableActivity(record, systemActivityToken, systemTaskId)) {
+                        throw new SecurityException("Recovery activity no longer owns this system task");
+                    }
+                    ResolveInfo current = mPms.resolveActivity(record.intent, PackageManager.GET_ACTIVITIES,
+                            record.intent.getType(), record.userId);
+                    previous = record.processRecord;
+                    if (current == null || current.activityInfo == null) {
+                        throw new SecurityException("Recovery target package is unavailable");
+                    }
+                    expectedComponent = new ComponentName(current.activityInfo.packageName,
+                            current.activityInfo.name);
+                    expectedProcessName = current.activityInfo.processName;
+                    expectedApplication = copyPendingApplication(current.activityInfo.applicationInfo);
+                    if (!record.component.equals(expectedComponent)
+                            || !Objects.equals(record.info.name, current.activityInfo.name)
+                            || !Objects.equals(record.info.processName, expectedProcessName)
+                            || !Objects.equals(previous.processName, expectedProcessName)
+                            || previous.userGeneration != record.userGeneration
+                            || !samePendingApplication(previous.info, expectedApplication)
+                            || !samePendingApplication(record.info.applicationInfo, expectedApplication)) {
+                        throw new SecurityException("Recovery target package identity changed");
+                    }
+                    if (!Objects.equals(previous.getPackageName(), record.info.packageName)
+                            || !Objects.equals(previous.processName, record.info.processName)
+                            || previous.userId != record.userId) {
+                        throw new SecurityException("Recovery capability process identity changed");
+                    }
+                }
+            }
+            // Provider attachment calls into the restarting process; hold neither stack nor lifecycle.
+            stage = "attachProcess";
+            ProcessRecord recovered = BProcessManagerService.get().recoverActivityProcess(previous, callingPid);
+            if (recovered == null || recovered.pid != callingPid) {
+                Slog.w("ActivityRecovery", "action=recoverActivityProcess stage=deferred pid=" + callingPid
+                        + " userId=" + record.userId + " generation=" + record.userGeneration);
+                return false;
+            }
+            synchronized (space.mStack) {
+                stage = "recheckLifetime";
+                synchronized (mPms.getLifecycleLock()) {
+                    stage = "recheckTarget";
+                    BUserInfo user = BUserManagerService.get().getUserInfo(record.userId);
+                    synchronized (mUserSpace) {
+                        if (mUserSpace.get(record.userId) != space) {
+                            throw new SecurityException("Recovery user space changed during attachment");
+                        }
+                    }
+                    if (user == null || user.createTime != record.userGeneration
+                            || !space.mStack.ownsRecoverableActivity(record, systemActivityToken, systemTaskId)) {
+                        throw new SecurityException("Recovery activity expired during attachment");
+                    }
+                    ResolveInfo current = mPms.resolveActivity(record.intent, PackageManager.GET_ACTIVITIES,
+                            record.intent.getType(), record.userId);
+                    if (current == null || current.activityInfo == null
+                            || !PendingLaunchPolicy.isSameResolvedTarget(expectedComponent.getPackageName(),
+                            expectedComponent.getClassName(), expectedProcessName,
+                            current.activityInfo.packageName, current.activityInfo.name,
+                            current.activityInfo.processName)
+                            || !samePendingApplication(expectedApplication,
+                            current.activityInfo.applicationInfo)
+                            || !samePendingApplication(previous.info, current.activityInfo.applicationInfo)
+                            || !samePendingApplication(record.info.applicationInfo,
+                            current.activityInfo.applicationInfo)
+                            || !samePendingApplication(recovered.info,
+                            current.activityInfo.applicationInfo)) {
+                        ServiceContractDiagnostics.record("ActivityRecovery", "recoverActivityProcess",
+                                "rejected", "target_code_changed_during_attach");
+                        throw new SecurityException("Recovery target changed while process attached");
+                    }
+                    requirePreparedProcess(recovered, current.activityInfo, record.userId,
+                            record.userGeneration);
+                }
+            }
+            com.nexbox.core.utils.ProcessLifecycleLog.record("recoveryAttached", "system_activity_recreation",
+                    recovered, "startupComplete=unknown");
+            return true;
+        } catch (RuntimeException failure) {
+            Slog.w("ActivityRecovery", "action=recoverActivityProcess stage=rejected pid=" + callingPid
+                    + " failedStage=" + stage
+                    + " userId=" + (record == null ? -1 : record.userId)
+                    + " generation=" + (record == null ? 0L : record.userGeneration)
+                    + " exceptionType=" + failure.getClass().getSimpleName());
+            return false;
+        }
     }
 
     @Override
@@ -642,6 +1200,67 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override public Bundle documentOperation(String operation, Bundle request) {
         return com.nexbox.core.media.PrivateDocuments.operation(operation, request);
     }
+    @Override public Bundle contentObserverOperation(String operation, Bundle request) {
+        return VirtualContentObservers.operation(operation, request);
+    }
+    @Override public void validateScreenCaptureActivity(IBinder token) {
+        ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
+        UserSpace space;
+        synchronized (mUserSpace) { space = mUserSpace.get(caller.userId); }
+        if (space == null) throw new SecurityException("Screen capture Activity lifetime is unavailable");
+        // Launch/destroy paths take stack before lifecycle; never invert that order here.
+        synchronized (space.mStack) {
+            synchronized (mPms.getLifecycleLock()) {
+                requireCurrentUserCaller(caller.userId);
+                if (BProcessManagerService.get().findProcessByPid(Binder.getCallingPid()) != caller
+                        || !samePendingApplication(caller.info,
+                        mPms.getApplicationInfo(caller.getPackageName(), 0, caller.userId))) {
+                    throw new SecurityException("Screen capture process code lifetime expired");
+                }
+                synchronized (mUserSpace) {
+                    if (mUserSpace.get(caller.userId) != space) {
+                        throw new SecurityException("Screen capture user space was replaced");
+                    }
+                }
+                ActivityRecord record = space.mStack.requireScreenCaptureActivity(caller, token);
+                android.content.pm.ActivityInfo current = mPms.getActivityInfo(record.component, 0, caller.userId);
+                if (current == null || !current.enabled || current.applicationInfo == null
+                        || !current.applicationInfo.enabled || !Objects.equals(current.name, record.info.name)
+                        || !Objects.equals(current.processName, record.info.processName)
+                        || !samePendingApplication(record.info.applicationInfo, current.applicationInfo)) {
+                    throw new SecurityException("Screen capture Activity code lifetime expired");
+                }
+                requirePreparedProcess(caller, current, caller.userId, caller.userGeneration);
+                android.content.pm.PackageInfo owner = mPms.getPackageInfo(caller.getPackageName(),
+                        PackageManager.GET_PERMISSIONS, caller.userId);
+                if (owner == null || owner.requestedPermissions == null
+                        || !Arrays.asList(owner.requestedPermissions).contains("android.permission.DETECT_SCREEN_CAPTURE")) {
+                    throw new SecurityException("Screen capture permission is not declared by the guest");
+                }
+            }
+        }
+    }
+    @Override public boolean hasCurrentGuestTopResumedActivity() {
+        ProcessRecord caller = com.nexbox.core.core.system.xposed.XposedCallerGuard.requireGuest();
+        long generation = captureCallerGeneration(caller.userId);
+        if (generation != caller.userGeneration || caller.bActivityThread == null
+                || !caller.bActivityThread.asBinder().isBinderAlive()
+                || BProcessManagerService.get().findProcessByPid(Binder.getCallingPid()) != caller) {
+            throw new SecurityException("Clipboard caller lifetime expired");
+        }
+        UserSpace space;
+        synchronized (mUserSpace) { space = mUserSpace.get(caller.userId); }
+        if (space == null || !space.mStack.hasTopResumedActivity(caller)) return false;
+        return captureCallerGeneration(caller.userId) == generation
+                && caller.bActivityThread.asBinder().isBinderAlive()
+                && BProcessManagerService.get().findProcessByPid(Binder.getCallingPid()) == caller;
+    }
+    boolean hasVirtualPermission(String packageName, String permission, int userId) {
+        return mBroadcastManager.hasPermission(packageName, permission, userId);
+    }
+    boolean hasVirtualPermission(ProcessRecord caller, String permission) {
+        return caller != null && mBroadcastManager.hasPermission(caller, permission, caller.userId);
+    }
     public Intent prepareDocumentCandidate(Intent intent, int userId) {
         com.nexbox.core.core.system.xposed.XposedCallerGuard.enforceHostManager();
         UserSpace space = getOrCreateSpaceLocked(userId);
@@ -652,6 +1271,15 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     /** Prepare without global locks; dispatch only into the originally captured user space. */
+    void startPendingIntentActivity(Intent intent, int userId, long generation, String creator) {
+        if (GuestHostActivityUriGrantPolicy.hasUriGrantFlags(intent)) {
+            ServiceContractDiagnostics.record("PendingIntent", "startActivity",
+                    "rejected", "guest_activity_pending_intent_uri_grant_unavailable");
+            throw new SecurityException("Activity PendingIntent URI grants are unsupported");
+        }
+        startPendingActivity(intent, userId, generation, creator);
+    }
+
     public void startPendingActivity(Intent intent, int userId, long generation, String creator) {
         Intent selected = new Intent(intent);
         UserSpace space;

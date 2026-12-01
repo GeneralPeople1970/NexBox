@@ -57,7 +57,7 @@ final class GoogleJobCompat {
             case "getPendingJob":
                 return jobs.getPendingJob(namespace, (Integer) args[offset]);
             case "getAllPendingJobsInNamespace":
-                return ParceledListSliceCompat.create(jobs.getPendingJobs(namespace, false));
+                return ParceledListSliceCompat.create(method, jobs.getPendingJobs(namespace, false));
             case "getAllPendingJobs":
                 if (Map.class.isAssignableFrom(method.getReturnType())) {
                     Map<String, List<JobInfo>> grouped = new HashMap<>();
@@ -67,7 +67,7 @@ final class GoogleJobCompat {
                     return slices;
                 }
                 List<JobInfo> result = jobs.getPendingJobs(null, false);
-                return List.class.isAssignableFrom(method.getReturnType()) ? result : ParceledListSliceCompat.create(result);
+                return ParceledListSliceCompat.create(method, result);
             case "getPendingJobReason":
                 return jobs.getPendingJobReasons(namespace, (Integer) args[offset], false)[0];
             case "getPendingJobReasons":

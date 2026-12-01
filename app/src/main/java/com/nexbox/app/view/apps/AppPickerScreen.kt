@@ -39,7 +39,6 @@ import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -54,6 +53,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nexbox.app.R
 import com.nexbox.app.bean.InstalledAppBean
 import com.nexbox.app.data.CloneTarget
+import com.nexbox.app.data.UserIdentityResolver
+import com.nexbox.app.data.UsersRepository
 import com.nexbox.app.data.AppPickerPreferences
 import com.nexbox.app.data.sortHostApps
 import com.nexbox.app.data.filterHostApps
@@ -74,6 +75,8 @@ import com.nexbox.app.util.MiuiAppListPermission
 import com.nexbox.app.util.rememberHostAppListPermission
 import com.nexbox.app.view.list.ListViewModel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -82,15 +85,15 @@ import java.util.Locale
  * 这是「多开」的入口。此前该界面在 Compose 重构中被整体删除，导致主界面的
  * 悬浮按钮只弹一个 Toast，用户无法克隆任何应用。
  *
- * @param userId 目标分身。新分身不必预先创建——Bcore 在首次安装时会按需建用户。
+ * @param target 捕获的分身编号与创建代次；零代次只允许目标编号仍不存在。
  * @param onInstalled 安装成功时回调目标分身，供主界面切换选中项。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AppPickerScreen(
-    userId: Int,
+    target: CloneTarget,
     onBack: () -> Unit = {},
-    onInstalled: (Int) -> Unit = {},
+    onInstalled: (CloneTarget) -> Unit = {},
     viewModel: ListViewModel = viewModel(factory = InjectionUtil.getListFactory())
 ) {
     val context = LocalContext.current
@@ -107,7 +110,9 @@ fun AppPickerScreen(
     val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     var appToUninstall by remember { mutableStateOf<Pair<InstalledAppBean, CloneTarget>?>(null) }
     val listState = rememberLazyListState()
-    var activeUserId by rememberSaveable(userId) { mutableStateOf(userId) }
+    var activeTarget by remember(target) { mutableStateOf(target) }
+    var absentTargetValid by remember(target) { mutableStateOf(true) }
+    var validatedUserChanges by remember(target) { mutableStateOf(UsersRepository.changes.value) }
     val pendingClone by viewModel.pendingClone.observeAsState()
     val installing by viewModel.installing.observeAsState(false)
     val updatingPackage by viewModel.updatingPackage.collectAsStateWithLifecycle()
@@ -118,8 +123,27 @@ fun AppPickerScreen(
     val installedUser by viewModel.installedUserLiveData.observeAsState()
     val loadError by viewModel.loadError.observeAsState()
     val accessBlocked by viewModel.hostAccessBlocked.observeAsState(false)
-    val permission = rememberHostAppListPermission(loadKey = activeUserId,
-        onReady = { viewModel.loadForUser(activeUserId, forceRefreshHost = it) },
+    val userChanges by UsersRepository.changes.collectAsStateWithLifecycle()
+    val targetInvalid = absentTargetValid != true
+    LaunchedEffect(activeTarget, userChanges, installing, installedUser) {
+        if (activeTarget.createTime != 0L || installing || installedUser != null) return@LaunchedEffect
+        if (userChanges != validatedUserChanges) absentTargetValid = false
+        try {
+            withContext(Dispatchers.IO) { UserIdentityResolver.validateTarget(activeTarget) }
+            absentTargetValid = true
+            validatedUserChanges = userChanges
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            absentTargetValid = false
+        }
+    }
+    LaunchedEffect(targetInvalid) {
+        if (targetInvalid) viewModel.cancelNewUser()
+    }
+    val permission = rememberHostAppListPermission(loadKey = activeTarget,
+        enabled = !targetInvalid,
+        onReady = { viewModel.loadForTarget(activeTarget, forceRefreshHost = it) },
         onUnavailable = { viewModel.blockHostAccess() })
 
     // Errors are explicit; successful installs switch to the newly populated group.
@@ -131,14 +155,16 @@ fun AppPickerScreen(
 
     // 新分身是随首次安装才被 Bcore 创建的，主界面需要据此切过去
     LaunchedEffect(installedUser) {
-        val target = installedUser ?: return@LaunchedEffect
+        val installedTarget = installedUser ?: return@LaunchedEffect
         viewModel.consumeInstalledUser()
         Toast.makeText(context, R.string.clone_success, Toast.LENGTH_SHORT).show()
-        val previousUserId = activeUserId
-        activeUserId = target
-        onInstalled(target)
+        val previousTarget = activeTarget
+        activeTarget = installedTarget
+        onInstalled(installedTarget)
         // A changed user causes the permission gate to load the new target itself.
-        if (target == previousUserId && permission.access.canEnumerate) viewModel.reloadForUser(target)
+        if (installedTarget == previousTarget && permission.access.canEnumerate) {
+            viewModel.reloadForTarget(installedTarget)
+        }
     }
 
     val apkPicker = rememberLauncherForActivityResult(
@@ -148,9 +174,9 @@ fun AppPickerScreen(
     }
 
     fun chooseApk() {
-        val targetId = activeUserId
+        val documentTarget = activeTarget
         scope.launch {
-            if (viewModel.beginDocumentSelection(targetId)) {
+            if (viewModel.beginDocumentSelection(documentTarget)) {
                 try {
                     apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream"))
                 } catch (error: RuntimeException) {
@@ -177,8 +203,8 @@ fun AppPickerScreen(
                 actions = {
                     AppPickerMoreMenu(options, preferences::update, onOpen = search::clearFocus,
                         onImport = ::chooseApk, onRefresh = permission.refresh,
-                        importEnabled = !installing && pendingClone == null,
-                        refreshEnabled = !loading && !permission.requesting && !installing)
+                    importEnabled = !targetInvalid && !installing && pendingClone == null,
+                    refreshEnabled = !targetInvalid && !loading && !permission.requesting && !installing)
                 }
             )
             NexBoxSearchField(search, stringResource(R.string.search_apps_hint),
@@ -195,6 +221,9 @@ fun AppPickerScreen(
             NexBoxLoadingOverlay(loading = installing && visible.none { it.packageName == updatingPackage },
                 modifier = Modifier.fillMaxSize()) {
                 when {
+                    targetInvalid -> {
+                        NexBoxScrollableEmptyState(message = stringResource(R.string.clone_user_changed))
+                    }
                     permission.requesting -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
@@ -231,13 +260,13 @@ fun AppPickerScreen(
                                     AppPickerRow(
                                         bean = bean,
                                         showPackageName = options.showPackageName,
-                                        onClick = { viewModel.install(bean.packageName, activeUserId) },
+                                        onClick = { viewModel.install(bean.packageName, activeTarget) },
                                         onLongClick = {
                                             if (bean.isInstalled) {
-                                                viewModel.targetForAction(activeUserId)?.let { appToUninstall = bean to it }
+                                                viewModel.targetForAction(activeTarget)?.let { appToUninstall = bean to it }
                                             }
                                         },
-                                        enabled = !loading && !installing && pendingClone == null,
+                                        enabled = !targetInvalid && !loading && !installing && pendingClone == null,
                                         loadIcon = { viewModel.loadHostIcon(bean) }
                                     )
                                 }
@@ -249,7 +278,7 @@ fun AppPickerScreen(
         }
     }
 
-    pendingClone?.let { request ->
+    pendingClone?.takeUnless { targetInvalid }?.let { request ->
         // Dialog/LazyColumn subcompositions may still read content while their parent
         // is being removed. Capture this request before confirm/cancel clears the state.
         AlertDialog(

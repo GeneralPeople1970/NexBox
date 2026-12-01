@@ -7,6 +7,9 @@ import com.nexbox.app.data.FakeLocationScopeSnapshot
 import com.nexbox.app.data.HostLocationRepository
 import com.nexbox.app.data.LocationFavorite
 import com.nexbox.app.data.LocationFavoritesRepository
+import com.nexbox.app.data.LocationRockerSettings
+import com.nexbox.app.data.LocationRockerSessions
+import com.nexbox.app.data.RockerPreferences
 import com.nexbox.app.data.MapTilePreferences
 import com.nexbox.app.data.MapTileProvider
 import com.nexbox.app.data.MapTileSettings
@@ -185,10 +188,38 @@ internal class DebugLocationCommands(private val context: Context) {
     fun rockerGet(payload: JSONObject): JSONObject {
         val owner = target(payload, destructive = true)
         val packageName = requiredPackage(payload)
-        val state = locations.loadRockerState(owner.userId, packageName, owner.createTime)
+        val state = LocationRockerSettings.loadState(locations, owner.userId, packageName, owner.createTime)
         return JSONObject().put("userId", owner.userId).put("createTime", owner.createTime).put("packageName", packageName)
             .put("selected", state.selected).put("independent", state.independent).put("enabled", state.enabled)
-            .put("effectiveEnabled", state.enabled && state.selected && state.point != null).put("point", pointJson(state.point))
+            .put("rockerEnabled", state.rockerEnabled)
+            .put("effectiveEnabled", state.effectiveEnabled).put("point", pointJson(state.point))
+            .put("runtime", bundleJson(LocationRockerSessions.runtime(owner.userId, owner.createTime, packageName)))
+    }
+
+    private fun bundleJson(bundle: android.os.Bundle): JSONObject = JSONObject().apply {
+        bundle.keySet().forEach { key ->
+            @Suppress("DEPRECATION") val value = bundle.get(key)
+            put(key, value ?: JSONObject.NULL)
+        }
+    }
+    fun rockerSettingsGet(): JSONObject = bundleJson(LocationRockerSettings.read().bundle()).put("scope", "all_cloned_apps")
+
+    fun rockerSettingsSet(payload: JSONObject): JSONObject {
+        require(payload.length() > 0) { "At least one rocker setting is required" }
+        val result = LocationRockerSettings.update { previous -> previous.copy(
+            enabled = if (payload.has("enabled")) payload.getBoolean("enabled") else previous.enabled,
+            speedKmh = if (payload.has("speedKmh")) payload.getDouble("speedKmh").toFloat() else previous.speedKmh,
+            autoLock = if (payload.has("autoLock")) payload.getBoolean("autoLock") else previous.autoLock,
+            lockSeconds = if (payload.has("lockSeconds")) payload.getInt("lockSeconds") else previous.lockSeconds,
+            sizeDp = if (payload.has("sizeDp")) payload.getInt("sizeDp") else previous.sizeDp,
+            opacity = if (payload.has("opacity")) payload.getDouble("opacity").toFloat() else previous.opacity,
+            baseX = if (payload.optBoolean("resetPosition", false)) .75f else if (payload.has("baseX")) payload.getDouble("baseX").toFloat() else previous.baseX,
+            baseY = if (payload.optBoolean("resetPosition", false)) .45f else if (payload.has("baseY")) payload.getDouble("baseY").toFloat() else previous.baseY,
+            positionRevision = if (payload.optBoolean("resetPosition", false)) previous.positionRevision + 1 else previous.positionRevision
+        ) }
+        return bundleJson(result.preferences.bundle()).put("success", result.saved && result.refreshNotified)
+            .put("scope", "all_cloned_apps").put("saved", result.saved)
+            .put("refreshNotified", result.refreshNotified).put("appsStopped", false)
     }
 
     fun rockerMove(payload: JSONObject): JSONObject {
@@ -199,7 +230,7 @@ internal class DebugLocationCommands(private val context: Context) {
         require(angle.isFinite() && angle in 0f..360f && distance.isFinite() && distance in 0f..2.5f) {
             "angle must be 0..360 degrees and distance 0..2.5 metres"
         }
-        val moved = locations.moveRocker(owner.userId, owner.createTime, packageName, angle, distance)
+        val moved = LocationRockerSettings.move(locations, owner.userId, owner.createTime, packageName, angle, distance)
         return rockerGet(payload).put("success", moved).put("appsStopped", false)
     }
 

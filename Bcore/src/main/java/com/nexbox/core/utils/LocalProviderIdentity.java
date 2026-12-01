@@ -8,6 +8,7 @@ public final class LocalProviderIdentity implements AutoCloseable {
     private LocalProviderIdentity(boolean systemProvider) {
         previous = SYSTEM_PROVIDER.get();
         SYSTEM_PROVIDER.set(systemProvider);
+        com.nexbox.core.core.NativeCore.updateBinderSystemProvider(systemProvider);
     }
 
     public static LocalProviderIdentity enter(boolean systemProvider) {
@@ -21,5 +22,6 @@ public final class LocalProviderIdentity implements AutoCloseable {
     @Override public void close() {
         if (previous == null) SYSTEM_PROVIDER.remove();
         else SYSTEM_PROVIDER.set(previous);
+        com.nexbox.core.core.NativeCore.updateBinderSystemProvider(Boolean.TRUE.equals(previous));
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import com.nexbox.app.ui.icons.filled.Map
+import com.nexbox.app.ui.icons.filled.Tune
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,9 +20,10 @@ import com.nexbox.app.ui.components.NexBoxMenuEntry
 import com.nexbox.app.ui.components.NexBoxMenuPopup
 import com.nexbox.app.ui.theme.NexBoxSpacing
 
-/** The map's two optional controls share one overflow anchor in either UI style. */
+/** Map options use the native overflow menu in either UI style. */
 @Composable
-internal fun FakeLocationMoreMenu(enabled: Boolean, onMapSource: () -> Unit, onFavorites: () -> Unit) {
+internal fun FakeLocationMoreMenu(enabled: Boolean, onMapSource: () -> Unit, onFavorites: () -> Unit,
+    rocker: LocationRockerUi) {
     val expanded = remember { mutableStateOf(false) }
     LaunchedEffect(enabled) { if (!enabled) expanded.value = false }
     val menu: @Composable (() -> Unit) -> Unit = { dismiss ->
@@ -31,12 +33,15 @@ internal fun FakeLocationMoreMenu(enabled: Boolean, onMapSource: () -> Unit, onF
             dismiss()
             action()
         }
-        NexBoxMenuEntry(stringResource(R.string.map_tile_source), index = 0, count = 2,
+        NexBoxMenuEntry(stringResource(R.string.map_tile_source), index = 0, count = 3,
             icon = Icons.Default.Map,
             enabled = enabled, onClick = { select(onMapSource) })
-        NexBoxMenuEntry(stringResource(R.string.location_favorites), index = 1, count = 2,
+        NexBoxMenuEntry(stringResource(R.string.location_favorites), index = 1, count = 3,
             icon = Icons.Default.Star,
             enabled = enabled, onClick = { select(onFavorites) })
+        NexBoxMenuEntry(stringResource(R.string.location_joystick), index = 2, count = 3,
+            icon = Icons.Default.Tune, enabled = enabled,
+            onClick = { select(rocker.open) })
     }
     Box {
         IconButton(onClick = { expanded.value = !expanded.value }, enabled = enabled,

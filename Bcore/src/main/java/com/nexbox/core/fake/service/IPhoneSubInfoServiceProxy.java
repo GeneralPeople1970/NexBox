@@ -2,6 +2,8 @@ package com.nexbox.core.fake.service;
 
 import android.os.IBinder;
 import android.os.Bundle;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.text.TextUtils;
 
 import java.lang.reflect.Array;
@@ -54,11 +56,21 @@ public class IPhoneSubInfoServiceProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && PhoneSubInfoRawIpcPolicy.exposeWrapperBinder(NexBoxCore.get().isGuestProcess())) {
+            return this;
+        }
         Object simResult = SimServiceHooks.handle(false, method, args);
         if (simResult != SimServiceHooks.UNHANDLED) return simResult;
+        if (PhoneSubInfoRawIpcPolicy.suppressRealLineNumberFallback(
+                method.getName(), simResult != SimServiceHooks.UNHANDLED)) {
+            return null;
+        }
+        TelephonyCallIdentity.requireForwardedGuestDeclaration(method);
         try {
-            rewriteCallingPackage(args);
-            return super.invoke(proxy, method, args);
+            Object[] mapped = TelephonyCallIdentity.map(method, args);
+            if (NexBoxCore.get().isGuestProcess()) rewriteCallingPackage(mapped);
+            return super.invoke(proxy, method, mapped);
         } catch (Throwable e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             if (cause instanceof SecurityException || cause instanceof IllegalArgumentException) {
@@ -73,6 +85,16 @@ public class IPhoneSubInfoServiceProxy extends BinderInvocationStub {
             }
             throw e;
         }
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (PhoneSubInfoRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "PhoneSubInfo", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest phone sub-info transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     private static void rewriteCallingPackage(Object[] args) {

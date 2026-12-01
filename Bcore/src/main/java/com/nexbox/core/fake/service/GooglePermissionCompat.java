@@ -14,9 +14,13 @@ final class GooglePermissionCompat {
 
     static boolean hasVirtualGrant(String packageName, Set<String> requested, String permission) {
         if (!GmsCompat.isCorePackage(packageName) || requested == null || !requested.contains(permission)) return false;
-        if (Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)
-                || Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)) {
-            return BLocationManager.isFakeLocationEnable();
+        if (Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)) {
+            return BLocationManager.isFakeLocationEnable()
+                    && VirtualLocationAccess.hasCurrentProcessPermission(permission);
+        }
+        if (Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)) {
+            return BLocationManager.isFakeLocationEnable()
+                    && VirtualLocationAccess.hasCurrentProcessPermission(permission);
         }
         if (Manifest.permission.READ_PHONE_STATE.equals(permission)) {
             try {

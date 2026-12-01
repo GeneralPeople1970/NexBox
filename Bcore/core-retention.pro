@@ -16,6 +16,8 @@
 # helper layouts intact through both passes, including the consumer-rule match.
 -keep,allowoptimization class org.lsposed.hiddenapibypass.HiddenApiBypass {
     public static java.util.List getInstanceFields(java.lang.Class);
+    public static java.util.List getStaticFields(java.lang.Class);
+    public static java.lang.reflect.Method getDeclaredMethod(java.lang.Class,java.lang.String,java.lang.Class[]);
     public static java.lang.reflect.Constructor getDeclaredConstructor(java.lang.Class,java.lang.Class[]);
 }
 -keep class org.lsposed.hiddenapibypass.Helper$* { *; }

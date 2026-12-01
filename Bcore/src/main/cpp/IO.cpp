@@ -3,6 +3,7 @@
 
 
 #include "IO.h"
+#include "PathRoutePolicy.h"
 #include <algorithm>
 #include <atomic>
 #include <limits>
@@ -15,6 +16,22 @@ jmethodID getAbsolutePathMethodId;
 
 namespace {
 constexpr size_t noRule = std::numeric_limits<size_t>::max();
+
+bool rejectParentTraversal(JNIEnv *env, const char *path) {
+    if (!PathRoutePolicy::containsParentComponent(path)) return false;
+    jclass exception = env->FindClass("java/io/IOException");
+    if (exception != nullptr) env->ThrowNew(exception, "Path traversal is not allowed");
+    return true;
+}
+
+bool rejectParentTraversal(JNIEnv *env, jstring path) {
+    if (path == nullptr) return false;
+    const char *value = env->GetStringUTFChars(path, nullptr);
+    if (value == nullptr) return true;
+    bool rejected = rejectParentTraversal(env, value);
+    env->ReleaseStringUTFChars(path, value);
+    return rejected;
+}
 
 struct PrefixNode {
     std::vector<std::pair<unsigned char, size_t>> children;
@@ -109,6 +126,7 @@ std::string IO::redirectPath(const char *path) {
 }
 
 jstring IO::redirectPath(JNIEnv *env, jstring path) {
+    if (env == nullptr || env->ExceptionCheck() || rejectParentTraversal(env, path)) return nullptr;
     return BoxCore::redirectPathString(env, path);
 }
 
@@ -129,6 +147,23 @@ std::string IO::logicalPath(const char *path) {
 }
 
 jobject IO::redirectPath(JNIEnv *env, jobject path) {
+    if (env == nullptr || env->ExceptionCheck()) return nullptr;
+    if (path == nullptr) return BoxCore::redirectPathFile(env, path);
+    if (getAbsolutePathMethodId == nullptr) {
+        jclass exception = env->FindClass("java/io/IOException");
+        if (exception != nullptr) env->ThrowNew(exception, "File path policy is unavailable");
+        return nullptr;
+    }
+    jstring absolute = reinterpret_cast<jstring>(env->CallObjectMethod(path, getAbsolutePathMethodId));
+    if (env->ExceptionCheck()) return nullptr;
+    if (absolute == nullptr) {
+        jclass exception = env->FindClass("java/io/IOException");
+        if (exception != nullptr) env->ThrowNew(exception, "File absolute path is unavailable");
+        return nullptr;
+    }
+    bool rejected = rejectParentTraversal(env, absolute);
+    env->DeleteLocalRef(absolute);
+    if (rejected) return nullptr;
     return BoxCore::redirectPathFile(env, path);
 }
 

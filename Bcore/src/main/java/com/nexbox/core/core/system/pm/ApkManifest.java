@@ -2,6 +2,7 @@ package com.nexbox.core.core.system.pm;
 
 import android.content.res.AssetManager;
 import android.content.res.XmlResourceParser;
+import android.os.Build;
 
 import org.xmlpull.v1.XmlPullParser;
 
@@ -67,6 +68,68 @@ public final class ApkManifest {
             if (error instanceof IOException) throw (IOException) error;
             throw new IOException("Cannot parse APK manifest", error);
         }
+    }
+
+    public static int readBluetoothScanPermissionFlags(File apk) throws IOException {
+        AssetManager assets = BRAssetManager.get()._new();
+        if (assets == null) throw new IOException("Android manifest reader is unavailable");
+        try (AssetManager ignored = assets) {
+            Integer cookie = BRAssetManager.get(assets).addAssetPath(apk.getAbsolutePath());
+            if (cookie == null || cookie == 0) throw new IOException("Cannot open APK assets");
+            try (XmlResourceParser parser = assets.openXmlResourceParser(cookie, "AndroidManifest.xml")) {
+                int event;
+                do { event = parser.next(); }
+                while (event != XmlPullParser.START_TAG && event != XmlPullParser.END_DOCUMENT);
+                if (event != XmlPullParser.START_TAG || !"manifest".equals(parser.getName())) {
+                    throw new IOException("Invalid manifest root");
+                }
+
+                Integer flags = null;
+                int permissionDepth = -1;
+                while ((event = parser.next()) != XmlPullParser.END_DOCUMENT) {
+                    if (event == XmlPullParser.START_TAG) {
+                        if (permissionDepth > 0 && parser.getDepth() > permissionDepth
+                                && ("required-feature".equals(parser.getName())
+                                || "required-not-feature".equals(parser.getName()))) {
+                            return 0;
+                        }
+                        if (parser.getDepth() != 2 || !isUsesPermissionTag(parser.getName())
+                                || !"android.permission.BLUETOOTH_SCAN".equals(attribute(parser, "name"))) {
+                            continue;
+                        }
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                                && ("uses-permission-sdk-m".equals(parser.getName())
+                                || "uses-permission-sdk-23".equals(parser.getName()))) {
+                            continue;
+                        }
+                        if (hasUnresolvedPermissionCondition(parser)) return 0;
+                        int declarationFlags = parser.getAttributeIntValue(ANDROID, "usesPermissionFlags", 0);
+                        if (flags != null && flags != declarationFlags) return 0;
+                        flags = declarationFlags;
+                        permissionDepth = parser.getDepth();
+                    } else if (event == XmlPullParser.END_TAG && parser.getDepth() == permissionDepth) {
+                        permissionDepth = -1;
+                    }
+                }
+                return flags == null ? 0 : flags;
+            }
+        } catch (Exception error) {
+            if (error instanceof IOException) throw (IOException) error;
+            throw new IOException("Cannot parse APK manifest", error);
+        }
+    }
+
+    private static boolean isUsesPermissionTag(String name) {
+        return "uses-permission".equals(name)
+                || "uses-permission-sdk-m".equals(name)
+                || "uses-permission-sdk-23".equals(name);
+    }
+
+    private static boolean hasUnresolvedPermissionCondition(XmlResourceParser parser) {
+        return attribute(parser, "requiredFeature") != null
+                || attribute(parser, "requiredNotFeature") != null
+                || attribute(parser, "minSdkVersion") != null
+                || attribute(parser, "maxSdkVersion") != null;
     }
 
     private static String attribute(XmlResourceParser parser, String name) {

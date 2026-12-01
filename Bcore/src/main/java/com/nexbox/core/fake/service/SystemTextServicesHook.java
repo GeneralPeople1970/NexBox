@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 
 import black.android.os.BRServiceManager;
 import com.nexbox.core.NexBoxCore;
@@ -129,7 +131,10 @@ public final class SystemTextServicesHook implements IInjectHook {
 
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-            if ("asBinder".equals(method.getName())) return platformBinder;
+            if ("asBinder".equals(method.getName())) {
+                return TextInputCallPolicy.exposeGuestWrapper(NexBoxCore.get().isGuestProcess())
+                        ? this : platformBinder;
+            }
             if (!NexBoxCore.get().isGuestProcess() || BActivityThread.getAppConfig() == null
                     || method.getDeclaringClass() == Object.class) return invokePlatform(method, args);
             return TextInputDiagnostics.call(component, method.getName(), () -> {
@@ -153,6 +158,16 @@ public final class SystemTextServicesHook implements IInjectHook {
             } catch (InvocationTargetException failure) {
                 throw failure.getCause() == null ? failure : failure.getCause();
             }
+        }
+
+        @Override
+        public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (TextInputCallPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+                ServiceContractDiagnostics.record(component.name(), "transact", "rejected",
+                        "guest_raw_ipc_unsupported");
+                throw new SecurityException("Raw guest text-service transactions are unsupported");
+            }
+            return super.transact(code, data, reply, flags);
         }
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.nexbox.app.debug.DebugCommandContract.Companion.APP
 import com.nexbox.app.debug.DebugCommandContract.Companion.LOG_SELECTION
 import com.nexbox.app.debug.DebugCommandContract.Companion.PROFILE
+import com.nexbox.app.debug.DebugCommandContract.Companion.ROCKER_SETTINGS
 import com.nexbox.app.debug.DebugCommandContract.Companion.SIM
 import com.nexbox.app.debug.DebugCommandContract.Companion.USER
 import com.nexbox.app.debug.DebugCommandContract.Companion.words
@@ -113,9 +114,18 @@ internal class DebugCommandRouter(context: Context) {
             description = "Restores group inheritance without changing app scope.", run = location::locationResetApp)
         route("location.scope-get", USER, "userId", run = location::locationScopeGet)
         route("location.scope-set", "$USER packages", "$USER packages", mutation = true, run = location::locationScopeSet)
-        route("location.rocker-get", APP, APP, run = location::rockerGet)
+        route("location.rocker-get", APP, APP,
+            description = "Reports enabled scope and confirmed runtime fields only: known, moving, locked, actualSpeedKmh and controlledByThisApp; it never returns session capabilities.",
+            run = location::rockerGet)
+        route("location.rocker-settings-get", services = false,
+            description = "Global joystick preferences: enabled, speedKmh (0.5..50, legacy default 18), autoLock, lockSeconds (2/3/5), sizeDp (96..180), opacity (0.3..1).") { location.rockerSettingsGet() }
+        route("location.rocker-settings-set", ROCKER_SETTINGS, any = ROCKER_SETTINGS, services = false, mutation = true,
+            description = "Booleans: enabled, autoLock, resetPosition. Integers: lockSeconds (2/3/5), sizeDp (96..180). " +
+                "Numbers: speedKmh (0.5..50), opacity (0.3..1), baseX/baseY (0..1). Omitted preferences are preserved. " +
+                "resetPosition=true overrides baseX/baseY. Speed-only changes preserve a live direction; other changes retire it.",
+            run = location::rockerSettingsSet)
         route("location.rocker-move", "$APP angle distance", "$APP angle distance", mutation = true,
-            description = "One live movement of 0..2.5 metres; requires enabled scope; does not stop apps.", run = location::rockerMove)
+            description = "One live movement of 0..2.5 metres; requires joystick enabled and enabled scope; does not stop apps.", run = location::rockerMove)
         route("location.map-source-get", services = false) { location.mapSourceGet() }
         route("location.map-source-set", "provider template attribution", "provider", services = false, mutation = true, run = location::mapSourceSet)
         route("location.current", services = false,
@@ -189,7 +199,7 @@ internal class DebugCommandRouter(context: Context) {
         route("logs.export", "$LOG_SELECTION diagnostics", services = false, mutation = true,
             description = "Filtered snapshot or full diagnostics ZIP; diagnostics=true cannot be combined with filters.", run = logs::logsExport)
         route("logs.exits", "process pid sinceMillis untilMillis limit", services = false,
-            description = "OS exit reasons for this host UID; not proof of guest startup or a full tombstone.", run = logs::logsExits)
+            description = "OS exit reasons for this host UID with reasonName and last sampled pssKb/rssKb (zero may mean unavailable); not proof of guest startup or a full tombstone.", run = logs::logsExits)
     }
 
     private fun route(name: String, parameters: String = "", required: String = "", any: String = "",

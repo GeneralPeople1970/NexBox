@@ -327,6 +327,7 @@ public class ActivityStack {
             throw new RuntimeException("Unable to create process, name:" + info.name);
         }
         record.userGeneration = targetApp.userGeneration;
+        record.processRecord = targetApp;
         ProxyActivityRecord stubRecord = new ProxyActivityRecord(userId, info, intent, record,
                 targetApp.userGeneration, record.activityIdentity);
         Intent shadow = getStartStubActivityIntentInner(intent, targetApp.bpid, userId, stubRecord, info);
@@ -506,7 +507,7 @@ public class ActivityStack {
             for (TaskRecord next : mTasks.values()) {
                 if (userId == next.userId) {
                     for (ActivityRecord activity : next.activities) {
-                        if (activity.token == token) {
+                        if (activity.token != null && activity.token.equals(token)) {
                             record = activity;
                             break;
                         }
@@ -566,46 +567,142 @@ public class ActivityStack {
             }
             record.token = token;
             record.processRecord = processRecord;
+            record.resumed = false;
+            // System recreation reuses the core-issued record; replace its old stack entry.
+            if (record.task != null && record.task != taskRecord) record.task.removeActivity(record);
+            taskRecord.activities.removeIf(existing -> existing == record);
             record.task = taskRecord;
             taskRecord.addTopActivity(record);
             Slog.d(TAG, "onActivityCreated : " + record.component.toString());
         }
     }
 
-    public void onActivityResumed(int userId, IBinder token) {
+    boolean ownsRecoverableActivity(ActivityRecord record, IBinder token, int systemTaskId) {
+        synchronized (mTasks) {
+            return record != null && !record.finished && record.token != null
+                    && record.token.equals(token) && record.task != null
+                    && record.task.id == systemTaskId && mTasks.get(systemTaskId) == record.task
+                    && record.task.activities.contains(record) && record.processRecord != null
+                    && record.userGeneration == record.task.userGeneration;
+        }
+    }
+
+    ActivityRecord requireScreenCaptureActivity(ProcessRecord caller, IBinder token) {
+        synchronized (mTasks) {
+            for (TaskRecord task : mTasks.values()) {
+                if (task.userId != caller.userId || task.userGeneration != caller.userGeneration) continue;
+                for (ActivityRecord record : task.activities) {
+                    if (token != null && token.equals(record.token) && !record.finished
+                            && record.task == task && record.processRecord == caller
+                            && record.userId == caller.userId && record.userGeneration == caller.userGeneration
+                            && record.info != null && caller.getPackageName().equals(record.info.packageName)) {
+                        return record;
+                    }
+                }
+            }
+        }
+        throw new SecurityException("Screen capture requires this guest's current Activity");
+    }
+
+    public void onActivityResumed(ProcessRecord process, IBinder token) {
         synchronized (mTasks) {
             synchronizeTasks();
-            ActivityRecord activityRecord = findActivityRecordByToken(userId, token);
-            if (activityRecord == null) {
+            ActivityRecord activityRecord = findActivityRecordByToken(process.userId, token);
+            if (activityRecord == null || activityRecord.processRecord != process
+                    || activityRecord.userGeneration != process.userGeneration) {
                 return;
             }
+            activityRecord.resumed = true;
             Slog.d(TAG, "onActivityResumed : " + activityRecord.component.toString());
             activityRecord.task.removeActivity(activityRecord);
             activityRecord.task.addTopActivity(activityRecord);
         }
     }
 
-    public void onActivityDestroyed(int userId, IBinder token) {
+    public void onActivityPaused(ProcessRecord process, IBinder token) {
+        synchronized (mTasks) {
+            ActivityRecord activityRecord = findActivityRecordByToken(process.userId, token);
+            if (activityRecord != null && activityRecord.processRecord == process
+                    && activityRecord.userGeneration == process.userGeneration) activityRecord.resumed = false;
+        }
+    }
+
+    boolean ownsResumedActivity(ProcessRecord process, IBinder token) {
+        synchronized (mTasks) {
+            ActivityRecord record = findActivityRecordByToken(process.userId, token);
+            return record != null && record.resumed && !record.finished
+                    && record.processRecord == process
+                    && record.userGeneration == process.userGeneration
+                    && record.task != null && record.task.getTopActivityRecord() == record;
+        }
+    }
+
+    boolean hasTopResumedActivity(ProcessRecord process) {
+        if (process == null) return false;
         synchronized (mTasks) {
             synchronizeTasks();
-            ActivityRecord activityRecord = findActivityRecordByToken(userId, token);
-            if (activityRecord == null) {
-                return;
-            }
+            if (mTasks.isEmpty()) return false;
+            TaskRecord task = null;
+            for (TaskRecord current : mTasks.values()) task = current;
+            ActivityRecord record = task == null ? null : task.getTopActivityRecord();
+            ProcessRecord owner = record == null ? null : record.processRecord;
+            android.os.IBinder ownerThread = owner == null || owner.bActivityThread == null
+                    ? null : owner.bActivityThread.asBinder();
+            return record != null && record.resumed && !record.finished
+                    && owner != null && ownerThread != null && ownerThread.isBinderAlive()
+                    && owner.buid == process.buid
+                    && task.userId == process.userId && task.userGeneration == process.userGeneration
+                    && record.task == task && record.userId == process.userId
+                    && record.userGeneration == process.userGeneration;
+        }
+    }
+
+    boolean ownsActivity(ProcessRecord process, IBinder token) {
+        if (process == null || token == null) return false;
+        synchronized (mTasks) {
+            ActivityRecord record = findActivityRecordByToken(process.userId, token);
+            return isOwnedActivityRecord(process, record) && !record.finished;
+        }
+    }
+
+    boolean ownsActivityRecord(ProcessRecord process, IBinder token) {
+        if (process == null || token == null) return false;
+        synchronized (mTasks) {
+            return isOwnedActivityRecord(process, findActivityRecordByToken(process.userId, token));
+        }
+    }
+
+    static boolean isOwnedActivityRecord(ProcessRecord process, ActivityRecord record) {
+        return process != null && record != null
+                && record.processRecord == process
+                && record.userId == process.userId
+                && record.userGeneration > 0L && record.userGeneration == process.userGeneration
+                && record.task != null && record.task.userId == process.userId
+                && record.task.userGeneration == process.userGeneration
+                && record.task.activities.contains(record);
+    }
+
+    public void onActivityDestroyed(ProcessRecord process, IBinder token) {
+        if (process == null || token == null) return;
+        synchronized (mTasks) {
+            synchronizeTasks();
+            ActivityRecord activityRecord = findActivityRecordByToken(process.userId, token);
+            if (!isOwnedActivityRecord(process, activityRecord)) return;
             activityRecord.finished = true;
+            activityRecord.resumed = false;
             Slog.d(TAG, "onActivityDestroyed : " + activityRecord.component.toString());
             activityRecord.task.removeActivity(activityRecord);
         }
     }
 
-    public void onFinishActivity(int userId, IBinder token) {
+    public void onFinishActivity(ProcessRecord process, IBinder token) {
+        if (process == null || token == null) return;
         synchronized (mTasks) {
             synchronizeTasks();
-            ActivityRecord activityRecord = findActivityRecordByToken(userId, token);
-            if (activityRecord == null) {
-                return;
-            }
+            ActivityRecord activityRecord = findActivityRecordByToken(process.userId, token);
+            if (!isOwnedActivityRecord(process, activityRecord)) return;
             activityRecord.finished = true;
+            activityRecord.resumed = false;
             Slog.d(TAG, "onFinishActivity : " + activityRecord.component.toString());
         }
     }
@@ -613,43 +710,74 @@ public class ActivityStack {
     public String getCallingPackage(IBinder token, int userId) {
         synchronized (mTasks) {
             synchronizeTasks();
-            ActivityRecord activityRecordByToken = findActivityRecordByToken(userId, token);
-            if (activityRecordByToken != null) {
-                ActivityRecord resultTo = findActivityRecordByToken(userId, activityRecordByToken.resultTo);
-                if (resultTo != null) {
-                    return resultTo.info.packageName;
-                }
-                // Privacy: if we can't resolve the "resultTo" link, fall back to the
-                // current virtual activity package rather than leaking the host package.
-                if (activityRecordByToken.info != null && activityRecordByToken.info.packageName != null) {
-                    return activityRecordByToken.info.packageName;
-                }
-            }
-            // Android returns null when there is no calling activity. Returning the
-            // host package here only leaks host identity without helping the guest.
-            return NexBoxCore.getAppPackageName();
+            return callingPackageLocked(token, userId);
         }
     }
 
     public ComponentName getCallingActivity(IBinder token, int userId) {
         synchronized (mTasks) {
             synchronizeTasks();
-            ActivityRecord activityRecordByToken = findActivityRecordByToken(userId, token);
-            if (activityRecordByToken != null) {
-                ActivityRecord resultTo = findActivityRecordByToken(userId, activityRecordByToken.resultTo);
-                if (resultTo != null) {
-                    return resultTo.component;
-                }
-                // Privacy: fall back to the current virtual activity (best-effort).
-                if (activityRecordByToken.component != null) {
-                    return activityRecordByToken.component;
-                }
+            return callingActivityLocked(token, userId);
+        }
+    }
+
+    CallingIdentity getCallingIdentityForGuest(IBinder token, int userId, ProcessRecord caller) {
+        synchronized (mTasks) {
+            synchronizeTasks();
+            ActivityRecord activity = findActivityRecordByToken(userId, token);
+            if (!ActivityTokenQueryPolicy.canExposeCallingIdentity(caller, activity)) {
+                return fallbackCallingIdentity(caller);
             }
-            String appPkg = NexBoxCore.getAppPackageName();
-            if (appPkg != null) {
-                return new ComponentName(appPkg, ProxyActivity.P0.class.getName());
-            }
-            return null;
+            return new CallingIdentity(true, callingPackageLocked(activity, userId),
+                    callingActivityLocked(activity, userId));
+        }
+    }
+
+    static CallingIdentity fallbackCallingIdentity(ProcessRecord caller) {
+        String packageName = ActivityTokenQueryPolicy.fallbackPackage(caller);
+        return new CallingIdentity(false, packageName, fallbackCallingActivity(packageName));
+    }
+
+    private String callingPackageLocked(IBinder token, int userId) {
+        return callingPackageLocked(findActivityRecordByToken(userId, token), userId);
+    }
+
+    private String callingPackageLocked(ActivityRecord activity, int userId) {
+        if (activity != null) {
+            ActivityRecord resultTo = findActivityRecordByToken(userId, activity.resultTo);
+            if (resultTo != null) return resultTo.info.packageName;
+            if (activity.info != null && activity.info.packageName != null) return activity.info.packageName;
+        }
+        return NexBoxCore.getAppPackageName();
+    }
+
+    private ComponentName callingActivityLocked(IBinder token, int userId) {
+        return callingActivityLocked(findActivityRecordByToken(userId, token), userId);
+    }
+
+    private ComponentName callingActivityLocked(ActivityRecord activity, int userId) {
+        if (activity != null) {
+            ActivityRecord resultTo = findActivityRecordByToken(userId, activity.resultTo);
+            if (resultTo != null) return resultTo.component;
+            if (activity.component != null) return activity.component;
+        }
+        return fallbackCallingActivity(NexBoxCore.getAppPackageName());
+    }
+
+    private static ComponentName fallbackCallingActivity(String packageName) {
+        return packageName == null ? null
+                : new ComponentName(packageName, ProxyActivity.P0.class.getName());
+    }
+
+    static final class CallingIdentity {
+        final boolean activityOwned;
+        final String packageName;
+        final ComponentName activity;
+
+        CallingIdentity(boolean activityOwned, String packageName, ComponentName activity) {
+            this.activityOwned = activityOwned;
+            this.packageName = packageName;
+            this.activity = activity;
         }
     }
 

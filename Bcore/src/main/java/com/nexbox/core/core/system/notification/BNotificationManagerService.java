@@ -4,9 +4,13 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import android.util.Base64;
 import java.nio.charset.StandardCharsets;
@@ -19,15 +23,20 @@ import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.core.system.ISystemService;
 import com.nexbox.core.core.system.ProcessRecord;
+import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.core.system.user.BUserManagerService;
+import com.nexbox.core.core.system.user.BUserStatus;
 import com.nexbox.core.core.system.user.UserResourceNamespace;
 import com.nexbox.core.core.system.xposed.XposedCallerGuard;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 import com.nexbox.core.utils.Slog;
 
 /** OS records retain reversible package/user-generation ownership after server death. */
 public class BNotificationManagerService extends IBNotificationManagerService.Stub implements ISystemService {
     private static final BNotificationManagerService INSTANCE = new BNotificationManagerService();
+    private static long permissionLogWindow;
+    private static int permissionLogCount;
     public static final String CHANNEL_NAMESPACE = UserResourceNamespace.CHANNEL_MARKER;
     public static final String GROUP_NAMESPACE = UserResourceNamespace.GROUP_MARKER;
     private final NotificationManager real = NexBoxCore.getContext().getSystemService(NotificationManager.class);
@@ -35,11 +44,24 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
     @Override public void systemReady() { NotificationChannelManager.get(); }
 
     private ProcessRecord caller(int userId) {
-        ProcessRecord process = BProcessManagerService.get().findProcessByPid(Binder.getCallingPid());
+        int callingPid = Binder.getCallingPid();
+        int callingUid = Binder.getCallingUid();
+        ProcessRecord process = BProcessManagerService.get().findProcessByPid(callingPid);
         BUserInfo user = BUserManagerService.get().getUserInfo(userId);
-        if (Binder.getCallingUid() != android.os.Process.myUid() || process == null || process.userId != userId
-                || user == null || process.userGeneration != user.createTime || process.bActivityThread == null
-                || !process.bActivityThread.asBinder().isBinderAlive()) throw new SecurityException("Stale notification caller");
+        boolean userEnabled = user != null && user.status == BUserStatus.ENABLE;
+        boolean processStillRegistered = process != null
+                && BProcessManagerService.get().findProcessByPid(callingPid) == process;
+        boolean clientBinderAlive = process != null && process.bActivityThread != null
+                && process.bActivityThread.asBinder().isBinderAlive();
+        if (!NotificationCallerPolicy.isCurrentGuest(callingUid, NexBoxCore.getHostUid(), callingPid,
+                process == null ? -1 : process.uid, process == null ? -1 : process.pid,
+                process == null ? -1 : process.userId, process == null ? 0L : process.userGeneration,
+                userId, user == null ? -1 : user.id, user == null ? 0L : user.createTime,
+                userEnabled, processStillRegistered, clientBinderAlive)) {
+            ServiceContractDiagnostics.record("NotificationManager", "access", "rejected",
+                    user != null && !userEnabled ? "guest_user_disabled" : "guest_caller_stale");
+            throw new SecurityException("Stale notification caller");
+        }
         return process;
     }
     private long generation(int userId) {
@@ -144,11 +166,52 @@ public class BNotificationManagerService extends IBNotificationManagerService.St
         real.deleteNotificationChannelGroup(scoped(id, GROUP_NAMESPACE, caller(userId).getPackageName(), userId));
     }
     @Override public void enqueueNotificationWithTag(int id, String tag, Notification notification, int userId) {
-        String pkg = caller(userId).getPackageName();
+        ProcessRecord owner = caller(userId);
+        String pkg = owner.getPackageName();
+        requireNotificationPermission(owner, userId, pkg);
         Notification mapped = notification.clone();
         BRNotificationO.get(mapped)._set_mChannelId(scoped(notification.getChannelId(), CHANNEL_NAMESPACE, pkg, userId));
         BRNotificationO.get(mapped)._set_mGroupKey(scoped(notification.getGroup(), GROUP_NAMESPACE, pkg, userId));
         real.notify(tag(tag, pkg, userId), id, mapped);
+    }
+
+    private void requireNotificationPermission(ProcessRecord owner, int userId, String packageName) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PackageInfo guestPackage = BPackageManagerService.get().getPackageInfo(
+                    packageName, PackageManager.GET_PERMISSIONS, userId);
+            if (guestPackage == null || !packageName.equals(guestPackage.packageName)
+                    || guestPackage.applicationInfo == null || guestPackage.requestedPermissions == null
+                    || !java.util.Arrays.asList(guestPackage.requestedPermissions)
+                    .contains("android.permission.POST_NOTIFICATIONS")) {
+                recordNotificationPermissionDenial(userId, "guest_permission_not_declared");
+                throw new SecurityException("The guest has not declared POST_NOTIFICATIONS");
+            }
+            if (caller(userId) != owner) {
+                recordNotificationPermissionDenial(userId, "caller_lifetime_changed");
+                throw new SecurityException("The notification caller lifetime changed");
+            }
+        }
+        if (!real.areNotificationsEnabled()) {
+            recordNotificationPermissionDenial(userId, "host_notifications_not_allowed");
+            throw new SecurityException("Host notification permission or AppOps is denied");
+        }
+    }
+
+    private static void recordNotificationPermissionDenial(int userId, String reason) {
+        try {
+            synchronized (BNotificationManagerService.class) {
+                long now = SystemClock.elapsedRealtime();
+                if (now - permissionLogWindow >= 60_000L) {
+                    permissionLogWindow = now;
+                    permissionLogCount = 0;
+                }
+                if (permissionLogCount++ >= 60) return;
+            }
+            Slog.w("NotificationPermission", "action=post stage=rejected userId=" + userId
+                    + " reason=" + reason);
+        } catch (Throwable ignored) {
+            // Diagnostics cannot replace the denied notification operation.
+        }
     }
     @Override public void cancelNotificationWithTag(int id, String tag, int userId) {
         String pkg = caller(userId).getPackageName();

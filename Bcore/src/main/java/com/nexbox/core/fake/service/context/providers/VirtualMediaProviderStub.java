@@ -9,6 +9,12 @@ import com.nexbox.core.media.NexBoxMediaContract;
 
 public class VirtualMediaProviderStub extends SystemProviderStub {
     @Override
+    protected boolean allowGuestSystemOperation(Method method, Object[] args) {
+        return super.allowGuestSystemOperation(method, args)
+                || SystemProviderDataPolicy.isSupportedMediaOperation(method);
+    }
+
+    @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if ("asBinder".equals(method.getName())) {
             return super.invoke(proxy, method, args);

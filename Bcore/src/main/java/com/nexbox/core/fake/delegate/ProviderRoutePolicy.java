@@ -36,6 +36,17 @@ public final class ProviderRoutePolicy {
         }
     }
 
+    public static boolean isHostDiagnosticsAuthority(String authority, String hostPackage) {
+        return authority != null && hostPackage != null && !hostPackage.isEmpty()
+                && (hostPackage + ".diagnostics").equals(authority);
+    }
+
+    public static boolean guestMayUseHostDiagnostics(String authority, String hostPackage,
+            String guestPackage, boolean guestIdentityBound) {
+        return !isHostDiagnosticsAuthority(authority, hostPackage)
+                || guestIdentityBound && hostPackage.equals(guestPackage);
+    }
+
     public static Route choose(String authority, boolean guestExists, boolean openHostPackage,
             boolean hostFallbackAllowed) {
         if (isReservedSystemAuthority(authority)) return Route.SYSTEM;

@@ -4,6 +4,7 @@ import android.os.IBinder;
 import android.os.Binder;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.location.Location;
 import android.os.IInterface;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -35,6 +36,8 @@ import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.pm.PackageMonitor;
 import com.nexbox.core.core.system.user.BUserInfo;
 import com.nexbox.core.core.system.user.BUserManagerService;
+import com.nexbox.core.core.system.am.BActivityManagerService;
+import com.nexbox.core.core.system.am.ActivityStack;
 import com.nexbox.core.entity.location.BCell;
 import com.nexbox.core.entity.location.BLocation;
 import com.nexbox.core.entity.location.BLocationConfig;
@@ -42,6 +45,8 @@ import com.nexbox.core.entity.location.BLocationState;
 import com.nexbox.core.core.system.xposed.XposedCallerGuard;
 import com.nexbox.core.core.system.xposed.XposedModulePolicy;
 import com.nexbox.core.fake.frameworks.BLocationManager;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
+import com.nexbox.core.fake.service.VirtualLocationAccess;
 import com.nexbox.core.utils.compat.LocationListenerCompat;
 import com.nexbox.core.utils.CloseUtils;
 import com.nexbox.core.utils.BzFileUtils;
@@ -62,11 +67,35 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                 var task = mLocationScheduler.scheduleWithFixedDelay(this::dispatchLocations, 0, 1, TimeUnit.SECONDS);
                 return () -> task.cancel(false);
             });
+    private static final class Motion {
+        final BLocation base;
+        final BLocation value;
+        final long expires;
+        Motion(BLocation base, BLocation position, float speed, float bearing) {
+            this.base = base;
+            value = base.withMotion(position.getLatitude(), position.getLongitude(), speed, bearing);
+            expires = android.os.SystemClock.elapsedRealtime() + 1500L;
+        }
+    }
+    private final Map<String, Motion> mRockerMotion = new HashMap<>();
     private boolean mConfigLoaded;
     private RuntimeException mConfigLoadError;
     private boolean mConfigDirty;
     private final LocationTargetCache mTargetCache = new LocationTargetCache();
     private final AtomicBoolean mMonitorRegistered = new AtomicBoolean();
+    private final Object mFudgerLock = new Object();
+    private float mFudgerAccuracyM = Float.NaN;
+    private VirtualLocationFudger mFudger;
+
+    private static final class RuntimeLocation {
+        final BLocation source;
+        final Location permitted;
+
+        RuntimeLocation(BLocation source, Location permitted) {
+            this.source = source;
+            this.permitted = permitted;
+        }
+    }
 
     public static BLocationManagerService get() {
         return sService;
@@ -217,18 +246,189 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
 
     @Override
     public BLocation getLocation(int userId, String pkg) {
+        RuntimeLocation runtime = resolveRuntimeLocation(userId, null, pkg);
+        return runtime == null ? null : fromSystemLocation(runtime.permitted);
+    }
+
+    private BLocation liveMotion(int userId, String pkg, BLocation base) {
+        String key = userId + ":" + pkg;
+        Motion motion = mRockerMotion.get(key);
+        if (motion == null) return base;
+        if (motion.base != base || android.os.SystemClock.elapsedRealtime() > motion.expires) {
+            mRockerMotion.remove(key);
+            return base;
+        }
+        return motion.value;
+    }
+
+    @Override public BLocationState getLiveLocation(int userId, String packageName) {
+        RuntimeLocation runtime = resolveRuntimeLocation(userId, null, packageName);
+        BLocation location = runtime == null ? null : fromSystemLocation(runtime.permitted);
+        return new BLocationState(packageName, location == null ? BLocationManager.CLOSE_MODE : BLocationManager.OWN_MODE,
+                location, location != null);
+    }
+
+    @Override public Location getSystemLocation(int userId, long userCreateTime, String packageName) {
+        RuntimeLocation runtime = resolveRuntimeLocation(userId, userCreateTime, packageName);
+        return runtime == null ? null : runtime.permitted;
+    }
+
+    private RuntimeLocation resolveRuntimeLocation(int userId, Long expectedGeneration, String packageName) {
+        return resolveRuntimeLocation(userId, expectedGeneration, packageName, null);
+    }
+
+    private RuntimeLocation resolveRuntimeLocation(int userId, Long expectedGeneration, String packageName,
+            Integer expectedOwnerPid) {
         synchronized (BUserManagerService.get().mUserLock) {
-            requireLocationReader(userId, pkg);
+            ProcessRecord caller = requireLocationReader(userId, packageName);
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null || expectedGeneration != null && user.createTime != expectedGeneration
+                    || caller != null && caller.userGeneration != user.createTime) {
+                throw new SecurityException("Location target generation has expired");
+            }
+            ProcessRecord owner = caller;
+            if (expectedOwnerPid != null) {
+                owner = BProcessManagerService.get().findProcessByPid(expectedOwnerPid);
+                if (owner == null || owner.userId != userId || owner.userGeneration != user.createTime
+                        || !packageName.equals(owner.getPackageName()) || owner.bActivityThread == null
+                        || !owner.bActivityThread.asBinder().isBinderAlive()) {
+                    throw new SecurityException("Location listener owner is no longer current");
+                }
+            }
+            int ownerPid = owner == null ? android.os.Process.myPid() : owner.pid;
+            VirtualLocationAccess.Level access = VirtualLocationAccess.check(
+                    packageName, userId, user.createTime, ownerPid);
+            if (access == VirtualLocationAccess.Level.DENIED) {
+                throw new SecurityException("Location permission or AppOps denied");
+            }
+
+            BLocation source;
             synchronized (mLocationConfigs) {
-                BLocationConfig config = readConfig(userId, pkg);
+                BLocationConfig config = readConfig(userId, packageName);
                 switch (config.pattern) {
                     case BLocationManager.OWN_MODE:
-                        return config.location;
+                        source = liveMotion(userId, packageName, config.location);
+                        break;
                     case BLocationManager.GLOBAL_MODE:
-                        return mGlobalConfig.location;
-                    case BLocationManager.CLOSE_MODE:
+                        source = mGlobalConfig.location;
+                        break;
                     default:
-                        return null;
+                        source = null;
+                }
+            }
+            if (source == null) return null;
+
+            Location permitted = source.convert2SystemLocation();
+            if (access == VirtualLocationAccess.Level.COARSE) permitted = coarseLocation(permitted);
+            return new RuntimeLocation(source, permitted);
+        }
+    }
+
+    private Location coarseLocation(Location location) {
+        // Matches AOSP SystemSettingsHelper.DEFAULT_COARSE_LOCATION_ACCURACY_M in Android 12-16.
+        float accuracy = 2000.0f;
+        synchronized (mFudgerLock) {
+            if (mFudger == null || Float.compare(mFudgerAccuracyM, accuracy) != 0) {
+                mFudgerAccuracyM = accuracy;
+                mFudger = new VirtualLocationFudger(accuracy);
+            }
+            return mFudger.createCoarse(location);
+        }
+    }
+
+    private static BLocation fromSystemLocation(Location location) {
+        return BLocation.createValue(location.getLatitude(), location.getLongitude(),
+                location.hasAltitude() ? location.getAltitude() : 0.0,
+                location.hasSpeed() ? location.getSpeed() : 0.0f,
+                location.hasBearing() ? location.getBearing() : 0.0f,
+                location.hasAccuracy() ? location.getAccuracy() : 2000.0f);
+    }
+
+    @Override public void applyRockerMotion(int userId, long generation, String ownerPackage, int ownerPid,
+                                            IBinder ownerToken, IBinder activityToken,
+                                            List<BLocationState> states, float speed, float bearing) {
+        XposedCallerGuard.enforceHostManager();
+        if (!Float.isFinite(speed) || speed < 0f || speed > 50f / 3.6f
+                || !Float.isFinite(bearing) || bearing < 0 || bearing >= 360 || states == null || states.isEmpty() || states.size() > 10000) {
+            throw new IllegalArgumentException("Invalid motion parameters");
+        }
+        if (ownerPid <= 0 && speed > 0f) {
+            throw new SecurityException("Continuous motion requires a guest Activity owner");
+        }
+        ActivityStack activityStack = ownerPid > 0 && speed > 0f
+                ? BActivityManagerService.get().getActivityStackForUser(userId) : null;
+        if (ownerPid > 0 && speed > 0f && activityStack == null) {
+            throw new SecurityException("Rocker Activity lifetime expired");
+        }
+        if (activityStack != null) {
+            synchronized (activityStack) {
+                applyRockerMotionLocked(userId, generation, ownerPackage, ownerPid, ownerToken, activityToken,
+                        activityStack, states, speed, bearing);
+            }
+        } else {
+            applyRockerMotionLocked(userId, generation, ownerPackage, ownerPid, ownerToken, activityToken,
+                    null, states, speed, bearing);
+        }
+    }
+
+    private void applyRockerMotionLocked(int userId, long generation, String ownerPackage, int ownerPid,
+                                         IBinder ownerToken, IBinder activityToken, ActivityStack activityStack,
+                                         List<BLocationState> states, float speed, float bearing) {
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            synchronized (BUserManagerService.get().mUserLock) {
+                requireUser(userId, generation);
+                if (ownerPid > 0) {
+                    ProcessRecord owner = BProcessManagerService.get().findProcessByPid(ownerPid);
+                    if (owner == null || ownerToken == null || !ownerToken.equals(owner)
+                            || owner.userId != userId || owner.userGeneration != generation
+                            || ownerPackage == null || !ownerPackage.equals(owner.getPackageName())
+                            || owner.bActivityThread == null
+                            || !owner.bActivityThread.asBinder().isBinderAlive()) {
+                        throw new SecurityException("Rocker owner lifetime expired");
+                    }
+                    if (speed > 0f && !BActivityManagerService.get().ownsActivity(owner, activityToken,
+                            activityStack, true)) throw new SecurityException("Rocker Activity is not resumed");
+                } else if (activityToken != null) {
+                    throw new SecurityException("Host motion cannot provide a guest Activity token");
+                }
+                Map<String, Boolean> targets = locationTargets(userId, generation);
+                loadConfig();
+                synchronized (mLocationConfigs) {
+                    if (mConfigLoadError != null) throw mConfigLoadError;
+                    Map<String, BLocationConfig> configs = mLocationConfigs.get(userId);
+                    if (configs == null) throw new IllegalStateException("Motion target unavailable");
+                    for (BLocationState state : states) {
+                        BLocationConfig current = configs.get(state.packageName);
+                        if (targets.get(state.packageName) != Boolean.TRUE || current == null
+                                || current.pattern != BLocationManager.OWN_MODE || current.location == null
+                                || state.location == null || state.pattern != current.pattern
+                                || !Double.isFinite(state.location.getLatitude())
+                                || !Double.isFinite(state.location.getLongitude())
+                                || Math.abs(state.location.getLatitude()) > 90
+                                || Math.abs(state.location.getLongitude()) > 180) {
+                            throw new SecurityException("Motion scope changed");
+                        }
+                    }
+                    if (speed == 0f) {
+                        // A stop is the persistence boundary. Commit the final confirmed points
+                        // before removing their live overlays so retries retain the last position.
+                        java.util.ArrayList<BLocationState> points = new java.util.ArrayList<>(states.size());
+                        for (BLocationState state : states) {
+                            BLocation old = configs.get(state.packageName).location;
+                            BLocation point = old.withMotion(state.location.getLatitude(), state.location.getLongitude(), 0f, 0f);
+                            points.add(new BLocationState(state.packageName, state.pattern, point, true));
+                        }
+                        applyBatch(userId, targets, points);
+                        for (BLocationState point : points) mRockerMotion.remove(userId + ":" + point.packageName);
+                    } else {
+                        // Each tick is volatile and visible to location readers. The final stop
+                        // commits the last point once instead of fsyncing every input frame.
+                        for (BLocationState state : states) {
+                            String key = userId + ":" + state.packageName;
+                            BLocation base = configs.get(state.packageName).location;
+                            mRockerMotion.put(key, new Motion(base, state.location, speed, bearing));
+                        }
+                    }
                 }
             }
         }
@@ -264,7 +464,16 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                 synchronized (mLocationConfigs) {
                     if (mConfigLoadError != null) throw mConfigLoadError;
                     Map<String, BLocationConfig> configs = mLocationConfigs.get(userId);
-                    return LocationBatch.snapshot(configs == null ? Collections.emptyMap() : configs, targets, packages);
+                    List<BLocationState> snapshot = LocationBatch.snapshot(
+                            configs == null ? Collections.emptyMap() : configs, targets, packages);
+                    java.util.ArrayList<BLocationState> live = new java.util.ArrayList<>(snapshot.size());
+                    for (BLocationState state : snapshot) {
+                        BLocation location = state.pattern == BLocationManager.OWN_MODE && state.location != null
+                                ? liveMotion(userId, state.packageName, state.location) : state.location;
+                        live.add(location == state.location ? state
+                                : new BLocationState(state.packageName, state.pattern, location, state.eligible));
+                    }
+                    return live;
                 }
             }
         }
@@ -401,9 +610,11 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     /** Called by the user lifecycle, including creation after an older build reused an id. */
     public boolean removeUser(int userId) {
         mTargetCache.removeUser(userId);
+        VirtualLocationAccess.removeUser(userId);
         loadConfig();
         synchronized (mLocationConfigs) {
             if (mConfigLoadError != null) return false;
+            mRockerMotion.keySet().removeIf(key -> key.startsWith(userId + ":"));
             HashMap<String, BLocationConfig> previous = mLocationConfigs.get(userId);
             if (previous != null) {
                 mLocationConfigs.remove(userId);
@@ -438,10 +649,17 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     public void requestLocationUpdates(IBinder listener, String packageName, int userId) throws RemoteException {
         if (listener == null || packageName == null || !listener.isBinderAlive()) return;
         synchronized (BUserManagerService.get().mUserLock) {
-            requireLocationReader(userId, packageName);
+            ProcessRecord caller = requireLocationReader(userId, packageName);
             BUserInfo user = BUserManagerService.get().getUserInfo(userId);
             if (user == null) return;
-            Subscription subscription = new Subscription(listener, packageName, userId, user.createTime);
+            if (caller == null || caller.userGeneration != user.createTime) {
+                throw new SecurityException("Location listener owner generation is unavailable");
+            }
+            if (VirtualLocationAccess.check(packageName, userId, user.createTime, caller.pid)
+                    == VirtualLocationAccess.Level.DENIED) {
+                throw new SecurityException("Location permission or AppOps denied");
+            }
+            Subscription subscription = new Subscription(listener, packageName, userId, user.createTime, caller.pid);
             listener.linkToDeath(subscription, 0);
             if (!mLocationListeners.add(listener, subscription)) {
                 subscription.unlink();
@@ -454,8 +672,44 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     @Override
     public void removeUpdates(IBinder listener) throws RemoteException {
         if (listener == null) return;
-        Subscription subscription = mLocationListeners.remove(listener);
-        if (subscription != null) subscription.unlink();
+        synchronized (BUserManagerService.get().mUserLock) {
+            Subscription subscription = findLocationSubscription(listener);
+            if (subscription == null) return;
+
+            int callerPid = Binder.getCallingPid();
+            ProcessRecord caller = BProcessManagerService.get().findProcessByPid(callerPid);
+            if (caller == null) {
+                XposedCallerGuard.enforceHostManagerOrCore();
+            } else {
+                BUserInfo user = BUserManagerService.get().getUserInfo(subscription.userId);
+                boolean ownerMatches = LocationSubscriptionRemovalPolicy.matchesOwner(
+                        Binder.getCallingUid() == NexBoxCore.getHostUid(),
+                        caller.pid,
+                        caller.getPackageName(),
+                        caller.userId,
+                        caller.userGeneration,
+                        caller.bActivityThread != null && caller.bActivityThread.asBinder().isBinderAlive(),
+                        subscription.ownerPid,
+                        subscription.packageName,
+                        subscription.userId,
+                        subscription.userCreateTime,
+                        user == null ? -1L : user.createTime);
+                if (!ownerMatches) {
+                    ServiceContractDiagnostics.record("LocationManager", "removeUpdates",
+                            "rejected", "guest_listener_owner_mismatch");
+                    throw new SecurityException("Location listener belongs to another process lifetime");
+                }
+            }
+
+            if (mLocationListeners.remove(listener, subscription)) subscription.unlink();
+        }
+    }
+
+    private Subscription findLocationSubscription(IBinder listener) {
+        for (Map.Entry<IBinder, Subscription> entry : mLocationListeners.snapshot()) {
+            if (entry.getKey().equals(listener)) return entry.getValue();
+        }
+        return null;
     }
 
     private final class Subscription implements IBinder.DeathRecipient {
@@ -464,17 +718,19 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         final String packageName;
         final int userId;
         final long userCreateTime;
+        final int ownerPid;
         final AtomicBoolean deliveryPending = new AtomicBoolean();
         volatile boolean dead;
         BLocation lastLocation;
         long lastSentAt;
 
-        Subscription(IBinder binder, String packageName, int userId, long userCreateTime) {
+        Subscription(IBinder binder, String packageName, int userId, long userCreateTime, int ownerPid) {
             this.binder = binder;
             this.callback = BRILocationListenerStub.get().asInterface(binder);
             this.packageName = packageName;
             this.userId = userId;
             this.userCreateTime = userCreateTime;
+            this.ownerPid = ownerPid;
         }
 
         @Override public void binderDied() {
@@ -490,7 +746,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
     }
 
     private void dispatchLocations() {
-        Map<String, BLocation> locations = new HashMap<>();
+        Map<String, RuntimeLocation> locations = new HashMap<>();
         long now = System.nanoTime() / 1_000_000L;
         for (Map.Entry<IBinder, Subscription> entry : mLocationListeners.snapshot()) {
             Subscription subscription = entry.getValue();
@@ -499,7 +755,7 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                     subscription.binderDied();
                     continue;
                 }
-                BLocation location;
+                RuntimeLocation runtime;
                 synchronized (BUserManagerService.get().mUserLock) {
                     BUserInfo user = BUserManagerService.get().getUserInfo(subscription.userId);
                     if (user == null || user.createTime != subscription.userCreateTime) {
@@ -508,24 +764,27 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
                     }
                     String key = subscription.userId + ":" + subscription.packageName;
                     if (!locations.containsKey(key)) {
-                        locations.put(key, getLocation(subscription.userId, subscription.packageName));
+                        try {
+                            locations.put(key, resolveRuntimeLocation(subscription.userId,
+                                    subscription.userCreateTime, subscription.packageName, subscription.ownerPid));
+                        } catch (SecurityException denied) {
+                            locations.put(key, null);
+                        }
                     }
-                    location = locations.get(key);
+                    runtime = locations.get(key);
                 }
-                if (location == null) {
+                if (runtime == null) {
                     subscription.lastLocation = null;
                     continue;
                 }
-                if (location == subscription.lastLocation && now - subscription.lastSentAt < 3000) continue;
+                if (runtime.source == subscription.lastLocation && now - subscription.lastSentAt < 3000) continue;
                 if (!subscription.deliveryPending.compareAndSet(false, true)) continue;
-                subscription.lastLocation = location;
+                subscription.lastLocation = runtime.source;
                 subscription.lastSentAt = now;
                 boolean posted = NexBoxCore.get().getHandler().post(() -> {
                     try {
-                        // Cancellation/re-registration and a new position invalidate already queued callbacks.
-                        if (isDeliveryCurrent(subscription, location)) {
-                            LocationListenerCompat.dispatchLocationChanged(subscription.callback, location.convert2SystemLocation());
-                        }
+                        Location permitted = currentDeliveryLocation(subscription, runtime.source);
+                        if (permitted != null) LocationListenerCompat.dispatchLocationChanged(subscription.callback, permitted);
                     } finally {
                         subscription.deliveryPending.set(false);
                     }
@@ -537,12 +796,20 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
         }
     }
 
-    private boolean isDeliveryCurrent(Subscription subscription, BLocation location) {
+    private Location currentDeliveryLocation(Subscription subscription, BLocation location) {
         synchronized (BUserManagerService.get().mUserLock) {
             BUserInfo user = BUserManagerService.get().getUserInfo(subscription.userId);
-            return !subscription.dead && user != null && user.createTime == subscription.userCreateTime
-                    && mLocationListeners.isCurrent(subscription.binder, subscription)
-                    && getLocation(subscription.userId, subscription.packageName) == location;
+            if (subscription.dead || !subscription.binder.isBinderAlive() || user == null
+                    || user.createTime != subscription.userCreateTime
+                    || !mLocationListeners.isCurrent(subscription.binder, subscription)) return null;
+            try {
+                RuntimeLocation runtime = resolveRuntimeLocation(subscription.userId,
+                        subscription.userCreateTime, subscription.packageName, subscription.ownerPid);
+                return runtime != null && runtime.source == location ? runtime.permitted : null;
+            } catch (SecurityException denied) {
+                subscription.lastLocation = null;
+                return null;
+            }
         }
     }
 
@@ -630,9 +897,12 @@ public class BLocationManagerService extends IBLocationManagerService.Stub imple
             BPackageManagerService.get().addPackageMonitor(new PackageMonitor() {
                 @Override public void onPackageInstalled(String packageName, int userId) {
                     mTargetCache.invalidatePackage(packageName, userId);
+                    VirtualLocationAccess.invalidatePackage(packageName, userId);
                 }
                 @Override public void onPackageUninstalled(String packageName, boolean isRemove, int userId) {
+                    synchronized (mLocationConfigs) { mRockerMotion.remove(userId + ":" + packageName); }
                     mTargetCache.invalidatePackage(packageName, userId);
+                    VirtualLocationAccess.invalidatePackage(packageName, userId);
                 }
             });
         }

@@ -2,6 +2,8 @@ package com.nexbox.core.fake.service;
 
 import android.os.IBinder;
 import android.os.Bundle;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.text.TextUtils;
 
 import java.lang.reflect.Array;
@@ -46,23 +48,27 @@ public class ISubServiceProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && SubServiceRawIpcPolicy.exposeWrapperBinder(NexBoxCore.get().isGuestProcess())) {
+            return this;
+        }
         Object simResult = SimServiceHooks.handle(true, method, args);
         if (simResult != SimServiceHooks.UNHANDLED) return simResult;
         if ("getActiveSubIdList".equals(method.getName()) && method.getReturnType() == int[].class) {
             // The privileged ID-only API is unavailable to the host. Derive the visible IDs
-            // from the public subscription query, after the virtual SIM handler above.
-            if (NexBoxCore.getContext().checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)
-                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                return new int[0];
-            }
+            // from the public subscription query only for a guest declaring READ_PHONE_STATE
+            // whose host permission and AppOps are currently granted.
+            TelephonyCallIdentity.requireHostPermissionAccess(method,
+                    TelephonyPermissionPolicy.READ_PHONE_STATE);
             android.telephony.SubscriptionManager manager = NexBoxCore.getContext()
                     .getSystemService(android.telephony.SubscriptionManager.class);
             List<android.telephony.SubscriptionInfo> subscriptions = manager.getActiveSubscriptionInfoList();
             if (subscriptions == null) return new int[0];
             return subscriptions.stream().mapToInt(android.telephony.SubscriptionInfo::getSubscriptionId).toArray();
         }
+        TelephonyCallIdentity.requireForwardedGuestDeclaration(method);
         try {
-            rewriteCallingPackage(args);
+            if (NexBoxCore.get().isGuestProcess()) rewriteCallingPackage(args);
             return super.invoke(proxy, method, args);
         } catch (Throwable e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
@@ -78,6 +84,16 @@ public class ISubServiceProxy extends BinderInvocationStub {
             }
             throw e;
         }
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (SubServiceRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "SubscriptionManager", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest subscription service transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     private static void rewriteCallingPackage(Object[] args) {

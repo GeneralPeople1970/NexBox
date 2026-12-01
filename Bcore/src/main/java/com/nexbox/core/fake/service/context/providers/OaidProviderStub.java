@@ -8,6 +8,7 @@ import android.os.Bundle;
 
 import java.lang.reflect.Method;
 
+import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.fake.device.DeviceSpoofManager;
 import com.nexbox.core.fake.device.OaidValue;
 
@@ -20,23 +21,39 @@ public final class OaidProviderStub extends SystemProviderStub {
     }
 
     @Override
+    protected boolean allowGuestSystemOperation(Method method, Object[] args) {
+        if (super.allowGuestSystemOperation(method, args)) return true;
+        return DeviceSpoofManager.isCurrentProcessEnabled()
+                && isOaidQuery(args) && SystemProviderDataPolicy.isVirtualOaidQuery(method, true);
+    }
+
+    @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if (NexBoxCore.get().isGuestProcess() && isNubiaOaidCall(method, args)) {
+            if (!DeviceSpoofManager.isCurrentProcessEnabled()) {
+                throw new SecurityException("Guest OAID has no active virtual profile");
+            }
+            Bundle virtualResult = new Bundle();
+            virtualResult.putInt("code", 0);
+            virtualResult.putString("id", DeviceSpoofManager.getOaidForCurrentUser());
+            return virtualResult;
+        }
         Object result = super.invoke(proxy, method, args);
         if (!DeviceSpoofManager.isCurrentProcessEnabled()) return result;
-        if ("call".equals(method.getName()) && "cn.nubia.identity".equals(authority)
-                && args != null && args.length >= 3 && "getOAID".equals(args[args.length - 3])
-                && result instanceof Bundle) {
-            Bundle original = (Bundle) result;
-            if (original.getInt("code", -1) == 0) {
-                Bundle copy = new Bundle(original);
-                copy.putString("id", OaidValue.replace(original.getString("id")));
-                return copy;
-            }
-        }
         if ("query".equals(method.getName()) && result instanceof Cursor && isOaidQuery(args)) {
             return new OaidCursor((Cursor) result);
         }
         return result;
+    }
+
+    private boolean isNubiaOaidCall(Method method, Object[] args) {
+        if (!"cn.nubia.identity".equals(authority) || !"call".equals(method.getName())
+                || !GuestProviderCallPolicy.isCallSignature(method.getReturnType(),
+                        method.getParameterTypes())
+                || args == null || args.length != method.getParameterTypes().length) return false;
+        ProviderCallPolicy.Layout layout = ProviderCallIdentity.layout(method);
+        return layout.callMethod >= 0 && layout.callMethod < args.length
+                && "getOAID".equals(args[layout.callMethod]);
     }
 
     private boolean isOaidQuery(Object[] args) {

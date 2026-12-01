@@ -81,9 +81,9 @@ final class GuestPackageInstallerProxy implements InvocationHandler {
                 case "getMySessions":
                 case "getAllSessions":
                     ArrayList<?> infos = BundleCompat.getParcelableArrayList(call(0, "list", request), "infos");
-                    return ParceledListSliceCompat.create(infos == null ? new ArrayList<>() : infos);
+                    return ParceledListSliceCompat.create(method, infos == null ? new ArrayList<>() : infos);
                 case "getStagedSessions":
-                    return ParceledListSliceCompat.create(new ArrayList<>());
+                    return ParceledListSliceCompat.create(method, new ArrayList<>());
                 case "registerCallback":
                 case "unregisterCallback":
                     request.putBinder("callback", ((IInterface) args[0]).asBinder());

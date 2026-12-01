@@ -7,6 +7,8 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -103,6 +105,16 @@ public class IAccountManagerProxy extends BinderInvocationStub {
             }
         }
         return false;
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (AccountManagerRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "AccountManager", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest AccountManager transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     @Override

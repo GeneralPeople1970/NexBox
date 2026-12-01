@@ -1,6 +1,8 @@
 package com.nexbox.core.fake.service;
 
 import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.view.WindowManager;
 
 import java.lang.reflect.Method;
@@ -53,6 +55,11 @@ public class IWindowSessionProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if (NexBoxCore.get().isGuestProcess()
+                && "asBinder".equals(method.getName())
+                && method.getParameterCount() == 0) {
+            return this;
+        }
         if (!NexBoxCore.get().isGuestProcess() || !TextInputCallPolicy.windowLayout(method.getName())) {
             return super.invoke(proxy, method, args);
         }
@@ -79,5 +86,16 @@ public class IWindowSessionProxy extends BinderInvocationStub {
             }
             return result;
         });
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (WindowManagerRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "WindowManager", "IWindowSession.transact", "rejected",
+                    "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest WindowSession transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 }

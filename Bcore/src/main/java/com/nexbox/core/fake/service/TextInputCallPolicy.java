@@ -11,6 +11,14 @@ final class TextInputCallPolicy {
 
     private TextInputCallPolicy() { }
 
+    static boolean exposeGuestWrapper(boolean guestProcess) {
+        return guestProcess;
+    }
+
+    static boolean rejectRawTransact(boolean guestProcess) {
+        return guestProcess;
+    }
+
     static String[] parameterNames(Method method) {
         Class<?>[] types = method.getParameterTypes();
         String[] names = new String[types.length];

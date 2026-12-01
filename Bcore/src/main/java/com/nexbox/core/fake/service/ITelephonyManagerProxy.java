@@ -2,29 +2,24 @@ package com.nexbox.core.fake.service;
 
 import android.content.Context;
 import android.os.IBinder;
-import android.os.Bundle;
-import android.text.TextUtils;
-import android.telephony.TelephonyManager;
-
-import java.lang.reflect.Array;
-import java.lang.reflect.InvocationTargetException;
+import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.List;
 
 import black.android.os.BRServiceManager;
-import black.com.android.internal.telephony.BRITelephonyStub;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
-import com.nexbox.core.entity.location.BCell;
 import com.nexbox.core.fake.frameworks.BLocationManager;
+import com.nexbox.core.fake.device.DeviceSpoofManager;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
+import com.nexbox.core.fake.hook.ProxyMethods;
 import com.nexbox.core.fake.hook.ScanClass;
-import com.nexbox.core.utils.Md5Utils;
-import com.nexbox.core.utils.Slog;
-
+import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
 @ScanClass(TelephonyIdentifierHooks.class)
 public class ITelephonyManagerProxy extends BinderInvocationStub {
@@ -34,191 +29,165 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         super(BRServiceManager.get().getService(Context.TELEPHONY_SERVICE));
     }
 
-    @Override
-    protected Object getWho() {
-        IBinder telephony = BRServiceManager.get().getService(Context.TELEPHONY_SERVICE);
-        return BRITelephonyStub.get().asInterface(telephony);
+    @Override protected Object getWho() {
+        return getServiceInterface(Context.TELEPHONY_SERVICE, "com.android.internal.telephony.ITelephony");
     }
 
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
+    @Override protected void inject(Object base, Object proxy) {
         replaceSystemService(Context.TELEPHONY_SERVICE);
+        TelephonyCallIdentity.installFrameworkCache(proxy, ((IInterface) base).asBinder());
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
+    @Override public boolean isBadEnv() {
+        return !isServiceCacheReplaced(Context.TELEPHONY_SERVICE)
+                || !TelephonyCallIdentity.isFrameworkCacheInstalled(getProxyInvocation());
     }
 
-    @Override
-    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        Object simResult = SimServiceHooks.handle(false, method, args);
-        if (simResult != SimServiceHooks.UNHANDLED) return simResult;
-        try {
-            rewriteCallingPackage(args);
-            return super.invoke(proxy, method, args);
-        } catch (Throwable e) {
-            Throwable cause = e.getCause() != null ? e.getCause() : e;
-            if (cause instanceof SecurityException || cause instanceof IllegalArgumentException) {
-                String msg = cause.getMessage();
-                if (msg != null && (msg.contains("does not belong to")
-                        || msg.contains("callingPackage")
-                        || msg.contains("Calling uid"))) {
-                    Slog.w(TAG, "UID/package enforcement in telephony call " + method.getName() + ", returning safe default: " + msg);
-                    return safeReturnValue(method);
-                }
+    IBinder getPlatformServiceBinder() {
+        Object base = getBase();
+        return base instanceof IInterface ? ((IInterface) base).asBinder() : null;
+    }
+
+    @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && TelephonyRawIpcPolicy.exposeWrapperBinder(NexBoxCore.get().isGuestProcess())) {
+            return this;
+        }
+        if (NexBoxCore.get().isGuestProcess()) {
+            TelephonyCallbackBackendPolicy.Decision callbackDecision =
+                    TelephonyCallbackBackendPolicy.classify(
+                            method.getDeclaringClass().getName(), method.getName(),
+                            method.getReturnType().getName(),
+                            parameterTypeNames(method));
+            if (callbackDecision
+                    == TelephonyCallbackBackendPolicy.Decision.REMOVAL_LOCAL) {
+                ServiceContractDiagnostics.record("Telephony", method.getName(), "cleaned",
+                        "guest_satellite_callback_local_only");
+                return null;
             }
-            throw e;
-        }
-    }
-
-    private static void rewriteCallingPackage(Object[] args) {
-        if (args == null || args.length == 0) {
-            return;
-        }
-
-        String vPkg = null;
-        try {
-            vPkg = BActivityThread.getAppPackageName();
-        } catch (Throwable ignored) {
-        }
-        String hostPkg = NexBoxCore.getHostPkg();
-        if (TextUtils.isEmpty(vPkg) || TextUtils.isEmpty(hostPkg) || TextUtils.equals(vPkg, hostPkg)) {
-            return;
-        }
-
-        for (int i = 0; i < args.length; i++) {
-            if (args[i] instanceof String && TextUtils.equals((String) args[i], vPkg)) {
-                args[i] = hostPkg;
+            if (callbackDecision
+                    == TelephonyCallbackBackendPolicy.Decision.REGISTRATION_UNAVAILABLE
+                    || callbackDecision
+                    == TelephonyCallbackBackendPolicy.Decision.SIGNATURE_UNSUPPORTED) {
+                String reason = callbackDecision
+                        == TelephonyCallbackBackendPolicy.Decision.REGISTRATION_UNAVAILABLE
+                        ? "guest_satellite_callback_backend_unavailable"
+                        : "unsupported_satellite_callback_signature";
+                ServiceContractDiagnostics.record("Telephony", method.getName(),
+                        "rejected", reason);
+                throw new UnsupportedOperationException(
+                        "Guest satellite callback backend is unavailable");
             }
         }
-    }
-
-    private static Object safeReturnValue(Method method) {
-        Class<?> rt = method.getReturnType();
-        if (rt == null || rt == Void.TYPE) {
-            return null;
+        try {
+            Object simResult = SimServiceHooks.handle(false, method, args);
+            if (simResult != SimServiceHooks.UNHANDLED) return simResult;
+            TelephonyCallIdentity.requireForwardedGuestDeclaration(method);
+            // Position simulation exposes no synthesized framework CellInfo objects. Keep its
+            // read-only empty cell view without confusing a permission failure with empty data.
+            boolean virtualCells = isVirtualCellQuery(method.getName()) && hasVirtualCellView();
+            if (NexBoxCore.get().isGuestProcess() && BActivityThread.getAppConfig() != null
+                    && !virtualCells && !TelephonyCallIdentity.isIdentifierMethod(method.getName())) {
+                TelephonyCallIdentity.requireDeclaration(method);
+            }
+            Object result = super.invoke(proxy, method, TelephonyCallIdentity.map(method, args));
+            if (NexBoxCore.get().isGuestProcess()
+                    && "getUiccCardsInfo".equals(method.getName())) {
+                return UiccCardInfoAccessPolicy.sanitizeForGuest(method, result);
+            }
+            return result;
         }
-        if (rt == Boolean.TYPE) {
-            return false;
-        }
-        if (rt == Integer.TYPE) {
-            return 0;
-        }
-        if (rt == Long.TYPE) {
-            return 0L;
-        }
-        if (rt == Float.TYPE) {
-            return 0f;
-        }
-        if (rt == Double.TYPE) {
-            return 0d;
-        }
-        if (rt == String.class) {
-            return "";
-        }
-        if (List.class.isAssignableFrom(rt)) {
-            return Collections.emptyList();
-        }
-        if (rt == Bundle.class) {
-            return new Bundle();
-        }
-        if (rt.isArray()) {
-            return Array.newInstance(rt.getComponentType(), 0);
-        }
-        return null;
-    }
-
-    @ProxyMethod("isUserDataEnabled")
-    public static class IsUserDataEnabled extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return true;
+        catch (SecurityException | IllegalArgumentException failure) {
+            ServiceContractDiagnostics.record("Telephony", method.getName(), "rejected",
+                    failure.getClass().getSimpleName());
+            throw failure;
         }
     }
 
-
-    @ProxyMethod("getLine1NumberForDisplay")
-    public static class getLine1NumberForDisplay extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return "";
+    @Override public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (TelephonyRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "Telephony", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest Telephony transactions are unsupported");
         }
+        return super.transact(code, data, reply, flags);
     }
 
-    @ProxyMethod("getSubscriberId")
-    public static class GetSubscriberId extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return Md5Utils.md5(NexBoxCore.getHostPkg());
+    private static boolean isVirtualCellQuery(String name) {
+        return "getCellLocation".equals(name) || "getAllCellInfo".equals(name)
+                || "getNeighboringCellInfo".equals(name) || "requestCellInfoUpdate".equals(name)
+                || "requestCellInfoUpdateWithWorkSource".equals(name);
+    }
+
+    private static String[] parameterTypeNames(Method method) {
+        Class<?>[] parameters = method.getParameterTypes();
+        String[] names = new String[parameters.length];
+        for (int index = 0; index < parameters.length; index++) {
+            names[index] = parameters[index].getName();
         }
+        return names;
+    }
+
+    private static boolean hasVirtualCellView() {
+        return BLocationManager.isFakeLocationEnable() || DeviceSpoofManager.isCurrentProcessEnabled()
+                && DeviceSpoofManager.getCurrentProfile().simProfile.enabled;
     }
 
     @ProxyMethod("getCellLocation")
     public static class GetCellLocation extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "getCellLocation");
-            if (BLocationManager.isFakeLocationEnable()) {
-                BCell cell = BLocationManager.get().getCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                if (cell != null) {
-                    
-                    return null;
-                }
-            }
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (hasVirtualCellView()) return null;
             return method.invoke(who, args);
         }
     }
 
     @ProxyMethod("getAllCellInfo")
     public static class GetAllCellInfo extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (BLocationManager.isFakeLocationEnable()) {
-                List<BCell> cell = BLocationManager.get().getAllCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                
-                return cell;
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (hasVirtualCellView()) {
+                if (!method.getReturnType().isInstance(Collections.emptyList())) {
+                    throw new UnsupportedOperationException("Unsupported telephony cell-list return type");
+                }
+                return Collections.emptyList();
             }
-            try {
-                return method.invoke(who, args);
-            } catch (Throwable e) {
-                return null;
-            }
-        }
-    }
-
-    @ProxyMethod("getNetworkOperator")
-    public static class GetNetworkOperator extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "getNetworkOperator");
             return method.invoke(who, args);
-        }
-    }
-
-    @ProxyMethod("getNetworkTypeForSubscriber")
-    public static class GetNetworkTypeForSubscriber extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            try {
-                return method.invoke(who, args);
-            } catch (Throwable e) {
-                return 0;
-            }
         }
     }
 
     @ProxyMethod("getNeighboringCellInfo")
     public static class GetNeighboringCellInfo extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "getNeighboringCellInfo");
-            if (BLocationManager.isFakeLocationEnable()) {
-                List<BCell> cell = BLocationManager.get().getNeighboringCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                
-                return null;
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (hasVirtualCellView()) {
+                if (!method.getReturnType().isInstance(Collections.emptyList())) {
+                    throw new UnsupportedOperationException("Unsupported neighboring-cell return type");
+                }
+                return Collections.emptyList();
             }
             return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethods({"requestCellInfoUpdate", "requestCellInfoUpdateWithWorkSource"})
+    public static class RequestCellInfoUpdate extends MethodHook {
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!hasVirtualCellView()) return method.invoke(who, args);
+            Class<?>[] parameters = method.getParameterTypes();
+            boolean workSource = "requestCellInfoUpdateWithWorkSource".equals(method.getName());
+            if (method.getReturnType() != void.class || parameters.length != (workSource ? 5 : 4)
+                    || parameters[0] != int.class || !"android.telephony.ICellInfoCallback".equals(parameters[1].getName())
+                    || parameters[2] != String.class || parameters[3] != String.class
+                    || workSource && !"android.os.WorkSource".equals(parameters[4].getName())
+                    || args == null || args.length != parameters.length || !parameters[1].isInstance(args[1])) {
+                throw new UnsupportedOperationException("Unsupported virtual cell-info callback signature");
+            }
+            Method callback;
+            try { callback = parameters[1].getDeclaredMethod("onCellInfo", List.class); }
+            catch (NoSuchMethodException | SecurityException ordinaryFailure) {
+                callback = HiddenApiBypass.getDeclaredMethod(parameters[1], "onCellInfo", List.class);
+            }
+            callback.setAccessible(true);
+            callback.invoke(args[1], Collections.emptyList());
+            return null;
         }
     }
 }

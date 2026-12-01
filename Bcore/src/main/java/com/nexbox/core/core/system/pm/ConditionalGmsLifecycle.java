@@ -166,6 +166,19 @@ final class ConditionalGmsLifecycle {
         receipt.data.putParcelableArrayList(reset ? "clearedComponents" : "removedComponents", completed);
         receipt.data.putParcelableArrayList("failedComponents", failed);
         boolean accountGuard = false;
+        Map<String, String> preflightComponents;
+        synchronized (backend.lifecycleLock()) {
+            Map<String, String> inventory = backend.requireInventory(userId, generation, token);
+            preflightComponents = environment(inventory);
+            requireComponents(preflightComponents, expected);
+        }
+        receipt.begin("preflight_stop_components");
+        receipt.data.putBoolean("stopRequested", true);
+        boolean preflightStopped = backend.stop(
+                new ArrayList<>(preflightComponents.keySet()), userId, generation);
+        receipt.data.putBoolean("stopConfirmed", preflightStopped);
+        if (!preflightStopped) return receipt.failure("stop_unconfirmed");
+        receipt.confirmed("componentsStoppedBeforeMutation");
         synchronized (backend.lifecycleLock()) {
             try {
                 Map<String, String> inventory = backend.requireInventory(userId, generation, token);

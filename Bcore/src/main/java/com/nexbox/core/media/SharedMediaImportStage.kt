@@ -79,10 +79,11 @@ class SharedMediaImportStage private constructor(
     @Throws(IOException::class)
     fun publish(target: File) {
         verifyReady()
-        if (file.parentFile != target.parentFile || SharedMediaFiles.requireInside(root, target) != target) {
+        val destination = canonicalDestination(target)
+        if (file.parentFile != destination.parentFile) {
             throw IOException("Media publication directory changed")
         }
-        NativeCore.publishMediaFile(file.path, target.path)
+        NativeCore.publishMediaFile(file.path, destination.path)
     }
 
     /** An index failure must not delete a name subsequently replaced or modified by another writer. */
@@ -97,15 +98,16 @@ class SharedMediaImportStage private constructor(
     }
 
     private fun requireOwned(target: File, expected: Identity, checkVersion: Boolean) {
-        if (SharedMediaFiles.requireInside(root, target) != target) throw IOException("Media directory changed")
-        val actual = readIdentity(target)
+        val ownedTarget = canonicalDestination(target)
+        val actual = readIdentity(ownedTarget)
         if (!expected.sameFile(actual) || (checkVersion && !expected.sameVersion(actual))) {
             throw IOException("Pending media copy was replaced or modified")
         }
     }
 
     private fun removeOwned(target: File, expected: Identity, checkVersion: Boolean) {
-        val actual = try { readIdentity(target) }
+        val ownedTarget = canonicalDestination(target)
+        val actual = try { readIdentity(ownedTarget) }
         catch (failure: IOException) {
             if ((failure.cause as? ErrnoException)?.errno == OsConstants.ENOENT) return
             throw failure
@@ -113,8 +115,23 @@ class SharedMediaImportStage private constructor(
         if (!expected.sameFile(actual) || (checkVersion && !expected.sameVersion(actual))) {
             throw IOException("Refusing to remove media changed by another writer")
         }
-        requireOwned(target, expected, checkVersion)
-        if (!target.delete()) throw IOException("Could not remove the pending media copy")
+        requireOwned(ownedTarget, expected, checkVersion)
+        if (!ownedTarget.delete()) throw IOException("Could not remove the pending media copy")
+    }
+
+    private fun canonicalDestination(target: File): File {
+        val parent = target.parentFile ?: throw IOException("Media target has no parent directory")
+        val canonicalParent = SharedMediaFiles.requireInside(root, parent)
+        val name = target.name
+        if (name.isEmpty() || name == "." || name == "..") {
+            throw IOException("Media target has no filename")
+        }
+        val destination = File(canonicalParent, name).canonicalFile
+        if (destination.parentFile != canonicalParent
+                || SharedMediaFiles.requireInside(root, destination) != destination) {
+            throw IOException("Media target changed its canonical parent")
+        }
+        return destination
     }
 
     private class Identity(stat: StructStat) {

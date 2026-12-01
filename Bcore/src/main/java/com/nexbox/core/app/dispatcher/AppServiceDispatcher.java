@@ -261,6 +261,7 @@ public class AppServiceDispatcher {
         if (current == null || record.mServiceIntent == null || record.mServiceInfo == null
                 || record.mToken == null || record.mProcessToken == null
                 || !record.mProcessToken.equals(current.token) || record.mUserId != current.userId
+                || record.mUserGeneration != current.userGeneration
                 || !current.packageName.equals(record.mServiceInfo.packageName)) return false;
         String process = record.mServiceInfo.processName;
         if (process == null || process.isEmpty()) process = record.mServiceInfo.packageName;

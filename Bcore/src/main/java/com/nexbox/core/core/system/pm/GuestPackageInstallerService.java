@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -58,7 +59,12 @@ public final class GuestPackageInstallerService extends IBGuestPackageInstaller.
                 PackageUpdateStore.removeTree(session.root());
                 iterator.remove();
             }
-            callbacks.removeIf(item -> item.user == userId && (packageName == null || packageName.equals(item.owner)));
+            callbacks.removeIf(item -> {
+                boolean matches = item.user == userId
+                        && (packageName == null || packageName.equals(item.owner));
+                if (matches) item.invalidate();
+                return matches;
+            });
         } catch (IOException failure) { throw new IllegalStateException("Cannot clear installer owner state", failure); }
     }
 
@@ -92,7 +98,13 @@ public final class GuestPackageInstallerService extends IBGuestPackageInstaller.
                         throw new IllegalArgumentException("Inherit sessions require a target package");
                     }
                     if (!session.files().mkdirs()) throw new IOException("Cannot create session storage");
-                    session.save();
+                    try {
+                        session.save();
+                    } catch (IOException failure) {
+                        try { PackageUpdateStore.removeTree(session.root()); }
+                        catch (IOException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+                        throw failure;
+                    }
                     sessions.put(session.id, session);
                     result.putInt("id", session.id);
                     event(session, "onSessionCreated", session.id);
@@ -107,7 +119,12 @@ public final class GuestPackageInstallerService extends IBGuestPackageInstaller.
                 if ("register".equals(operation) || "unregister".equals(operation)) {
                     IBinder binder = args.getBinder("callback");
                     if (binder == null) throw new IllegalArgumentException("Missing installer callback");
-                    callbacks.removeIf(item -> !item.binder.isBinderAlive() || (item.binder.equals(binder) && item.ownedBy(owner)));
+                    callbacks.removeIf(item -> {
+                        boolean remove = !item.binder.isBinderAlive()
+                                || (item.binder.equals(binder) && item.ownedBy(owner));
+                        if (remove) item.invalidate();
+                        return remove;
+                    });
                     if ("register".equals(operation)) {
                         if (callbacks.size() >= 64) throw new IllegalStateException("Too many installer callbacks");
                         callbacks.add(new Callback(owner, binder));
@@ -131,20 +148,18 @@ public final class GuestPackageInstallerService extends IBGuestPackageInstaller.
                         if (!writer.awaitClosed(closeDeadline)) throw new IllegalStateException("APK write stream is still open");
                         if (writer.failed) throw new IllegalStateException("APK write failed");
                     }
-                    session.sealed = true;
-                    session.committed = true;
-                    session.save();
-                    COMMITS.execute(() -> commit(session, receiver));
+                    dispatchCommit(session, Session::save,
+                            () -> COMMITS.execute(() -> commit(session, receiver)));
                     return result;
                 }
                 if ("abandon".equals(operation)) {
                     session.mutable();
-                    for (SessionFileBridge writer : session.writers.values()) writer.cancel();
-                    session.sealed = true;
-                    session.status = PackageInstaller.STATUS_FAILURE_ABORTED;
-                    session.save();
-                    PackageUpdateStore.removeTree(session.files());
-                    event(session, "onSessionFinished", id, false);
+                    abandonSession(session, PackageInstaller.STATUS_FAILURE_ABORTED, Session::save,
+                            () -> {
+                                for (SessionFileBridge writer : session.writers.values()) writer.cancel();
+                            },
+                            () -> PackageUpdateStore.removeTree(session.files()),
+                            () -> event(session, "onSessionFinished", id, false));
                     return result;
                 }
                 if ("open".equals(operation) || "close".equals(operation)) {
@@ -414,18 +429,44 @@ public final class GuestPackageInstallerService extends IBGuestPackageInstaller.
 
     private void event(Session session, String method, Object... args) {
         ArrayList<Callback> targets = new ArrayList<>();
-        callbacks.removeIf(callback -> !callback.binder.isBinderAlive());
+        callbacks.removeIf(callback -> {
+            boolean dead = !callback.binder.isBinderAlive();
+            if (dead) callback.invalidate();
+            return dead;
+        });
         for (Callback callback : callbacks) if (callback.matches(session)) targets.add(callback);
         EVENTS.execute(() -> {
             for (Callback callback : targets) {
+                if (!isCurrentDelivery(callback, session)) continue;
                 try {
                     Class<?> stub = Class.forName("android.content.pm.IPackageInstallerCallback$Stub");
                     Object remote = stub.getMethod("asInterface", IBinder.class).invoke(null, callback.binder);
                     Class<?> contract = Class.forName("android.content.pm.IPackageInstallerCallback");
-                    for (Method item : contract.getMethods()) if (item.getName().equals(method)) { item.invoke(remote, args); break; }
+                    for (Method item : contract.getMethods()) {
+                        if (item.getName().equals(method)) {
+                            if (callback.isActive()) item.invoke(remote, args);
+                            break;
+                        }
+                    }
                 } catch (Throwable failure) { Slog.w("GuestPackageInstaller", "Installer callback unavailable"); }
             }
         });
+    }
+
+    private boolean isCurrentDelivery(Callback callback, Session eventSession) {
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            Session current = sessions.get(eventSession.id);
+            BUserInfo user = BUserManagerService.get().getUserInfo(eventSession.user);
+            return InstallerEventDeliveryPolicy.isCurrent(
+                    callbacks.contains(callback),
+                    callback.isActive(),
+                    callback.binder.isBinderAlive(),
+                    current == eventSession,
+                    !eventSession.cancelled,
+                    callback.matches(eventSession),
+                    user != null && user.createTime == eventSession.generation,
+                    installed(eventSession.owner, eventSession.user));
+        }
     }
 
     private static Object field(Object target, String name, Object absent) throws Exception {
@@ -438,14 +479,69 @@ public final class GuestPackageInstallerService extends IBGuestPackageInstaller.
         catch (NoSuchFieldException missing) { /* Newer diagnostic fields are absent on older Android releases. */ }
     }
 
+    static void dispatchCommit(Session session, SessionSaver saveIntent, Runnable schedule) throws IOException {
+        boolean previousSealed = session.sealed;
+        boolean previousCommitted = session.committed;
+        session.sealed = true;
+        session.committed = true;
+        try {
+            saveIntent.save(session);
+        } catch (IOException | RuntimeException | Error failure) {
+            session.sealed = previousSealed;
+            session.committed = previousCommitted;
+            throw failure;
+        }
+        try {
+            schedule.run();
+        } catch (RuntimeException | Error failure) {
+            session.sealed = previousSealed;
+            session.committed = previousCommitted;
+            try { saveIntent.save(session); }
+            catch (Throwable rollbackFailure) { failure.addSuppressed(rollbackFailure); }
+            throw failure;
+        }
+    }
+
+    interface SessionSaver {
+        void save(Session session) throws IOException;
+    }
+
+    static void abandonSession(Session session, int abortedStatus, SessionSaver saveState,
+            SessionAction cancelWriters, SessionAction removeFiles, SessionAction finishEvent) throws IOException {
+        boolean previousSealed = session.sealed;
+        boolean previousActive = session.active;
+        int previousStatus = session.status;
+        session.sealed = true;
+        session.active = false;
+        session.status = abortedStatus;
+        try {
+            saveState.save(session);
+        } catch (IOException | RuntimeException | Error failure) {
+            session.sealed = previousSealed;
+            session.active = previousActive;
+            session.status = previousStatus;
+            throw failure;
+        }
+        cancelWriters.run();
+        removeFiles.run();
+        finishEvent.run();
+    }
+
+    interface SessionAction {
+        void run() throws IOException;
+    }
+
     private static final class Callback {
         final String owner; final int user; final long generation; final IBinder binder;
+        private volatile boolean active = true;
         Callback(ProcessRecord record, IBinder binder) { owner = record.getPackageName(); user = record.userId; generation = record.userGeneration; this.binder = binder; }
         boolean ownedBy(ProcessRecord record) { return user == record.userId && generation == record.userGeneration && owner.equals(record.getPackageName()); }
         boolean matches(Session session) { return user == session.user && generation == session.generation && owner.equals(session.owner); }
+        boolean isActive() { return active; }
+        void invalidate() { active = false; }
     }
 
-    private static final class Session {
+    static final class Session {
         int id, user, mode, openCount, status = -1;
         long generation, created, lastProgressEvent, requiredVersion = -1;
         String owner, target, committedCodePath;
@@ -497,8 +593,21 @@ public final class GuestPackageInstallerService extends IBGuestPackageInstaller.
             bundle.putStringArrayList("removed", removed);
             AtomicFile state = new AtomicFile(new File(root(), "state"));
             Parcel parcel = Parcel.obtain(); FileOutputStream output = null;
-            try { parcel.writeBundle(bundle); output = state.startWrite(); output.write(parcel.marshall()); state.finishWrite(output); }
-            catch (IOException failure) { state.failWrite(output); throw failure; }
+            try {
+                parcel.writeBundle(bundle);
+                byte[] expected = parcel.marshall();
+                output = state.startWrite();
+                output.write(expected);
+                output.getFD().sync();
+                state.finishWrite(output);
+                output = null;
+                if (!Arrays.equals(expected, state.readFully())) {
+                    throw new IOException("Installer session state read-back mismatch");
+                }
+            } catch (IOException failure) {
+                if (output != null) state.failWrite(output);
+                throw failure;
+            }
             finally { parcel.recycle(); }
         }
         static Session restore(Bundle bundle) throws IOException {

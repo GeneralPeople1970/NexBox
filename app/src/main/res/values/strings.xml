@@ -49,12 +49,9 @@
     <string name="app_shortcut">Create Shortcut</string>
     <string name="try_add_shortcut">Shortcut requested</string>
     <string name="add_shortcut_fail_msg">If addition fails, please grant "create desktop shortcut" permission to NexBox in system settings.</string>
-    <string name="install_success">Installed Successfully</string>
     <string name="install_fail">Installation failed</string>
     <string name="apk_install_share_label">Clone to NexBox</string>
     <string name="apk_install_import_empty">No APK was shared to NexBox</string>
-    <string name="uninstall_success">Uninstalled Successfully</string>
-    <string name="uninstall_fail">Uninstall failed</string>
     <string name="uninstall_app_hint">Uninstall %s? Its app data will be deleted.</string>
     <string name="clear_success">App data cleared</string>
     <string name="start_fail">Launch failed</string>
@@ -75,7 +72,6 @@
     <string name="disable_gms_hint">Clear the current Google services environment? Its data will be erased.</string>
     <string name="wipe_gms">Reset</string>
     <string name="wipe_gms_hint">Stops Google services in this group and clears its Google accounts, sign-in tokens, and related component data.\n\nThe group, installed apps, and other app data are kept. Accounts on your device are not affected. Sign in again inside NexBox after resetting.</string>
-    <string name="gms_reset_success">Google environment reset</string>
     <string name="gms_reset_failed">Reset incomplete. Some data may already be cleared.</string>
     <string name="about_title">About</string>
 

@@ -74,6 +74,10 @@ public class BLocation implements Parcelable {
         return location;
     }
 
+    public BLocation withMotion(double latitude, double longitude, float speed, float bearing) {
+        return createValue(latitude, longitude, mAltitude, speed, bearing, mAccuracy);
+    }
+
     public BLocation(Parcel in) {
         this.mLatitude = in.readDouble();
         this.mLongitude = in.readDouble();
@@ -117,7 +121,9 @@ public class BLocation implements Parcelable {
         location.setLongitude(mLongitude);
         location.setSpeed(mSpeed);
         location.setBearing(mBearing);
-        location.setAccuracy(40f);
+        location.setAccuracy(mAccuracy > 0 && Float.isFinite(mAccuracy) ? mAccuracy : 40f);
+        location.setAltitude(mAltitude);
+        location.setElapsedRealtimeNanos(android.os.SystemClock.elapsedRealtimeNanos());
         location.setTime(System.currentTimeMillis());
         Bundle extraBundle = new Bundle();
         

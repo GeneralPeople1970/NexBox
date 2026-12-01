@@ -23,8 +23,6 @@ import com.nexbox.core.fake.service.IClipboardStub;
 import com.nexbox.core.fake.service.ICredentialManagerProxy;
 import com.nexbox.core.fake.service.ISensitiveContentProtectionManagerProxy;
 import com.nexbox.core.fake.service.IConnectivityManagerProxy;
-import com.nexbox.core.fake.service.IDnsResolverProxy;
-import com.nexbox.core.fake.service.IContextHubServiceProxy;
 import com.nexbox.core.fake.service.IDeviceIdentifiersPolicyProxy;
 import com.nexbox.core.fake.service.IDevicePolicyManagerProxy;
 import com.nexbox.core.fake.service.IDisplayManagerProxy;
@@ -36,11 +34,11 @@ import com.nexbox.core.fake.service.ILocaleManagerProxy;
 import com.nexbox.core.fake.service.ILocationManagerProxy;
 import com.nexbox.core.fake.service.IMediaRouterServiceProxy;
 import com.nexbox.core.fake.service.IMediaSessionManagerProxy;
+import com.nexbox.core.fake.service.IMediaCommunicationManagerProxy;
 import com.nexbox.core.fake.service.IAudioServiceProxy;
 import com.nexbox.core.fake.service.ISensorPrivacyManagerProxy;
 import com.nexbox.core.fake.service.ContentResolverProxy;
 import com.nexbox.core.fake.service.IMiuiSecurityManagerProxy;
-import com.nexbox.core.fake.service.AudioPermissionProxy;
 
 import com.nexbox.core.fake.service.INetworkManagementServiceProxy;
 import com.nexbox.core.fake.service.INotificationManagerProxy;
@@ -65,6 +63,7 @@ import com.nexbox.core.fake.service.IVpnManagerProxy;
 import com.nexbox.core.fake.service.IWifiManagerProxy;
 import com.nexbox.core.fake.service.IWifiScannerProxy;
 import com.nexbox.core.fake.service.IWindowManagerProxy;
+import com.nexbox.core.fake.service.IWallpaperManagerProxy;
 import com.nexbox.core.fake.service.context.ContentServiceStub;
 import com.nexbox.core.fake.service.context.RestrictionsManagerStub;
 import com.nexbox.core.fake.service.libcore.OsStub;
@@ -72,6 +71,12 @@ import com.nexbox.core.utils.Slog;
 import com.nexbox.core.fake.service.StatsManagerAvailabilityHook;
 import com.nexbox.core.fake.service.SystemTextServicesHook;
 import com.nexbox.core.fake.service.ISafetyCenterManagerProxy;
+import com.nexbox.core.fake.service.ISupervisionManagerProxy;
+import com.nexbox.core.fake.service.IPermissionCheckerProxy;
+import com.nexbox.core.fake.service.CameraServiceProxy;
+import com.nexbox.core.fake.service.GuestCameraCapabilityGate;
+import com.nexbox.core.fake.service.IAuthServiceProxy;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 
 
 
@@ -89,6 +94,9 @@ public class HookManager {
     public void init() {
         if (NexBoxCore.get().isGuestProcess() || NexBoxCore.get().isServerProcess()) {
             if (NexBoxCore.get().isGuestProcess()) {
+                addInjector(new IPermissionCheckerProxy());
+                addInjector(new IAuthServiceProxy());
+                addInjector(new IWallpaperManagerProxy());
                 addInjector(new StatsManagerAvailabilityHook());
                 addInjector(new SystemTextServicesHook());
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -97,12 +105,28 @@ public class HookManager {
                 if (android.os.Build.VERSION.SDK_INT >= 33) {
                     addInjector(new ISafetyCenterManagerProxy());
                 }
+                if (android.os.Build.VERSION.SDK_INT >= 35) {
+                    addInjector(new ISupervisionManagerProxy());
+                }
             }
             addInjector(new IDisplayManagerProxy());
             addInjector(new OsStub());
             addInjector(new IActivityManagerProxy());
             addInjector(new IPackageManagerProxy());
             addInjector(new ITelephonyManagerProxy());
+            if (NexBoxCore.get().isGuestProcess()) {
+                try {
+                    addInjector(new CameraServiceProxy());
+                } catch (RuntimeException | LinkageError failure) {
+                    GuestCameraCapabilityGate.setCameraServiceAvailable(false);
+                    ServiceContractDiagnostics.record(
+                            "Camera", "CameraManagerGlobal", "unavailable",
+                            "proxy_construction_failed");
+                    Slog.w(TAG,
+                            "Guest camera service is unavailable; continuing remaining guest hooks",
+                            failure);
+                }
+            }
             addInjector(new HCallbackProxy());
             addInjector(new IAppOpsManagerProxy());
             addInjector(new INotificationManagerProxy());
@@ -117,11 +141,13 @@ public class HookManager {
             addInjector(new IUserManagerProxy());
             addInjector(new RestrictionsManagerStub());
             addInjector(new IMediaSessionManagerProxy());
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                addInjector(new IMediaCommunicationManagerProxy());
+            }
             addInjector(new IAudioServiceProxy());
             addInjector(new ISensorPrivacyManagerProxy());
             addInjector(new ContentResolverProxy());
             addInjector(new IMiuiSecurityManagerProxy());
-            addInjector(new AudioPermissionProxy());
             addInjector(new ILocationManagerProxy());
             addInjector(new IStorageManagerProxy());
             addInjector(new ILauncherAppsProxy());
@@ -132,8 +158,6 @@ public class HookManager {
             addInjector(new IDevicePolicyManagerProxy());
             addInjector(new IAccountManagerProxy());
             addInjector(new IConnectivityManagerProxy());
-            addInjector(new IDnsResolverProxy());
-
             if (android.os.Build.VERSION.SDK_INT >= 34) {
                 addInjector(new ICredentialManagerProxy());
             }
@@ -142,7 +166,6 @@ public class HookManager {
             addInjector(new IPhoneSubInfoProxy());
             addInjector(new IMediaRouterServiceProxy());
             addInjector(new IPowerManagerProxy());
-            addInjector(new IContextHubServiceProxy());
             
             addInjector(new IVibratorServiceProxy());
             addInjector(new IPersistentDataBlockServiceProxy());
@@ -186,6 +209,60 @@ public class HookManager {
         }
     }
 
+    public void ensureGuestPermissionIsolationReady() {
+        if (!NexBoxCore.get().isGuestProcess()) return;
+        IInjectHook hook = mInjectors.get(IPermissionManagerProxy.class);
+        if (!(hook instanceof IPermissionManagerProxy)) {
+            throw new IllegalStateException("Guest PermissionManager proxy is unavailable");
+        }
+        IPermissionManagerProxy permissionProxy = (IPermissionManagerProxy) hook;
+        if (!permissionProxy.hasInstalledProxy() || permissionProxy.isBadEnv()) {
+            permissionProxy.injectHook();
+        }
+        if (!permissionProxy.hasInstalledProxy() || permissionProxy.isBadEnv()) {
+            throw new IllegalStateException("Guest PermissionManager proxy is not ready");
+        }
+        permissionProxy.ensureGuestPermissionCacheIsolation();
+    }
+
+    public void ensureGuestPackageManagerReady() {
+        if (!NexBoxCore.get().isGuestProcess()) return;
+        IInjectHook hook = mInjectors.get(IPackageManagerProxy.class);
+        if (!(hook instanceof IPackageManagerProxy)) {
+            ServiceContractDiagnostics.record("PackageManager", "guestReadiness",
+                    "unavailable", "proxy_missing");
+            throw new IllegalStateException("Guest PackageManager proxy is unavailable");
+        }
+        IPackageManagerProxy packageProxy = (IPackageManagerProxy) hook;
+        try {
+            if (!packageProxy.hasInstalledProxy() || packageProxy.isBadEnv()) {
+                packageProxy.injectHook();
+            }
+            if (!packageProxy.hasInstalledProxy() || packageProxy.isBadEnv()) {
+                throw new IllegalStateException("Guest PackageManager proxy is not ready");
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            ServiceContractDiagnostics.record("PackageManager", "guestReadiness",
+                    "unavailable", "proxy_not_ready");
+            throw failure;
+        }
+    }
+
+    public void ensureGuestActivityManagerReady() {
+        if (!NexBoxCore.get().isGuestProcess()) return;
+        IInjectHook hook = mInjectors.get(IActivityManagerProxy.class);
+        if (!(hook instanceof IActivityManagerProxy)) {
+            throw new IllegalStateException("Guest ActivityManager proxy is unavailable");
+        }
+        IActivityManagerProxy activityProxy = (IActivityManagerProxy) hook;
+        if (!activityProxy.hasGuestProxyInfrastructureReady()) {
+            activityProxy.injectHook();
+        }
+        if (!activityProxy.hasGuestProxyInfrastructureReady()) {
+            throw new IllegalStateException("Guest ActivityManager proxy infrastructure is not ready");
+        }
+    }
+
     public void checkAll() {
         for (Class<?> aClass : mInjectors.keySet()) {
             IInjectHook iInjectHook = mInjectors.get(aClass);
@@ -205,10 +282,40 @@ public class HookManager {
             try {
                 Slog.d(TAG, "hook: " + value);
                 value.injectHook();
+                if (value instanceof CameraServiceProxy
+                        && !((CameraServiceProxy) value).isCameraManagerCacheReady()) {
+                    throw new IllegalStateException("Camera service isolation is unavailable");
+                }
+                if (value instanceof CameraServiceProxy) {
+                    GuestCameraCapabilityGate.setCameraServiceAvailable(true);
+                }
+                if (value instanceof ClassInvocationStub) {
+                    ClassInvocationStub stub = (ClassInvocationStub) value;
+                    Slog.i("HookContract", "action=inject hook=" + value.getClass().getSimpleName()
+                            + " state=" + stub.getInjectionState()
+                            + " registeredMethodNames=" + stub.getRegisteredMethodCount()
+                            + " signatureCoverage=not_validated");
+                }
                 if (value instanceof IAccountManagerProxy && value.isBadEnv()) {
                     throw new IllegalStateException("Account service isolation is not active");
                 }
+            } catch (LinkageError e) {
+                if (value instanceof CameraServiceProxy) {
+                    GuestCameraCapabilityGate.setCameraServiceAvailable(false);
+                    ServiceContractDiagnostics.record(
+                            "Camera", "CameraManagerGlobal", "unavailable", "proxy_install_failed");
+                    Slog.w(TAG, "Guest camera isolation unavailable; continuing remaining guest hooks", e);
+                    continue;
+                }
+                throw e;
             } catch (Exception e) {
+                if (value instanceof CameraServiceProxy) {
+                    GuestCameraCapabilityGate.setCameraServiceAvailable(false);
+                    ServiceContractDiagnostics.record(
+                            "Camera", "CameraManagerGlobal", "unavailable", "proxy_install_failed");
+                    Slog.w(TAG, "Guest camera isolation unavailable; continuing remaining guest hooks", e);
+                    continue;
+                }
                 if (value instanceof IAccountManagerProxy) {
                     throw new IllegalStateException("Cannot install the virtual account service", e);
                 }
@@ -216,6 +323,19 @@ public class HookManager {
                 
                 handleHookError(value, e);
             }
+        }
+    }
+
+    public boolean isGuestCameraServiceProxyReady() {
+        IInjectHook hook = mInjectors.get(CameraServiceProxy.class);
+        try {
+            return hook instanceof CameraServiceProxy
+                    && ((CameraServiceProxy) hook).isCameraManagerCacheReady()
+                    && !hook.isBadEnv();
+        } catch (RuntimeException | LinkageError failure) {
+            ServiceContractDiagnostics.record("Camera", "CameraManagerGlobal", "unavailable",
+                    "proxy_readiness_check_failed");
+            return false;
         }
     }
 
@@ -262,10 +382,21 @@ public class HookManager {
                 Slog.w(TAG, "Critical hook missing: " + hookClass.getSimpleName());
                 return false;
             }
-            if (hookClass == IAccountManagerProxy.class && hook.isBadEnv()) return false;
+            if (hook instanceof ClassInvocationStub && !((ClassInvocationStub) hook).hasInstalledProxy()) {
+                Slog.w("HookContract", "action=criticalReadiness hook=" + hookClass.getSimpleName()
+                        + " state=" + ((ClassInvocationStub) hook).getInjectionState());
+                return false;
+            }
+            try {
+                if (hook.isBadEnv()) return false;
+            } catch (RuntimeException failure) {
+                Slog.w("HookContract", "action=criticalReadiness hook=" + hookClass.getSimpleName()
+                        + " state=check_failed reason=" + failure.getClass().getSimpleName());
+                return false;
+            }
         }
         
-        Slog.d(TAG, "All critical hooks are installed");
+        Slog.d("HookContract", "action=criticalReadiness state=injected signatureCoverage=not_validated");
         return true;
     }
 

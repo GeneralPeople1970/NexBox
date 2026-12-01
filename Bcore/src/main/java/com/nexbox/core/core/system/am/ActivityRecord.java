@@ -24,6 +24,7 @@ public class ActivityRecord extends Binder {
     public long userGeneration;
     public final String activityIdentity = "nexbox-activity:" + UUID.randomUUID();
     public boolean finished;
+    public boolean resumed;
     public ProcessRecord processRecord;
 
     public static ActivityRecord create(Intent intent, ActivityInfo info, IBinder resultTo, int userId) {

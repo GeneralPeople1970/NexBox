@@ -4,6 +4,7 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 
 import androidx.annotation.NonNull;
@@ -11,6 +12,7 @@ import androidx.annotation.Nullable;
 
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.fake.frameworks.BActivityManager;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.utils.compat.BundleCompat;
 
@@ -28,10 +30,14 @@ public class ProxyContentProvider extends ContentProvider {
     @Nullable
     @Override
     public Bundle call(@NonNull String method, @Nullable String arg, @Nullable Bundle extras) {
-        if (method.equals(METHOD_INIT_PROCESS)) {
-            assert extras != null;
-            extras.setClassLoader(AppConfig.class.getClassLoader());
-            AppConfig appConfig = BundleCompat.getParcelable(extras, AppConfig.KEY, AppConfig.class);
+        if (METHOD_INIT_PROCESS.equals(method)) {
+            int originPid = Binder.getCallingPid();
+            int originUid = Binder.getCallingUid();
+            AppConfig appConfig = BActivityManager.get().authorizePendingProviderInit(
+                    arg, originPid, originUid);
+            if (appConfig == null) {
+                throw new SecurityException("Provider initialization was not authorized");
+            }
             NexBoxCore.currentActivityThread().initProcess(appConfig);
 
             Bundle bundle = new Bundle();

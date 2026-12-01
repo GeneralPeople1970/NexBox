@@ -7,6 +7,8 @@ import java.util.Collections;
 import java.util.List;
 
 import android.os.Bundle;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.text.TextUtils;
 
 import black.android.os.BRIDeviceIdentifiersPolicyServiceStub;
@@ -44,6 +46,14 @@ public class IDeviceIdentifiersPolicyProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        boolean guestProcess = NexBoxCore.get().isGuestProcess();
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && DeviceIdentifiersRawIpcPolicy.exposeWrapperBinder(guestProcess)) {
+            return this;
+        }
+        if (!guestProcess) {
+            return super.invoke(proxy, method, args);
+        }
         try {
             rewriteCallingPackage(args);
             return super.invoke(proxy, method, args);
@@ -61,6 +71,16 @@ public class IDeviceIdentifiersPolicyProxy extends BinderInvocationStub {
             }
             throw e;
         }
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (DeviceIdentifiersRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "DeviceIdentifiers", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest device identifier transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     private static void rewriteCallingPackage(Object[] args) {

@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.compose.rememberNavController
 import com.nexbox.app.R
 import com.nexbox.app.data.CloneTarget
+import com.nexbox.app.data.UserIdentityResolver
 import com.nexbox.app.data.XpModuleDataSource
 import com.nexbox.app.data.XpModuleRepository
 import com.nexbox.app.ui.components.*
@@ -43,10 +44,16 @@ import kotlinx.coroutines.withContext
 import com.nexbox.core.utils.ConfigurationStopException
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Installed modules -> per-user app switches. userId only prefers a module-management copy. */
+/** Installed modules -> per-user app switches; an optional route target binds scoped entries. */
 @Composable
-fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModuleDataSource? = null) {
+fun XpModulesScreen(preferredUserId: Int? = null, expectedGeneration: Long? = null,
+                    onBack: () -> Unit = {},
+                    repository: XpModuleDataSource? = null) {
     val repo = remember(repository) { repository ?: XpModuleRepository() }
+    val routeTarget = remember(preferredUserId, expectedGeneration) {
+        if (preferredUserId != null && expectedGeneration != null && expectedGeneration > 0L)
+            CloneTarget(preferredUserId, expectedGeneration) else null
+    }
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val refreshLifecycle = rememberPageRefreshLifecycle()
@@ -72,7 +79,10 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
     val scopeListState = key(selectedPackage) { rememberLazyListState() }
 
     suspend fun load(): Map<Int, XpModuleRepository.Snapshot> = withContext(Dispatchers.IO) {
-        repo.loadProfiles(includeTargets = selectedPackage != null)
+        routeTarget?.let { UserIdentityResolver.validateTarget(it) }
+        repo.loadProfiles(includeTargets = selectedPackage != null).also {
+            routeTarget?.let { target -> UserIdentityResolver.validateTarget(target) }
+        }
     }
 
     fun canHandleInput() = active.get() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
@@ -83,7 +93,10 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
         updatingKey = key
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { block() }
+                withContext(Dispatchers.IO) {
+                    routeTarget?.let { UserIdentityResolver.validateTarget(it) }
+                    block()
+                }
                 profiles = load()
                 loadFailed = false
                 after?.invoke()
@@ -144,12 +157,12 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
 
     // A settings entry is optional. Resolve only installed copies, preferring the current group;
     // never expose a launch button for modules without a management activity.
-    LaunchedEffect(repo, selectedPackage, displayedProfiles, userId) {
+    LaunchedEffect(repo, selectedPackage, displayedProfiles, preferredUserId) {
         val module = selectedModule
         configurationTarget = null
         configurationTarget = if (module == null) null else try {
             withContext(Dispatchers.IO) {
-                module.profiles.keys.sortedWith(compareBy<Int> { it != userId }.thenBy { it })
+                module.profiles.keys.sortedWith(compareBy<Int> { it != preferredUserId }.thenBy { it })
                     .map { id -> displayedProfiles.getValue(id).owner }
                     .firstOrNull { owner ->
                         currentCoroutineContext().ensureActive()
@@ -186,6 +199,7 @@ fun XpModulesScreen(userId: Int = 0, onBack: () -> Unit = {}, repository: XpModu
             try {
                 withContext(Dispatchers.IO) {
                     currentCoroutineContext().ensureActive()
+                    routeTarget?.let { UserIdentityResolver.validateTarget(it) }
                     repo.openConfiguration(modulePackage, owner)
                 }
             } catch (cancelled: CancellationException) {

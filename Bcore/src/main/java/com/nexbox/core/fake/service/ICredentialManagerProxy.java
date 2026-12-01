@@ -1,18 +1,17 @@
 package com.nexbox.core.fake.service;
 
 import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Collections;
-import java.util.List;
 
 import black.android.os.BRServiceManager;
 import com.nexbox.core.NexBoxCore;
+import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
-import com.nexbox.core.fake.hook.MethodHook;
-import com.nexbox.core.fake.hook.ProxyMethod;
 import com.nexbox.core.utils.Slog;
 
 public class ICredentialManagerProxy extends BinderInvocationStub {
@@ -53,155 +52,100 @@ public class ICredentialManagerProxy extends BinderInvocationStub {
         return binder != null && binder != this;
     }
 
-    @ProxyMethod("executeGetCredential")
-    public static class ExecuteGetCredential extends MethodHook {
-        private static final String PERM_MARKER = "CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS";
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (CredentialRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "CredentialManager", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest CredentialManager transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
+    }
 
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (who == null) {
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && CredentialRawIpcPolicy.exposeWrapperBinder(NexBoxCore.get().isGuestProcess())) {
+            return this;
+        }
+        if (!NexBoxCore.get().isGuestProcess() || method.getDeclaringClass() == Object.class) {
+            return super.invoke(proxy, method, args);
+        }
+
+        if (BActivityThread.getAppConfig() == null) {
+            ServiceContractDiagnostics.record("CredentialManager", method.getName(), "rejected",
+                    "guest_owner_not_bound");
+            throw new SecurityException("CredentialManager requires a bound guest");
+        }
+        VirtualUserQueries.current();
+
+        Class<?>[] parameterTypes = method.getParameterTypes();
+        String[] parameterTypeNames = new String[parameterTypes.length];
+        for (int index = 0; index < parameterTypes.length; index++) {
+            parameterTypeNames[index] = parameterTypes[index].getName();
+        }
+        CredentialCallPolicy.Decision decision = CredentialCallPolicy.resolveGuestOperation(
+                method.getName(), method.getReturnType().getName(), parameterTypeNames);
+        ServiceContractDiagnostics.record("CredentialManager", method.getName(),
+                decision.action == CredentialCallPolicy.Action.RETURN_FALSE
+                        || decision.action == CredentialCallPolicy.Action.RETURN_EMPTY_LIST
+                        ? "unavailable" : "rejected",
+                decision.reason);
+
+        switch (decision.action) {
+            case CALLBACK_ERROR:
+                sendCredentialError(method, args, decision);
                 return defaultReturnValue(method);
+            case RETURN_EMPTY_LIST:
+                return Collections.emptyList();
+            case RETURN_FALSE:
+                return false;
+            case REJECT:
+                throw new SecurityException("Guest CredentialManager backend is unavailable");
+            case UNSUPPORTED_SIGNATURE:
+            default:
+                throw new UnsupportedOperationException("Unsupported guest CredentialManager signature");
+        }
+    }
+
+    private static void sendCredentialError(
+            Method method, Object[] args, CredentialCallPolicy.Decision decision) throws Throwable {
+        if (args == null || decision.callbackIndex < 0 || decision.callbackIndex >= args.length
+                || decision.callbackIndex >= method.getParameterTypes().length) {
+            throw new IllegalArgumentException("CredentialManager callback is unavailable");
+        }
+        Object callback = args[decision.callbackIndex];
+        if (callback == null) {
+            throw new IllegalArgumentException("CredentialManager callback is null");
+        }
+        try {
+            Class<?> callbackType = method.getParameterTypes()[decision.callbackIndex];
+            if (!decision.callbackInterface.equals(callbackType.getName())
+                    || !callbackType.isInstance(callback)) {
+                throw new IllegalArgumentException("CredentialManager callback type is invalid");
             }
-
-            sanitizeArgs(args);
-
-            try {
-                return method.invoke(who, args);
-            } catch (InvocationTargetException ite) {
-                Throwable cause = ite.getTargetException();
-                if (isAllowedProvidersSecurityException(cause)) {
-                    Slog.w(TAG, "Swallowing CredentialManager SecurityException (" + PERM_MARKER + ") to prevent app crash");
-
-                    Object callback = findGetCredentialCallback(args);
-                    if (callback != null) {
-                        trySendCallbackError(callback, String.valueOf(cause.getMessage()));
-                    }
-
-                    return defaultReturnValue(method);
-                }
-                throw cause;
-            }
+            Method onError = callbackType.getMethod("onError", String.class, String.class);
+            onError.invoke(callback, decision.errorType, "Guest credential backend is unavailable");
+        } catch (InvocationTargetException failure) {
+            Throwable cause = failure.getCause();
+            throw cause == null ? failure : cause;
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("CredentialManager error callback is unavailable", failure);
         }
+    }
 
-        private static boolean isAllowedProvidersSecurityException(Throwable t) {
-            if (!(t instanceof SecurityException)) return false;
-            String msg = t.getMessage();
-            return msg != null && msg.contains(PERM_MARKER);
-        }
-
-        private static void sanitizeArgs(Object[] args) {
-            if (args == null) return;
-
-            for (int i = 0; i < args.length; i++) {
-                Object arg = args[i];
-                if (arg == null) continue;
-
-                if (arg instanceof String) {
-                    String pkg = (String) arg;
-                    if (pkg != null && !pkg.equals(NexBoxCore.getHostPkg()) && looksLikePackageName(pkg)) {
-                        args[i] = NexBoxCore.getHostPkg();
-                    }
-                    continue;
-                }
-
-                if (arg instanceof List) {
-                    List<?> list = (List<?>) arg;
-                    if (!list.isEmpty() && looksLikePackageNameList(list)) {
-                        args[i] = Collections.emptyList();
-                    }
-                    continue;
-                }
-
-                String className = arg.getClass().getName();
-                if (className.startsWith("android.credentials.") && className.contains("GetCredentialRequest")) {
-                    clearAllowedProvidersFields(arg);
-                }
-            }
-        }
-
-        private static boolean looksLikePackageName(String s) {
-            return s.indexOf('.') > 0 && s.indexOf(' ') < 0;
-        }
-
-        private static boolean looksLikePackageNameList(List<?> list) {
-            for (Object o : list) {
-                if (!(o instanceof String)) return false;
-                if (!looksLikePackageName((String) o)) return false;
-            }
-            return true;
-        }
-
-        private static void clearAllowedProvidersFields(Object request) {
-            Class<?> c = request.getClass();
-            while (c != null && c != Object.class) {
-                try {
-                    for (Field f : c.getDeclaredFields()) {
-                        String name = f.getName();
-                        if (name == null) continue;
-                        if (!name.toLowerCase().contains("allowed")) continue;
-                        if (!List.class.isAssignableFrom(f.getType())) continue;
-
-                        f.setAccessible(true);
-                        f.set(request, Collections.emptyList());
-                    }
-                } catch (Throwable ignored) {
-                }
-                c = c.getSuperclass();
-            }
-        }
-
-        private static Object findGetCredentialCallback(Object[] args) {
-            if (args == null) return null;
-            for (Object arg : args) {
-                if (arg == null) continue;
-                Class<?> c = arg.getClass();
-                for (Class<?> iface : c.getInterfaces()) {
-                    if (iface == null) continue;
-                    String name = iface.getName();
-                    if (name == null) continue;
-                    if (name.equals("android.credentials.IGetCredentialCallback")) {
-                        return arg;
-                    }
-                }
-                if (c.getName().contains("IGetCredentialCallback")) {
-                    return arg;
-                }
-            }
-            return null;
-        }
-
-        private static void trySendCallbackError(Object callback, String message) {
-            try {
-                for (Method m : callback.getClass().getMethods()) {
-                    if (!"onError".equals(m.getName())) continue;
-                    Class<?>[] pt = m.getParameterTypes();
-                    if (pt.length == 2 && pt[0] == String.class && pt[1] == String.class) {
-                        m.invoke(callback, "android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL", message);
-                        return;
-                    }
-                    if (pt.length == 2 && pt[0] == String.class && CharSequence.class.isAssignableFrom(pt[1])) {
-                        m.invoke(callback, "android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL", message);
-                        return;
-                    }
-                }
-            } catch (Throwable e) {
-                Slog.d(TAG, "Failed to report CredentialManager error to callback: " + e.getMessage());
-            }
-        }
-
-        private static Object defaultReturnValue(Method method) {
-            Class<?> rt = method.getReturnType();
-            if (rt == void.class) return null;
-            if (!rt.isPrimitive()) return null;
-            if (rt == boolean.class) return false;
-            if (rt == byte.class) return (byte) 0;
-            if (rt == short.class) return (short) 0;
-            if (rt == int.class) return 0;
-            if (rt == long.class) return 0L;
-            if (rt == float.class) return 0f;
-            if (rt == double.class) return 0d;
-            if (rt == char.class) return (char) 0;
-            return null;
-        }
+    private static Object defaultReturnValue(Method method) {
+        Class<?> returnType = method.getReturnType();
+        if (returnType == void.class) return null;
+        if (!returnType.isPrimitive()) return null;
+        if (returnType == boolean.class) return false;
+        if (returnType == byte.class) return (byte) 0;
+        if (returnType == short.class) return (short) 0;
+        if (returnType == int.class) return 0;
+        if (returnType == long.class) return 0L;
+        if (returnType == float.class) return 0f;
+        if (returnType == double.class) return 0d;
+        if (returnType == char.class) return (char) 0;
+        return null;
     }
 }

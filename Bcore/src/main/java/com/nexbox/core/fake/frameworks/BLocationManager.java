@@ -4,6 +4,7 @@ import com.nexbox.core.utils.Slog;
 
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.location.Location;
 import android.os.IBinder;
 import android.os.RemoteException;
 
@@ -187,11 +188,25 @@ public class BLocationManager extends CoreServiceManager<IBLocationManagerServic
 
     public BLocation getLocation(int userId, String pkg) {
         try {
-            return getService().getLocation(userId, pkg);
+            return getService().getLiveLocation(userId, pkg).location;
         } catch (RemoteException e) {
             Slog.e("BLocationManager", "Container operation failed", e);
         }
         return null;
+    }
+
+    public Location getSystemLocationForCurrentProcess() {
+        AppConfig config = BActivityThread.getAppConfig();
+        if (config == null) throw new SecurityException("Guest location identity is unavailable");
+        return getSystemLocation(config.userId, config.userGeneration, config.packageName);
+    }
+
+    public Location getSystemLocation(int userId, long generation, String packageName) {
+        try {
+            return getService().getSystemLocation(userId, generation, packageName);
+        } catch (RemoteException failure) {
+            throw new IllegalStateException("Location service unavailable", failure);
+        }
     }
 
     /** Strict host APIs: failures never become an empty snapshot or an unconfirmed success. */

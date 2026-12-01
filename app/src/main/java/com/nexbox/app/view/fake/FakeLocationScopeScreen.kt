@@ -65,10 +65,12 @@ private data class LocationScopeGroup(
 @Composable
 fun FakeLocationScopeScreen(
     userId: Int,
+    expectedGeneration: Long,
     onBack: () -> Unit = {},
     onOpenApp: (userId: Int, packageName: String, appLabel: String, generation: Long) -> Unit = { _, _, _, _ -> }
 ) {
     val repository = remember { FakeLocationRepository() }
+    val routeTarget = remember(userId, expectedGeneration) { CloneTarget(userId, expectedGeneration) }
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val refreshLifecycle = rememberPageRefreshLifecycle()
@@ -85,6 +87,7 @@ fun FakeLocationScopeScreen(
 
     suspend fun load(): List<LocationScopeGroup> = withContext(Dispatchers.IO) {
         synchronized(UsersRepository.mutationLock) {
+            UserIdentityResolver.validateTarget(routeTarget)
             val users = UsersRepository.cloneGroups()
             val loaded = users.map { user ->
                 val snapshot = repository.loadScope(user.id)
@@ -92,6 +95,7 @@ fun FakeLocationScopeScreen(
                 LocationScopeGroup(user.id, UsersRepository.displayName(user), snapshot)
             }.filter { it.snapshot.apps.isNotEmpty() }
             users.forEach { UserIdentityResolver.validateTarget(CloneTarget(it.id, it.createTime)) }
+            UserIdentityResolver.validateTarget(routeTarget)
             loaded
         }
     }
@@ -125,7 +129,12 @@ fun FakeLocationScopeScreen(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    check(repository.saveScope(group.userId, current.createTime, selected)) { "Could not save location scope" }
+                    synchronized(UsersRepository.mutationLock) {
+                        UserIdentityResolver.validateTarget(routeTarget)
+                        check(repository.saveScope(group.userId, current.createTime, selected)) {
+                            "Could not save location scope"
+                        }
+                    }
                 }
                 groups = load()
                 failed = false

@@ -33,7 +33,7 @@ add_library(nexbox SHARED
     Hook/BaseHook.cpp
     JniHook/JniHook.cpp)
 target_include_directories(nexbox PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(nexbox PRIVATE nexbox_dobby xdl log android z)
+target_link_libraries(nexbox PRIVATE nexbox_dobby xdl log android binder_ndk z)
 
 # Keep ndk-build's optimization levels and symbolizable Debug objects.
 foreach(target IN ITEMS nexbox xdl)

@@ -121,12 +121,13 @@ internal data class DebugCommandContract(
         const val APP = "$USER packageName"
         const val PROFILE = "manufacturer brand model device product fingerprint serial androidId imei macAddress oaid catalogId buildMode simProfile"
         const val SIM = "version enabled cards voice data sms"
+        const val ROCKER_SETTINGS = "enabled speedKmh autoLock lockSeconds sizeDp opacity baseX baseY resetPosition"
         const val LOG_FILTERS = "minLevel level query tag process thread session context userId createTime packageName sinceMillis untilMillis pid requestId"
         const val LOG_SELECTION = "$LOG_FILTERS limit newestFirst"
-        private val BOOLEAN_PARAMETERS = words("enabled confirm fromHost showSystem showSystemApps showPackageName reverse launch newUser hideRoot autoFreeze instantFreezeButton freezeExcluded recordingEnabled adbEnabled detailedEnabled debugEnabled cliEnabled newestFirst stopAtLimit diagnostics compatibleOnly liquidGlassEnabled predictiveBackEnabled autoCheckEnabled onlyIfEmpty requireTraceFree confirmExternalWrite")
-        private val INTEGER_PARAMETERS = words("userId createTime mediaId limit offset sinceMillis untilMillis afterId pid count slot version voice data sms expectedLength")
+        private val BOOLEAN_PARAMETERS = words("enabled confirm fromHost showSystem showSystemApps showPackageName reverse launch newUser hideRoot autoFreeze instantFreezeButton freezeExcluded recordingEnabled adbEnabled detailedEnabled debugEnabled cliEnabled newestFirst stopAtLimit diagnostics compatibleOnly liquidGlassEnabled predictiveBackEnabled autoCheckEnabled onlyIfEmpty requireTraceFree confirmExternalWrite autoLock resetPosition")
+        private val INTEGER_PARAMETERS = words("userId createTime mediaId limit offset sinceMillis untilMillis afterId pid count slot version voice data sms expectedLength lockSeconds sizeDp")
         private val LONG_PARAMETERS = words("createTime mediaId sinceMillis untilMillis afterId expectedLength")
-        private val NUMBER_PARAMETERS = words("latitude longitude angle distance")
+        private val NUMBER_PARAMETERS = words("latitude longitude angle distance speedKmh opacity baseX baseY")
         fun words(value: String): Set<String> = value.split(' ').filter { it.isNotBlank() }.toSet()
     }
 }

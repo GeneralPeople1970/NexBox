@@ -2,6 +2,8 @@ package com.nexbox.core.fake.service;
 
 import android.content.Context;
 import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.text.TextUtils;
 
 import java.lang.reflect.Array;
@@ -46,6 +48,13 @@ public class IInputMethodManagerProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && InputMethodRawIpcPolicy.exposeWrapperBinder(NexBoxCore.get().isGuestProcess())) {
+            return this;
+        }
+        if (!NexBoxCore.get().isGuestProcess()) {
+            return super.invoke(proxy, method, args);
+        }
         String methodName = method != null ? method.getName() : null;
         Object[] originalArgs = cloneArgs(args);
         rewriteCallingPackage(args);
@@ -101,6 +110,16 @@ public class IInputMethodManagerProxy extends BinderInvocationStub {
             }
             throw e;
         }
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (InputMethodRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            com.nexbox.core.fake.service.ServiceContractDiagnostics.record(
+                    "InputMethodManager", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest InputMethodManager transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     private static void rewriteCallingPackage(Object[] args) {

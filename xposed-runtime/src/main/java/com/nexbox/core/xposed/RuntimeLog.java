@@ -57,6 +57,8 @@ public final class RuntimeLog {
     public static void configurationChanged() {
         Sink current = sink;
         boolean enabled = current != null && current.isEnabled();
+        try { MainThreadStallSampler.configurationChanged(enabled && current.isEnabled(3)); }
+        catch (Throwable ignored) { /* Optional diagnostics cannot block configuration. */ }
         for (Consumer<Boolean> listener : listeners) {
             try { listener.accept(enabled); } catch (RuntimeException ignored) { }
         }

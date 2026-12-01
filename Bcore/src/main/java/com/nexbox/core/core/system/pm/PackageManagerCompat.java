@@ -29,6 +29,7 @@ import black.android.content.pm.BRSigningInfo;
 import black.android.content.res.BRAssetManager;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.env.BEnvironment;
+import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.utils.BzArrayUtils;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.utils.compat.PackageSignaturesCompat;
@@ -86,12 +87,6 @@ public class PackageManagerCompat {
 
         pi.firstInstallTime = firstInstallTime;
         pi.lastUpdateTime = lastUpdateTime;
-        if (!p.requestedPermissions.isEmpty()) {
-            String[] requestedPermissions = new String[p.requestedPermissions.size()];
-            p.requestedPermissions.toArray(requestedPermissions);
-            pi.requestedPermissions = requestedPermissions;
-        }
-
         if ((flags & PackageManager.GET_GIDS) != 0) {
             pi.gids = new int[]{};
         }
@@ -205,6 +200,10 @@ public class PackageManagerCompat {
                 for (int i = 0; i < N; i++) {
                     final String perm = p.requestedPermissions.get(i);
                     pi.requestedPermissions[i] = perm;
+                    if ("android.permission.BLUETOOTH_SCAN".equals(perm)) {
+                        pi.requestedPermissionsFlags[i] |= staticRequestedPermissionFlags(
+                                perm, request.bluetoothScanManifestPermissionFlags(snapshot));
+                    }
                     // These flags describe this declared permission, not every permission held
                     // by the host. Keep metadata-based SDK checks consistent with the checked
                     // Binder permission path without inventing dangerous/runtime grants.
@@ -247,6 +246,11 @@ public class PackageManagerCompat {
             }
         }
         return pi;
+    }
+
+    static int staticRequestedPermissionFlags(String permission, int guestManifestFlags) {
+        if (!"android.permission.BLUETOOTH_SCAN".equals(permission)) return 0;
+        return guestManifestFlags & PackageInfo.REQUESTED_PERMISSION_NEVER_FOR_LOCATION;
     }
 
     public static ActivityInfo generateActivityInfo(BPackage.Activity a, int flags, BPackageUserState state, int userId) {
@@ -366,7 +370,7 @@ public class PackageManagerCompat {
         ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
-        ai.uid = snapshot.appId;
+        ai.uid = BUserHandle.getUid(userId, snapshot.appId);
         // A stored APK owns its parsed/copied split set. Pulling paths from a host
         // installation with the same package name can mix two different APK versions
         // (including externally imported Google packages). Only system installs may

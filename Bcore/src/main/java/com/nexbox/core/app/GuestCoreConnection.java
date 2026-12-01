@@ -5,14 +5,20 @@ import android.os.RemoteException;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /** A guest runtime belongs to exactly one core Binder lifetime; it cannot be rebound. */
 final class GuestCoreConnection {
-    private final Runnable onDisconnected;
+    private final Consumer<String> onDisconnected;
     private final AtomicBoolean disconnected = new AtomicBoolean();
     private IBinder coreToken;
 
     GuestCoreConnection(Runnable onDisconnected) {
+        Objects.requireNonNull(onDisconnected);
+        this.onDisconnected = reason -> onDisconnected.run();
+    }
+
+    GuestCoreConnection(Consumer<String> onDisconnected) {
         this.onDisconnected = Objects.requireNonNull(onDisconnected);
     }
 
@@ -25,19 +31,19 @@ final class GuestCoreConnection {
         if (coreToken == null) {
             coreToken = token;
             try {
-                token.linkToDeath(this::disconnect, 0);
+                token.linkToDeath(() -> disconnect("core_binder_died"), 0);
             } catch (RemoteException failure) {
-                disconnect();
+                disconnect("core_death_registration_failed");
                 throw new IllegalStateException("The core process exited during guest attachment", failure);
             }
         }
         if (!token.isBinderAlive() || disconnected.get()) {
-            disconnect();
+            disconnect("core_binder_not_alive");
             throw new IllegalStateException("The core process exited during guest attachment");
         }
     }
 
-    private void disconnect() {
-        if (disconnected.compareAndSet(false, true)) onDisconnected.run();
+    private void disconnect(String reason) {
+        if (disconnected.compareAndSet(false, true)) onDisconnected.accept(reason);
     }
 }

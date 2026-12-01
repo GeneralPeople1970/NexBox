@@ -30,6 +30,18 @@ public class ServiceManager {
     public static final String NOTIFICATION_MANAGER = "notification_manager";
     public static final String XPOSED_MANAGER = "xposed_manager";
 
+    public static boolean isSupportedServiceName(String name) {
+        return ACTIVITY_MANAGER.equals(name)
+                || JOB_MANAGER.equals(name)
+                || PACKAGE_MANAGER.equals(name)
+                || STORAGE_MANAGER.equals(name)
+                || USER_MANAGER.equals(name)
+                || ACCOUNT_MANAGER.equals(name)
+                || LOCATION_MANAGER.equals(name)
+                || NOTIFICATION_MANAGER.equals(name)
+                || XPOSED_MANAGER.equals(name);
+    }
+
     private final Map<String, IBinder> mCaches = new HashMap<>();
 
     public static ServiceManager get() {

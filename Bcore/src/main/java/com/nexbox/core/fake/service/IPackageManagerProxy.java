@@ -12,6 +12,8 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Parcel;
+import android.os.RemoteException;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
@@ -29,13 +31,13 @@ import com.nexbox.core.app.BActivityThread;
 import com.nexbox.core.core.env.AppSystemEnv;
 import com.nexbox.core.core.env.SamsungHealthCompat;
 import com.nexbox.core.core.system.pm.IBPackageManagerService;
+import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.fake.FakeCore;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
 import com.nexbox.core.fake.hook.ProxyMethods;
 import com.nexbox.core.fake.service.base.PkgMethodProxy;
-import com.nexbox.core.fake.service.base.ValueMethodProxy;
 import com.nexbox.core.media.NexBoxMediaContract;
 import com.nexbox.core.utils.MethodParameterUtils;
 import com.nexbox.core.utils.Reflector;
@@ -170,12 +172,78 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     }
 
     public IPackageManagerProxy() {
-        super(BRActivityThread.get().sPackageManager().asBinder());
+        super(black.android.os.BRServiceManager.get().getService("package"));
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName())
+                && PackageManagerBinderPolicy.exposeWrapperBinder(NexBoxCore.get().isGuestProcess())) {
+            return this;
+        }
+        if (NexBoxCore.get().isGuestProcess()) {
+            PackageManagerGuestStatePolicy.Decision decision =
+                    PackageManagerGuestStatePolicy.classify(method);
+            if (decision == PackageManagerGuestStatePolicy.Decision.LOCAL_FALSE
+                    || decision == PackageManagerGuestStatePolicy.Decision.LOCAL_NULL
+                    || decision == PackageManagerGuestStatePolicy.Decision.LOCAL_INSTALLED) {
+                ServiceContractDiagnostics.record("PackageManager", method.getName(),
+                        "defaulted", PackageManagerGuestStatePolicy.reason(
+                                method.getName(), decision));
+                return PackageManagerGuestStatePolicy.localResult(method, args);
+            }
+            if (decision
+                    == PackageManagerGuestStatePolicy.Decision.REJECT_UNSUPPORTED_SIGNATURE) {
+                ServiceContractDiagnostics.record("PackageManager", method.getName(),
+                        "rejected", PackageManagerGuestStatePolicy.reason(
+                                method.getName(), decision));
+                throw new UnsupportedOperationException(
+                        "Unsupported guest package lifecycle state signature");
+            }
+        }
+        return super.invoke(proxy, method, args);
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (PackageManagerBinderPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "PackageManager", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest PackageManager transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     @Override
     protected Object getWho() {
-        return BRActivityThread.get().sPackageManager();
+        return getServiceInterface("package", "android.content.pm.IPackageManager");
+    }
+
+    public boolean isHostProvider(ComponentName component, ProviderInfo observed, int userId)
+            throws ReflectiveOperationException {
+        Object platformService = getBase();
+        if (component == null || observed == null || platformService == null) {
+            throw new IllegalStateException("Host package service is unavailable");
+        }
+        for (Method method : platformService.getClass().getMethods()) {
+            Class<?>[] parameters = method.getParameterTypes();
+            if (!"getProviderInfo".equals(method.getName()) || parameters.length != 3
+                    || parameters[0] != ComponentName.class || parameters[2] != int.class
+                    || (parameters[1] != int.class && parameters[1] != long.class)
+                    || method.getReturnType() != ProviderInfo.class) continue;
+            Object flags = parameters[1] == long.class ? 0L : 0;
+            method.setAccessible(true);
+            ProviderInfo host = (ProviderInfo) method.invoke(platformService, component, flags, userId);
+            return host != null && host.applicationInfo != null
+                    && observed.applicationInfo != null
+                    && component.getPackageName().equals(host.packageName)
+                    && component.getClassName().equals(host.name)
+                    && host.packageName.equals(observed.packageName)
+                    && host.name.equals(observed.name)
+                    && host.applicationInfo.dataDir != null
+                    && host.applicationInfo.dataDir.equals(observed.applicationInfo.dataDir);
+        }
+        throw new NoSuchMethodException("IPackageManager.getProviderInfo");
     }
 
     @Override
@@ -192,32 +260,57 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                         .field("mPM")
                         .set(packageManager, proxyInvocation);
             } catch (Exception e) {
-                Slog.e("IPackageManagerProxy", "Container operation failed", e);
+                throw new IllegalStateException("Cannot update PackageManager service cache", e);
             }
         }
     }
 
     @Override
     public boolean isBadEnv() {
-        return false;
+        return !isServiceCacheReplaced("package") || BRActivityThread.get().sPackageManager() != getProxyInvocation();
     }
 
     @Override
     protected void onBindMethod() {
         super.onBindMethod();
-        addMethodHook(new ValueMethodProxy("addOnPermissionsChangeListener", 0));
-        addMethodHook(new ValueMethodProxy("removeOnPermissionsChangeListener", 0));
-        addMethodHook(new ShouldShowRequestPermissionRationale());
-        addMethodHook(new RequestPermissions());
-        addMethodHook(new DisableIconLoading());
-        addMethodHook(new SetSplashScreenTheme());
-        addMethodHook(new XiaomiSecurityBypass());
+        addMethodHook(new RejectPermissionChangeListener("addOnPermissionsChangeListener"));
+        addMethodHook(new RejectPermissionChangeListener("removeOnPermissionsChangeListener"));
+        XiaomiSecurityBypass xiaomiSecurityBypass = new XiaomiSecurityBypass();
+        for (String methodName : XiaomiSecurityBypass.XIAOMI_SECURITY_METHODS) {
+            addMethodHook(methodName, xiaomiSecurityBypass);
+        }
+    }
+
+    private static final class RejectPermissionChangeListener extends MethodHook {
+        private final String methodName;
+
+        RejectPermissionChangeListener(String methodName) {
+            this.methodName = methodName;
+        }
+
+        @Override
+        protected String getMethodName() {
+            return methodName;
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            if (!PermissionChangeListenerPolicy.isSupportedListenerMethod(method)) {
+                PermissionChangeListenerPolicy.rejectUnknownSignature("PackageManager", methodName);
+            }
+            if (PermissionChangeListenerPolicy.isRegistration(methodName)) {
+                PermissionChangeListenerPolicy.rejectGuestRegistration("PackageManager", methodName);
+            }
+            PermissionChangeListenerPolicy.ignoreGuestRemoval("PackageManager", methodName);
+            return null;
+        }
     }
 
     @ProxyMethod("resolveIntent")
     public static class ResolveIntent extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            int flags = intentQueryFlags(method, args);
             Intent intent = (Intent) args[0];
 
             // Privacy-first Samsung Health behavior: when host Samsung Account fallback is OFF,
@@ -227,17 +320,19 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             }
 
             String resolvedType = (String) args[1];
-            int flags = MethodParameterUtils.toInt(args[2]);
             IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
             if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
             ResolveInfo resolveInfo = packages.resolveIntent(intent, resolvedType, flags, NexBoxCore.getUserId());
             if (resolveInfo != null) {
                 return resolveInfo;
             }
+            if (!GuestSystemPackageFallbackPolicy.allowsHostIntentQuery(intent)
+                    || NexBoxCore.getHostUserId() < 0) return null;
             MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
             ResolveInfo host = (ResolveInfo) invokeOriginal(who, method, args);
-            return com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.activityInfo)
-                    ? null : host;
+            if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(
+                    intent, host == null ? null : host.activityInfo)) return null;
+            return GuestSystemPackageFallbackPolicy.allowActivity(host);
         }
     }
 
@@ -245,19 +340,22 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class ResolveService extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            int flags = intentQueryFlags(method, args);
             Intent intent = (Intent) args[0];
             String resolvedType = (String) args[1];
-            int flags = MethodParameterUtils.toInt(args[2]);
             IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
             if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
             ResolveInfo resolveInfo = packages.resolveService(intent, flags, resolvedType, NexBoxCore.getUserId());
             if (resolveInfo != null) {
                 return resolveInfo;
             }
+            if (!GuestSystemPackageFallbackPolicy.allowsHostIntentQuery(intent)
+                    || NexBoxCore.getHostUserId() < 0) return null;
             MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
             ResolveInfo host = (ResolveInfo) invokeOriginal(who, method, args);
-            return com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.serviceInfo)
-                    ? null : host;
+            if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(
+                    intent, host == null ? null : host.serviceInfo)) return null;
+            return GuestSystemPackageFallbackPolicy.allowService(host);
         }
     }
 
@@ -526,7 +624,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int flags = MethodParameterUtils.toInt(args[0]);
             List<ApplicationInfo> installedApplications = NexBoxCore.getBPackageManager().getInstalledApplications(flags, NexBoxCore.getUserId());
-            return ParceledListSliceCompat.create(installedApplications);
+            return ParceledListSliceCompat.create(method, installedApplications);
         }
     }
 
@@ -537,7 +635,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             int flags = MethodParameterUtils.toInt(args[0]);
             List<PackageInfo> installedPackages = NexBoxCore.getBPackageManager().getInstalledPackages(flags, NexBoxCore.getUserId());
-            return ParceledListSliceCompat.create(installedPackages);
+            return ParceledListSliceCompat.create(method, installedPackages);
         }
     }
 
@@ -545,6 +643,17 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class GetApplicationInfo extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // ActivityThread finishes binding the host Application before a restored proxy's
+            // provider can receive AppConfig. This one framework self-query needs no core lease.
+            if (PackageManagerBootstrapPolicy.allows(method, args, NexBoxCore.getHostPkg(),
+                    NexBoxCore.getHostUserId(), NexBoxCore.get().isGuestProcess(),
+                    BActivityThread.getAppConfig() != null,
+                    android.os.Looper.myLooper() == android.os.Looper.getMainLooper(),
+                    Binder.getCallingPid() == android.os.Process.myPid())) {
+                Slog.d("PackageManagerBootstrap", "method=getApplicationInfo stage=hostMetadata"
+                        + " reason=unbound_host_application");
+                return method.invoke(who, args);
+            }
             String packageName = (String) args[0];
 
             int flags = MethodParameterUtils.toInt(args[1]);
@@ -580,7 +689,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             int flags = MethodParameterUtils.toInt(args[2]);
             List<ProviderInfo> providers = NexBoxCore.getBPackageManager().
                     queryContentProviders(NexBoxCore.getAppProcessName(), NexBoxCore.getBUid(), flags, NexBoxCore.getUserId());
-            return ParceledListSliceCompat.create(providers);
+            return ParceledListSliceCompat.create(method, providers);
         }
     }
 
@@ -589,9 +698,9 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         @Override
         @SuppressWarnings("unchecked")
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Intent intent = MethodParameterUtils.getFirstParam(args, Intent.class);
-            String type = MethodParameterUtils.getFirstParam(args, String.class);
-            Integer flags = MethodParameterUtils.getFirstParam(args, Integer.class);
+            int flags = intentQueryFlags(method, args);
+            Intent intent = (Intent) args[0];
+            String type = (String) args[1];
 
             List<ResolveInfo> resolves = NexBoxCore.getBPackageManager()
                     .queryIntentActivities(intent, flags, type, BActivityThread.getUserId());
@@ -600,16 +709,19 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 if (shouldHideHostSamsungAccountForSamsungHealthCaller()) {
                     resolves = filterOutSamsungAccountActivities(resolves);
                 }
-                return ParceledListSliceCompat.create(resolves);
+                return ParceledListSliceCompat.create(method, resolves);
             }
 
-            MethodParameterUtils.replaceUserIdIfNeeded(args, args.length - 1);
-            Object hostOut = method.invoke(who, args);
-
-            if (!shouldHideHostSamsungAccountForSamsungHealthCaller()) {
-                return hostOut;
+            if (!GuestSystemPackageFallbackPolicy.allowsHostIntentQuery(intent)) {
+                return ParceledListSliceCompat.create(method, new ArrayList<>());
             }
-
+            Object[] hostArgs = args.clone();
+            int hostUserId = NexBoxCore.getHostUserId();
+            if (hostUserId < 0) {
+                return ParceledListSliceCompat.create(method, new ArrayList<>());
+            }
+            hostArgs[3] = hostUserId;
+            Object hostOut = method.invoke(who, hostArgs);
             List<ResolveInfo> hostList = null;
             if (hostOut instanceof List) {
                 hostList = (List<ResolveInfo>) hostOut;
@@ -619,12 +731,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 } catch (Throwable ignored) {
                 }
             }
-
-            hostList = filterOutSamsungAccountActivities(hostList);
-            if (hostList == null) {
-                return hostOut;
+            List<ResolveInfo> visibleHostList =
+                    GuestSystemPackageFallbackPolicy.filterHostActivities(hostList);
+            if (shouldHideHostSamsungAccountForSamsungHealthCaller()) {
+                visibleHostList = filterOutSamsungAccountActivities(visibleHostList);
             }
-            return ParceledListSliceCompat.create(hostList);
+            return ParceledListSliceCompat.create(method, visibleHostList);
         }
     }
 
@@ -632,23 +744,38 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class QueryBroadcastReceivers extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Intent intent = MethodParameterUtils.getFirstParam(args, Intent.class);
-            String type = MethodParameterUtils.getFirstParam(args, String.class);
-            Integer flags = MethodParameterUtils.getFirstParam(args, Integer.class);
+            int flags = intentQueryFlags(method, args);
+            Intent intent = (Intent) args[0];
+            String type = (String) args[1];
             List<ResolveInfo> resolves = NexBoxCore.getBPackageManager().queryBroadcastReceivers(intent, flags, type, BActivityThread.getUserId());
             Slog.dLazy(TAG, () -> "queryIntentReceivers count=" + (resolves == null ? 0 : resolves.size()));
 
             
-            return ParceledListSliceCompat.create(resolves);
+            return ParceledListSliceCompat.create(method, resolves);
         }
+    }
+
+    private static int intentQueryFlags(Method method, Object[] args) {
+        if (!GuestSystemPackageFallbackPolicy.isSupportedIntentQuerySignature(method, args)) {
+            throw new UnsupportedOperationException("Unsupported package intent query signature: " + method.getName());
+        }
+        return MethodParameterUtils.toInt(args[2]);
+    }
+
+    private static int providerQueryFlags(Method method, Object[] args) {
+        if (!GuestSystemPackageFallbackPolicy.isSupportedProviderQuerySignature(method, args)) {
+            throw new UnsupportedOperationException(
+                    "Unsupported package provider query signature: " + method.getName());
+        }
+        return MethodParameterUtils.toInt(args[1]);
     }
 
     @ProxyMethod("resolveContentProvider")
     public static class ResolveContentProvider extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            int flags = providerQueryFlags(method, args);
             String authority = (String) args[0];
-            int flags = MethodParameterUtils.toInt(args[1]);
             if (NexBoxMediaContract.PUBLIC_AUTHORITY.equals(authority)) {
                 ProviderInfo providerInfo = NexBoxCore.getPackageManager()
                         .resolveContentProvider(NexBoxCore.getHostPkg() + ".nexbox.MediaProvider", flags);
@@ -661,14 +788,6 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             IBPackageManagerService packages = NexBoxCore.getBPackageManager().getService();
             if (packages == null) throw new IllegalStateException("Virtual package service unavailable");
             ProviderInfo providerInfo = packages.resolveContentProvider(authority, flags, BActivityThread.getUserId());
-            if (providerInfo == null) {
-                providerInfo = NexBoxCore.getPackageManager().resolveContentProvider(authority, flags);
-                if (providerInfo != null && com.nexbox.core.core.GmsCompat.isCorePackage(providerInfo.packageName)) return null;
-                if (providerInfo != null && AppSystemEnv.isOpenPackage(providerInfo.packageName)) {
-                    return providerInfo;
-                }
-                return method.invoke(who, args);
-            }
             return providerInfo;
         }
     }
@@ -677,8 +796,39 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class CanRequestPackageInstalls extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceFirstAppPkg(args);
-            return method.invoke(who, args);
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return method.invoke(who, args);
+            }
+            Class<?>[] parameterTypes = method.getParameterTypes();
+            if (method.getReturnType() != boolean.class || parameterTypes.length != 2
+                    || parameterTypes[0] != String.class || parameterTypes[1] != int.class
+                    || args == null || args.length != 2 || !(args[0] instanceof String)
+                    || !(args[1] instanceof Integer)) {
+                ServiceContractDiagnostics.record(
+                        "PackageManager", method.getName(), "rejected",
+                        "unsupported_install_capability_signature");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest package-install capability signature");
+            }
+            AppConfig configuration = BActivityThread.getAppConfig();
+            if (configuration == null || configuration.packageName == null
+                    || configuration.packageName.isEmpty()
+                    || !configuration.packageName.equals(args[0])) {
+                ServiceContractDiagnostics.record(
+                        "PackageManager", method.getName(), "rejected",
+                        "package_not_owned_by_current_guest");
+                throw new SecurityException(
+                        "Install capability query must target the current guest package");
+            }
+            if ((Integer) args[1] != NexBoxCore.getHostUserId()) {
+                ServiceContractDiagnostics.record(
+                        "PackageManager", method.getName(), "rejected",
+                        "install_capability_user_mismatch");
+                throw new SecurityException(
+                        "Install capability query must use the host Android user");
+            }
+            VirtualUserQueries.current();
+            return CLONE_INSTALLER_PACKAGE.equals(configuration.packageName);
         }
     }
 
@@ -711,7 +861,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             
-            return ParceledListSliceCompat.create(new ArrayList<>());
+            return ParceledListSliceCompat.create(method, new ArrayList<>());
         }
     }
 
@@ -753,25 +903,31 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class ShouldShowRequestPermissionRationale extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            String permission = (String) args[0];
-            String packageName = (String) args[1];
-
-            if (isAudioPermission(permission)) {
-                Slog.d(TAG, "ShouldShowRequestPermissionRationale: Not showing rationale for audio permission: " + permission);
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return invokeOriginal(who, method, args);
+            }
+            if (!LegacyPackagePermissionRationalePolicy.isSupportedSignature(method)) {
+                ServiceContractDiagnostics.record(
+                        "PackageManager", method.getName(), "rejected",
+                        "unsupported_permission_rationale_signature");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest permission rationale signature");
+            }
+            if (args == null || args.length != 3 || !(args[0] instanceof String)) {
+                throw new UnsupportedOperationException("Invalid permission rationale query");
+            }
+            AppConfig configuration = NexBoxCore.getAppConfig();
+            if (configuration == null) {
+                throw new SecurityException("Permission rationale query is not bound to a guest");
+            }
+            VirtualUserQueries.current();
+            if (!GuestPermissionChecks.isDeclared((String) args[0])) {
                 return false;
             }
-
-            if (isStorageOrMediaPermission(permission)) {
-                Slog.d(TAG, "ShouldShowRequestPermissionRationale: Not showing rationale for storage/media permission: " + permission);
-                return false;
-            }
-
-            if (isNotificationOrXiaomiPermission(permission)) {
-                Slog.d(TAG, "ShouldShowRequestPermissionRationale: Not showing rationale for notification/Xiaomi permission: " + permission);
-                return false;
-            }
-
-            return method.invoke(who, args);
+            Object[] hostArgs = LegacyPackagePermissionRationalePolicy.mapArguments(method, args,
+                    configuration.packageName, NexBoxCore.getHostPkg(), configuration.userId,
+                    NexBoxCore.getHostUserId());
+            return invokeOriginal(who, method, hostArgs);
         }
     }
 
@@ -779,16 +935,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
     public static class RequestPermissions extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            String[] permissions = (String[]) args[0];
-            String packageName = (String) args[1];
-            
-            
-            
-            if (permissions != null) {
-                Slog.d(TAG, "RequestPermissions: Allowing permission request flow for: " + java.util.Arrays.toString(permissions));
-            }
-            
-            return method.invoke(who, args);
+            return invokeOriginal(who, method, args);
         }
     }
 
@@ -800,76 +947,6 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             Slog.d(TAG, "Blocking icon loading to prevent resource errors");
             return null; 
         }
-    }
-
-    
-    private static boolean isStorageOrMediaPermission(String permission) {
-        if (permission == null) return false;
-        
-        if (permission.equals(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-                || permission.equals(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
-            return true;
-        }
-        
-        if (permission.equals(android.Manifest.permission.READ_MEDIA_AUDIO)
-                || permission.equals(android.Manifest.permission.READ_MEDIA_VIDEO)
-                || permission.equals(android.Manifest.permission.READ_MEDIA_IMAGES)
-                || permission.equals("android.permission.READ_MEDIA_VISUAL")
-                || permission.equals("android.permission.READ_MEDIA_AURAL")
-                || permission.equals(android.Manifest.permission.ACCESS_MEDIA_LOCATION)) {
-            return true;
-        }
-        
-        if (permission.equals("android.permission.READ_MEDIA_AUDIO_USER_SELECTED")
-                || permission.equals("android.permission.READ_MEDIA_VIDEO_USER_SELECTED")
-                || permission.equals("android.permission.READ_MEDIA_IMAGES_USER_SELECTED")
-                || permission.equals("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
-                || permission.equals("android.permission.READ_MEDIA_AURAL_USER_SELECTED")) {
-            return true;
-        }
-        return false;
-    }
-
-    
-    private static boolean isAudioPermission(String permission) {
-        if (permission == null) return false;
-        return permission.equals(android.Manifest.permission.RECORD_AUDIO)
-                || permission.equals(android.Manifest.permission.CAPTURE_AUDIO_OUTPUT)
-                || permission.equals(android.Manifest.permission.MODIFY_AUDIO_SETTINGS)
-                || permission.equals("android.permission.FOREGROUND_SERVICE_MICROPHONE")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_CAMERA")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_LOCATION")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_HEALTH")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_DATA_SYNC")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_SPECIAL_USE")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_PHONE_CALL")
-                || permission.equals("android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE");
-    }
-    
-    
-    private static boolean isNotificationOrXiaomiPermission(String permission) {
-        if (permission == null) return false;
-        
-        
-        if (permission.equals("android.permission.POST_NOTIFICATIONS")) {
-            return true;
-        }
-        
-        
-        if (permission.equals("miui.permission.USE_INTERNAL_GENERAL_API") ||
-            permission.equals("miui.permission.OPTIMIZE_POWER") ||
-            permission.equals("miui.permission.RUN_IN_BACKGROUND") ||
-            permission.equals("miui.permission.POST_NOTIFICATIONS") ||
-            permission.equals("miui.permission.AUTO_START") ||
-            permission.equals("miui.permission.BACKGROUND_POPUP_WINDOW") ||
-            permission.equals("miui.permission.SHOW_WHEN_LOCKED") ||
-            permission.equals("miui.permission.TURN_SCREEN_ON")) {
-            return true;
-        }
-        
-        return false;
     }
 
     @ProxyMethod("setSplashScreenTheme")
@@ -964,57 +1041,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String methodName = method.getName();
-            
-            
-            for (String securityMethod : XIAOMI_SECURITY_METHODS) {
-                if (securityMethod.equals(methodName)) {
-                    Slog.d(TAG, "XiaomiSecurityBypass: Intercepting " + methodName + " on Xiaomi/HyperOS");
-                    
-                    
-                    if (method.getReturnType() == void.class) {
-                        return null;
-                    }
-                    
-                    else if (method.getReturnType() == boolean.class) {
-                        return true;
-                    }
-                    
-                    else if (method.getReturnType() == int.class) {
-                        return 0;
-                    }
-                    
-                    else {
-                        return null;
-                    }
-                }
-            }
-            
-            
-            try {
-                return method.invoke(who, args);
-            } catch (SecurityException e) {
-                Slog.w(TAG, "XiaomiSecurityBypass: SecurityException in " + methodName + ", bypassing: " + e.getMessage(), e);
-                
-                if (method.getReturnType() == boolean.class) {
-                    return false;
-                } else if (method.getReturnType() == int.class) {
-                    return -1;
-                } else {
-                    return null;
-                }
-            } catch (Exception e) {
-                if (e.getCause() instanceof SecurityException) {
-                    Slog.w(TAG, "XiaomiSecurityBypass: SecurityException (wrapped) in " + methodName + ", bypassing: " + e.getCause().getMessage());
-                    if (method.getReturnType() == boolean.class) {
-                        return false;
-                    } else if (method.getReturnType() == int.class) {
-                        return -1;
-                    } else {
-                        return null;
-                    }
-                }
-                throw e;
-            }
+            Slog.d(TAG, "XiaomiSecurityBypass: Intercepting " + methodName + " on Xiaomi/HyperOS");
+            if (method.getReturnType() == void.class) return null;
+            if (method.getReturnType() == boolean.class) return true;
+            if (method.getReturnType() == int.class) return 0;
+            return null;
         }
     }
 }

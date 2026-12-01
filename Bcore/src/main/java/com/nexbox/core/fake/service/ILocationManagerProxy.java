@@ -4,9 +4,12 @@ import com.nexbox.core.utils.Slog;
 
 import android.app.PendingIntent;
 import android.content.Context;
+import android.location.Location;
 import android.location.LocationManager;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -17,8 +20,8 @@ import java.util.Objects;
 import black.android.location.BRILocationManagerStub;
 import black.android.location.provider.BRProviderProperties;
 import black.android.os.BRServiceManager;
+import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
-import com.nexbox.core.entity.location.BLocation;
 import com.nexbox.core.fake.location.FakeLocationPendingIntentDispatcher;
 import com.nexbox.core.fake.frameworks.BLocationManager;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
@@ -52,19 +55,47 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-
-        MethodParameterUtils.replaceFirstAppPkg(args);
-        
-        
-        String packageName = BActivityThread.getAppPackageName();
-        if (packageName != null && packageName.equals("com.google.android.gms")) {
-            
-            if (method.getName().equals("getLastLocation") || 
-                method.getName().equals("getLastKnownLocation") ||
-                method.getName().equals("requestLocationUpdates")) {
-                Slog.w(TAG, "Blocking location request from Google Play Services to prevent crash");
-                return null;
+        if (LocationManagerRawIpcPolicy.exposeWrapperBinder(NexBoxCore.get().isGuestProcess())
+                && "asBinder".equals(method.getName()) && method.getParameterTypes().length == 0) {
+            return this;
+        }
+        if (!NexBoxCore.get().isGuestProcess()) {
+            return super.invoke(proxy, method, args);
+        }
+        LocationGnssCallbackPolicy.BatchOperationDecision batchOperation =
+                LocationGnssCallbackPolicy.classifyUnownedBatchOperation(
+                        method.getDeclaringClass().getName(), method.getName(),
+                        method.getReturnType().getName(), parameterTypeNames(method));
+        if (batchOperation != LocationGnssCallbackPolicy.BatchOperationDecision.NONE) {
+            String reason = batchOperation
+                    == LocationGnssCallbackPolicy.BatchOperationDecision.OWNER_BACKEND_UNAVAILABLE
+                    ? "gnss_batch_owner_backend_unavailable"
+                    : "gnss_batch_signature_unsupported";
+            ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                    "rejected", reason);
+            throw new UnsupportedOperationException(
+                    "Guest GNSS batch owner backend is unavailable");
+        }
+        if (LocationGnssPermissionPolicy.requiresFineLocation(method.getName())) {
+            if (!VirtualLocationAccess.hasCurrentProcessPermission(
+                    "android.permission.ACCESS_FINE_LOCATION")) {
+                ServiceContractDiagnostics.record("VirtualLocation", method.getName(), "rejected",
+                        "fine_permission_or_appop_denied");
+                throw new SecurityException("Guest ACCESS_FINE_LOCATION permission is required");
             }
+        }
+        if (LocationGnssCallbackPolicy.isGuestRegistrationMethodName(method.getName())) {
+            LocationGnssCallbackPolicy.rejectGuestRegistration(method);
+        }
+        if (LocationGnssCallbackPolicy.isGuestRemovalMethodName(method.getName())) {
+            LocationGnssCallbackPolicy.validateGuestRemoval(method, args);
+        }
+        if (GeocoderIdentity.handles(method.getName())) {
+            // A forward-geocode query is user input, even if it happens to equal a package name.
+            return GeocoderIdentity.invoke(getBase(), method, args);
+        }
+        if (!LocationGnssCallbackPolicy.handles(method.getName())) {
+            MethodParameterUtils.replaceFirstAppPkg(args);
         }
 
         // Privacy-first: if fake-location disabled, avoid accidentally falling through to the host
@@ -84,6 +115,16 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         }
         
         return super.invoke(proxy, method, args);
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (LocationManagerRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "LocationManager", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest LocationManager transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     private static Object defaultReturn(Method method) {
@@ -121,6 +162,45 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         return null;
     }
 
+    private static boolean hasVirtualLocationAccess() {
+        return VirtualLocationAccess.checkCurrentProcess() != VirtualLocationAccess.Level.DENIED;
+    }
+
+    private static LocationHostStatePolicy.Decision requireGuestHostStateQuery(
+            Method method, Object[] args) {
+        LocationHostStatePolicy.Decision decision = LocationHostStatePolicy.classify(
+                method.getDeclaringClass().getName(), method.getName(),
+                method.getReturnType().getName(), parameterTypeNames(method));
+        if (decision == null || decision == LocationHostStatePolicy.Decision.REJECT_UNSUPPORTED) {
+            ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                    "rejected", "unsupported_guest_location_state_signature");
+            throw new UnsupportedOperationException("Unsupported guest location-state signature");
+        }
+        if (!LocationHostStatePolicy.hasValidArguments(
+                decision, method.getParameterTypes(), args)) {
+            ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                    "rejected", "malformed_guest_location_state_arguments");
+            throw new IllegalArgumentException("Malformed guest location-state query");
+        }
+        if (!LocationHostStatePolicy.isCurrentUserArgument(
+                decision, args, NexBoxCore.getHostUserId(), BActivityThread.getUserId())) {
+            ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                    "rejected", "guest_location_user_not_owned");
+            throw new SecurityException("Location query targets another Android user");
+        }
+        return decision;
+    }
+
+    private static boolean hasGuestVirtualLocationBackend() {
+        return LocationHostStatePolicy.hasVirtualLocationBackend(
+                BLocationManager.isFakeLocationEnable(), hasVirtualLocationAccess());
+    }
+
+    private static List<String> guestVirtualProviderNames() {
+        return Arrays.asList(LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER);
+    }
+
     private static String safeGetInterfaceDescriptor(IBinder binder) {
         if (binder == null) {
             return null;
@@ -132,38 +212,93 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         }
     }
 
-    private static boolean looksLikeLocationListener(IBinder binder) {
-        String desc = safeGetInterfaceDescriptor(binder);
-        return desc != null && (desc.contains("ILocationListener") || desc.contains("location.ILocationListener"));
+    private static boolean isLocalLocationListener(Object listener) {
+        return isLocalBinderInterface(listener, LocationListenerBinderPolicy.DESCRIPTOR);
     }
 
-    private static IBinder findBestBinderCandidate(Object[] args) {
-        if (args == null) {
-            return null;
+    private static boolean isLocalLocationCallback(Object callback) {
+        return isLocalBinderInterface(callback, LocationCallbackBinderPolicy.DESCRIPTOR);
+    }
+
+    private static boolean isLocalBinderInterface(Object value, String descriptor) {
+        if (!(value instanceof IInterface)) return false;
+        IBinder binder;
+        try {
+            binder = ((IInterface) value).asBinder();
+            if (binder == null || binder.queryLocalInterface(descriptor) != value) return false;
+            return binder.isBinderAlive() && descriptor.equals(binder.getInterfaceDescriptor());
+        } catch (Throwable ignored) {
+            return false;
         }
+    }
+
+    private static String[] parameterTypeNames(Method method) {
+        Class<?>[] parameterTypes = method.getParameterTypes();
+        String[] names = new String[parameterTypes.length];
+        for (int index = 0; index < parameterTypes.length; index++) {
+            names[index] = parameterTypes[index].getName();
+        }
+        return names;
+    }
+
+    private static int requireLocalLocationListener(Method method, Object[] args) {
+        String[] parameterTypes = parameterTypeNames(method);
+        int listenerIndex = LocationListenerBinderPolicy.listenerIndex(method.getName(), parameterTypes);
+        boolean local = listenerIndex >= 0 && args != null && listenerIndex < args.length
+                && isLocalLocationListener(args[listenerIndex]);
+        LocationListenerBinderPolicy.Decision decision =
+                LocationListenerBinderPolicy.evaluate(method.getName(), parameterTypes, args, local);
+        if (decision == LocationListenerBinderPolicy.Decision.REJECT_REMOTE) {
+            ServiceContractDiagnostics.record("LocationManager", method.getName(), "rejected",
+                    "guest_location_listener_not_local");
+            throw new SecurityException("Location listener must belong to the calling process");
+        }
+        if (decision == LocationListenerBinderPolicy.Decision.REJECT_UNSUPPORTED_SIGNATURE) {
+            ServiceContractDiagnostics.record("LocationManager", method.getName(), "unsupported",
+                    "guest_location_listener_signature_unsupported");
+            throw new UnsupportedOperationException("Unsupported guest location listener signature");
+        }
+        return listenerIndex;
+    }
+
+    private static int requireLocalLocationCallback(Method method, Object[] args) {
+        String[] parameterTypes = parameterTypeNames(method);
+        int callbackIndex = LocationCallbackBinderPolicy.callbackIndex(method.getName(), parameterTypes);
+        boolean local = callbackIndex >= 0 && args != null && callbackIndex < args.length
+                && isLocalLocationCallback(args[callbackIndex]);
+        LocationCallbackBinderPolicy.Decision decision =
+                LocationCallbackBinderPolicy.evaluate(method.getName(), parameterTypes, args, local);
+        if (decision == LocationCallbackBinderPolicy.Decision.REJECT_REMOTE) {
+            ServiceContractDiagnostics.record("LocationManager", method.getName(), "rejected",
+                    "guest_location_callback_not_local");
+            throw new SecurityException("Location callback must belong to the calling process");
+        }
+        if (decision == LocationCallbackBinderPolicy.Decision.REJECT_UNSUPPORTED_SIGNATURE) {
+            ServiceContractDiagnostics.record("LocationManager", method.getName(), "unsupported",
+                    "guest_location_callback_signature_unsupported");
+            throw new UnsupportedOperationException("Unsupported guest location callback signature");
+        }
+        return callbackIndex;
+    }
+
+    private static IBinder legacyHostBinderCandidate(Object[] args) {
+        if (args == null) return null;
         IBinder firstBinder = null;
         for (Object arg : args) {
-            if (arg == null) {
-                continue;
-            }
-            IBinder b = null;
+            if (arg == null) continue;
+            IBinder binder = null;
             if (arg instanceof IInterface) {
-                try {
-                    b = ((IInterface) arg).asBinder();
-                } catch (Throwable ignored) {
-                }
+                try { binder = ((IInterface) arg).asBinder(); }
+                catch (Throwable ignored) { }
             } else if (arg instanceof IBinder) {
-                b = (IBinder) arg;
+                binder = (IBinder) arg;
             }
-            if (b == null) {
-                continue;
-            }
-            if (firstBinder == null) {
-                firstBinder = b;
-            }
-            if (looksLikeLocationListener(b)) {
-                return b;
-            }
+            if (binder == null) continue;
+            if (firstBinder == null) firstBinder = binder;
+            String descriptor = safeGetInterfaceDescriptor(binder);
+            if (descriptor != null
+                    && (descriptor.contains("ILocationListener")
+                    || descriptor.contains("location.ILocationListener"))) return binder;
         }
         return firstBinder;
     }
@@ -185,8 +320,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            
-            return true;
+            return method.invoke(who, args);
         }
     }
 
@@ -196,8 +330,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                BLocation loc = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                return loc != null ? loc.convert2SystemLocation() : null;
+                return BLocationManager.get().getSystemLocationForCurrentProcess();
             }
             // Privacy-first default: do not forward host location when fake-location disabled.
             return null;
@@ -210,8 +343,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                BLocation loc = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-                return loc != null ? loc.convert2SystemLocation() : null;
+                return BLocationManager.get().getSystemLocationForCurrentProcess();
             }
             return null;
         }
@@ -223,9 +355,16 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                IBinder binder = findBestBinderCandidate(args);
-                if (binder != null) {
-                    BLocationManager.get().requestLocationUpdates(binder);
+                IBinder listener;
+                if (NexBoxCore.get().isGuestProcess()) {
+                    int listenerIndex = requireLocalLocationListener(method, args);
+                    listener = listenerIndex >= 0 && args[listenerIndex] instanceof IInterface
+                            ? ((IInterface) args[listenerIndex]).asBinder() : null;
+                } else {
+                    listener = legacyHostBinderCandidate(args);
+                }
+                if (listener != null) {
+                    BLocationManager.get().requestLocationUpdates(listener);
                     return defaultReturn(method);
                 }
 
@@ -248,9 +387,16 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                IBinder binder = findBestBinderCandidate(args);
-                if (binder != null) {
-                    BLocationManager.get().requestLocationUpdates(binder);
+                IBinder listener;
+                if (NexBoxCore.get().isGuestProcess()) {
+                    int listenerIndex = requireLocalLocationListener(method, args);
+                    listener = listenerIndex >= 0 && args[listenerIndex] instanceof IInterface
+                            ? ((IInterface) args[listenerIndex]).asBinder() : null;
+                } else {
+                    listener = legacyHostBinderCandidate(args);
+                }
+                if (listener != null) {
+                    BLocationManager.get().requestLocationUpdates(listener);
                     return defaultReturn(method);
                 }
 
@@ -274,25 +420,17 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 // Privacy-first: avoid forwarding to host.
                 return defaultReturn(method);
             }
+            int callbackIndex = requireLocalLocationCallback(method, args);
 
-            BLocation loc = BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName());
-            if (loc == null) {
+            Location sys = BLocationManager.get().getSystemLocationForCurrentProcess();
+            if (sys == null) {
                 return defaultReturn(method);
             }
-            android.location.Location sys = loc.convert2SystemLocation();
 
-            // Best-effort: deliver to any callback-ish binder in args (modern API).
+            // Only the verified local guest callback may receive a synthetic location.
             Object callback = null;
-            if (args != null) {
-                for (Object arg : args) {
-                    if (arg instanceof IInterface) {
-                        String desc = safeGetInterfaceDescriptor(((IInterface) arg).asBinder());
-                        if (desc != null && desc.contains("ILocationCallback")) {
-                            callback = arg;
-                            break;
-                        }
-                    }
-                }
+            if (callbackIndex >= 0 && args[callbackIndex] instanceof IInterface) {
+                callback = args[callbackIndex];
             }
             if (callback != null) {
                 try {
@@ -308,17 +446,23 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                             continue;
                         }
                         if (p[0] == android.location.Location.class) {
-                            m.invoke(callback, sys);
+                            Location delivery = BLocationManager.get().getSystemLocationForCurrentProcess();
+                            if (delivery == null) return defaultReturn(method);
+                            m.invoke(callback, delivery);
                             return defaultReturn(method);
                         }
                         if (List.class.isAssignableFrom(p[0])) {
-                            m.invoke(callback, Collections.singletonList(sys));
+                            Location delivery = BLocationManager.get().getSystemLocationForCurrentProcess();
+                            if (delivery == null) return defaultReturn(method);
+                            m.invoke(callback, Collections.singletonList(delivery));
                             return defaultReturn(method);
                         }
                         try {
                             Class<?> sliceClass = black.android.content.pm.BRParceledListSlice.getRealClass();
                             if (sliceClass != null && p[0] == sliceClass) {
-                                Object slice = ParceledListSliceCompat.create(Collections.singletonList(sys));
+                                Location delivery = BLocationManager.get().getSystemLocationForCurrentProcess();
+                                if (delivery == null) return defaultReturn(method);
+                                Object slice = ParceledListSliceCompat.create(Collections.singletonList(delivery));
                                 m.invoke(callback, slice);
                                 return defaultReturn(method);
                             }
@@ -330,10 +474,9 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 }
             }
 
-            // Fallback: if this call used an ILocationListener, register it for periodic updates.
-            IBinder binder = findBestBinderCandidate(args);
-            if (binder != null) {
-                BLocationManager.get().requestLocationUpdates(binder);
+            if (!NexBoxCore.get().isGuestProcess()) {
+                IBinder listener = legacyHostBinderCandidate(args);
+                if (listener != null) BLocationManager.get().requestLocationUpdates(listener);
             }
             return defaultReturn(method);
         }
@@ -344,13 +487,23 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            boolean guestProcess = NexBoxCore.get().isGuestProcess();
+            if (!guestProcess) {
+                IBinder legacyListener = legacyHostBinderCandidate(args);
+                if (legacyListener != null) BLocationManager.get().removeUpdates(legacyListener);
+                if (BLocationManager.isFakeLocationEnable()) return defaultReturn(method);
+                return method.invoke(who, args);
+            }
+            int listenerIndex = guestProcess ? requireLocalLocationListener(method, args) : -1;
             PendingIntent pendingIntent = findPendingIntent(args);
             if (pendingIntent != null) {
                 FakeLocationPendingIntentDispatcher.unregister(pendingIntent);
             }
-            IBinder binder = findBestBinderCandidate(args);
-            if (binder != null) {
-                BLocationManager.get().removeUpdates(binder);
+            IBinder listener = listenerIndex >= 0 && args[listenerIndex] instanceof IInterface
+                    ? ((IInterface) args[listenerIndex]).asBinder()
+                    : guestProcess ? null : legacyHostBinderCandidate(args);
+            if (listener != null) {
+                if (listener != null) BLocationManager.get().removeUpdates(listener);
             }
 
             if (BLocationManager.isFakeLocationEnable()) {
@@ -368,11 +521,33 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("unregisterLocationListener")
+    public static class UnregisterLocationListener extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!NexBoxCore.get().isGuestProcess()) return method.invoke(who, args);
+            int listenerIndex = requireLocalLocationListener(method, args);
+            if (listenerIndex >= 0 && args[listenerIndex] instanceof IInterface) {
+                IBinder listener = ((IInterface) args[listenerIndex]).asBinder();
+                if (listener != null) BLocationManager.get().removeUpdates(listener);
+            }
+            if (BLocationManager.isFakeLocationEnable()) return defaultReturn(method);
+            try { return method.invoke(who, args); }
+            catch (java.lang.reflect.InvocationTargetException failure) { throw failure.getCause(); }
+        }
+    }
+
     @ProxyMethod("getProviderProperties")
     public static class GetProviderProperties extends MethodHook {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (NexBoxCore.get().isGuestProcess()) {
+                requireGuestHostStateQuery(method, args);
+                ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                        "defaulted", "guest_location_provider_properties_unavailable");
+                return null;
+            }
             Object providerProperties;
             try {
                 providerProperties = method.invoke(who, args);
@@ -383,7 +558,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 }
                 throw e;
             }
-            if (BLocationManager.isFakeLocationEnable()) {
+            if (BLocationManager.isFakeLocationEnable() && hasVirtualLocationAccess()) {
                 BRProviderProperties.get(providerProperties)._set_mHasNetworkRequirement(false);
                 if (BLocationManager.get().getCell(BActivityThread.getUserId(), BActivityThread.getAppPackageName()) == null) {
                     BRProviderProperties.get(providerProperties)._set_mHasCellRequirement(false);
@@ -397,13 +572,16 @@ public class ILocationManagerProxy extends BinderInvocationStub {
     public static class IsLocationEnabledForUser extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            // Virtual environment: prefer "enabled" to avoid framework/service enforcement
-            // killing location-dependent SDKs when host location mode is off.
-            if (BLocationManager.isFakeLocationEnable()) {
-                return true;
+            if (NexBoxCore.get().isGuestProcess()) {
+                requireGuestHostStateQuery(method, args);
+                boolean enabled = hasGuestVirtualLocationBackend();
+                ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                        "defaulted", enabled
+                                ? "guest_virtual_location_enabled"
+                                : "guest_location_state_unavailable");
+                return enabled;
             }
-            // Privacy-first: if fake-location disabled, report disabled.
-            return false;
+            return method.invoke(who, args);
         }
     }
 
@@ -411,10 +589,16 @@ public class ILocationManagerProxy extends BinderInvocationStub {
     public static class IsLocationEnabled extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (BLocationManager.isFakeLocationEnable()) {
-                return true;
+            if (NexBoxCore.get().isGuestProcess()) {
+                requireGuestHostStateQuery(method, args);
+                boolean enabled = hasGuestVirtualLocationBackend();
+                ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                        "defaulted", enabled
+                                ? "guest_virtual_location_enabled"
+                                : "guest_location_state_unavailable");
+                return enabled;
             }
-            return false;
+            return method.invoke(who, args);
         }
     }
 
@@ -423,8 +607,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            
-            return 0;
+            return method.invoke(who, args);
         }
     }
 
@@ -433,8 +616,15 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (BLocationManager.isFakeLocationEnable()) {
-                return LocationManager.GPS_PROVIDER;
+            if (NexBoxCore.get().isGuestProcess()) {
+                requireGuestHostStateQuery(method, args);
+                String bestProvider = hasGuestVirtualLocationBackend()
+                        ? LocationManager.GPS_PROVIDER : null;
+                ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                        "defaulted", bestProvider == null
+                                ? "guest_location_provider_unavailable"
+                                : "guest_virtual_provider_selected");
+                return bestProvider;
             }
             return method.invoke(who, args);
         }
@@ -445,8 +635,15 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (BLocationManager.isFakeLocationEnable()) {
-                return Arrays.asList(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER);
+            if (NexBoxCore.get().isGuestProcess()) {
+                requireGuestHostStateQuery(method, args);
+                List<String> providers = hasGuestVirtualLocationBackend()
+                        ? guestVirtualProviderNames() : Collections.emptyList();
+                ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                        "defaulted", providers.isEmpty()
+                                ? "guest_location_provider_list_unavailable"
+                                : "guest_virtual_provider_list");
+                return providers;
             }
             return method.invoke(who, args);
         }
@@ -456,8 +653,15 @@ public class ILocationManagerProxy extends BinderInvocationStub {
     public static class GetProviders extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (BLocationManager.isFakeLocationEnable()) {
-                return Arrays.asList(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER);
+            if (NexBoxCore.get().isGuestProcess()) {
+                requireGuestHostStateQuery(method, args);
+                List<String> providers = hasGuestVirtualLocationBackend()
+                        ? guestVirtualProviderNames() : Collections.emptyList();
+                ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                        "defaulted", providers.isEmpty()
+                                ? "guest_location_provider_list_unavailable"
+                                : "guest_virtual_provider_list");
+                return providers;
             }
             return method.invoke(who, args);
         }
@@ -467,13 +671,20 @@ public class ILocationManagerProxy extends BinderInvocationStub {
     public static class IsProviderEnabled extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (!BLocationManager.isFakeLocationEnable()) {
-                return method.invoke(who, args);
+            if (NexBoxCore.get().isGuestProcess()) {
+                requireGuestHostStateQuery(method, args);
+                if (!hasGuestVirtualLocationBackend()) {
+                    ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                            "defaulted", "guest_location_state_unavailable");
+                    return false;
+                }
+                String provider = (String) args[0];
+                boolean enabled = isGuestVirtualProvider(provider);
+                ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                        "defaulted", "guest_virtual_provider_state");
+                return enabled;
             }
-            String provider = args != null && args.length > 0 ? (String) args[0] : null;
-            return Objects.equals(provider, LocationManager.GPS_PROVIDER)
-                    || Objects.equals(provider, LocationManager.NETWORK_PROVIDER)
-                    || Objects.equals(provider, LocationManager.PASSIVE_PROVIDER);
+            return method.invoke(who, args);
         }
     }
 
@@ -482,14 +693,61 @@ public class ILocationManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (!BLocationManager.isFakeLocationEnable()) {
-                return method.invoke(who, args);
+            if (NexBoxCore.get().isGuestProcess()) {
+                requireGuestHostStateQuery(method, args);
+                if (!hasGuestVirtualLocationBackend()) {
+                    ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                            "defaulted", "guest_location_state_unavailable");
+                    return false;
+                }
+                String provider = (String) args[0];
+                boolean enabled = isGuestVirtualProvider(provider);
+                ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                        "defaulted", "guest_virtual_provider_state");
+                return enabled;
             }
-            String provider = args != null && args.length > 0 ? (String) args[0] : null;
-            return Objects.equals(provider, LocationManager.GPS_PROVIDER)
-                    || Objects.equals(provider, LocationManager.NETWORK_PROVIDER)
-                    || Objects.equals(provider, LocationManager.PASSIVE_PROVIDER);
+            return method.invoke(who, args);
         }
+    }
+
+    @ProxyMethod("hasProvider")
+    public static class HasProvider extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!NexBoxCore.get().isGuestProcess()) return method.invoke(who, args);
+            requireGuestHostStateQuery(method, args);
+            boolean available = hasGuestVirtualLocationBackend()
+                    && isGuestVirtualProvider((String) args[0]);
+            ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                    "defaulted", available
+                            ? "guest_virtual_provider_available"
+                            : "guest_location_provider_unavailable");
+            return available;
+        }
+    }
+
+    @ProxyMethod("getBackgroundThrottlingWhitelist")
+    public static class GetBackgroundThrottlingWhitelist extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (!NexBoxCore.get().isGuestProcess()) return method.invoke(who, args);
+            requireGuestHostStateQuery(method, args);
+            ServiceContractDiagnostics.record("LocationManager", method.getName(),
+                    "defaulted", "guest_background_location_policy_unavailable");
+            return new String[0];
+        }
+    }
+
+    private static boolean targetsCurrentAndroidUser(Object[] args, int userIndex) {
+        if (args == null || userIndex >= args.length || !(args[userIndex] instanceof Integer)) return false;
+        int user = (Integer) args[userIndex];
+        return user == NexBoxCore.getHostUserId() || user == BActivityThread.getUserId();
+    }
+
+    private static boolean isGuestVirtualProvider(String provider) {
+        return Objects.equals(provider, LocationManager.GPS_PROVIDER)
+                || Objects.equals(provider, LocationManager.NETWORK_PROVIDER)
+                || Objects.equals(provider, LocationManager.PASSIVE_PROVIDER);
     }
 
     @ProxyMethod("setExtraLocationControllerPackageEnabled")

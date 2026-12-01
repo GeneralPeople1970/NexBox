@@ -6,12 +6,16 @@ import android.os.Parcel;
 import android.os.Process;
 import android.os.Bundle;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.content.Context;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.List;
 
 import black.android.os.storage.BRStorageManager;
@@ -35,6 +39,7 @@ import com.nexbox.core.utils.Slog;
 
 public class BStorageManagerService extends IBStorageManagerService.Stub implements ISystemService {
     private static final BStorageManagerService sService = new BStorageManagerService();
+    private static long sNextMkdirsFailureLog;
 
     public static BStorageManagerService get() {
         return sService;
@@ -133,6 +138,71 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
     }
 
     @Override
+    public boolean mkdirs(int uid, String packageName, String path, int userId, long userGeneration)
+            throws RemoteException {
+        try {
+            return createGuestDirectory(uid, packageName, path, userId, userGeneration);
+        } catch (RuntimeException failure) {
+            logMkdirsFailure(userId, userGeneration, failure.getClass().getSimpleName());
+            throw failure;
+        }
+    }
+
+    private boolean createGuestDirectory(int uid, String packageName, String path, int userId,
+            long userGeneration) {
+        Object lifecycle = BPackageManagerService.get().getLifecycleLock();
+        synchronized (lifecycle) {
+            ProcessRecord caller = requireStorageCaller(userId);
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (caller == null || packageName == null || !caller.getPackageName().equals(packageName)
+                    || uid != caller.buid || BPackageManagerService.get().getAppId(packageName) != uid
+                    || user == null || userGeneration <= 0 || caller.userGeneration != userGeneration
+                    || user.createTime != userGeneration) {
+                throw new SecurityException("Storage mkdirs owner does not match the current guest");
+            }
+
+            File directory;
+            try {
+                directory = resolveGuestMkdirsTarget(userId, packageName, path);
+            } catch (IOException | RuntimeException failure) {
+                throw new SecurityException("Storage mkdirs path is outside the guest-owned directories", failure);
+            }
+
+            if (!directory.isDirectory()) directory.mkdirs();
+
+            ProcessRecord currentCaller = requireStorageCaller(userId);
+            BUserInfo currentUser = BUserManagerService.get().getUserInfo(userId);
+            if (currentCaller != caller || currentUser == null || currentUser.createTime != userGeneration
+                    || currentCaller.userGeneration != userGeneration
+                    || !packageName.equals(currentCaller.getPackageName())
+                    || currentCaller.buid != uid) {
+                throw new SecurityException("Storage user lifetime changed during mkdirs");
+            }
+            File verifiedDirectory;
+            try {
+                verifiedDirectory = resolveGuestMkdirsTarget(userId, packageName, directory.getPath());
+            } catch (IOException | RuntimeException failure) {
+                throw new SecurityException("Storage mkdirs result escaped the guest-owned directories", failure);
+            }
+            boolean created = directory.equals(verifiedDirectory)
+                    && Files.isDirectory(verifiedDirectory.toPath(), LinkOption.NOFOLLOW_LINKS);
+            if (!created) logMkdirsFailure(userId, userGeneration, "directory_not_created");
+            return created;
+        }
+    }
+
+    private static void logMkdirsFailure(int userId, long generation, String reason) {
+        long now = SystemClock.elapsedRealtime();
+        synchronized (BStorageManagerService.class) {
+            if (now < sNextMkdirsFailureLog) return;
+            sNextMkdirsFailureLog = now + 5000L;
+        }
+        Slog.w("BStorageManager", "action=mkdirs stage=failed virtualUser="
+                + userId + " generation=" + generation
+                + " reason=" + reason);
+    }
+
+    @Override
     public Uri getUriForFile(String file) throws RemoteException {
         if (file == null || file.isEmpty() || !new File(file).isAbsolute()) {
             throw new IllegalArgumentException("An absolute share file is required");
@@ -150,6 +220,50 @@ public class BStorageManagerService extends IBStorageManagerService.Stub impleme
                         ProxyManifest.getProxyFileProvider(), requested);
             } catch (IOException failure) {
                 throw new IllegalArgumentException("Share file path could not be verified", failure);
+            }
+        }
+    }
+
+    private static File resolveGuestMkdirsTarget(int userId, String packageName, String path)
+            throws IOException {
+        if (path == null || path.isEmpty() || !new File(path).isAbsolute()
+                || StorageMkdirsPolicy.hasParentComponent(path)) {
+            throw new SecurityException("Storage mkdirs requires a normalized absolute path");
+        }
+        String relocated = BEnvironment.relocateLegacyPath(path);
+        if (relocated == null || relocated.isEmpty() || StorageMkdirsPolicy.hasParentComponent(relocated)) {
+            throw new SecurityException("Storage mkdirs path is invalid");
+        }
+
+        File externalUser = BEnvironment.getExternalUserDir(userId).getAbsoluteFile();
+        Path externalUserPath = externalUser.toPath().normalize();
+        File canonicalExternalUser = externalUser.getCanonicalFile();
+        if (!externalUserPath.equals(canonicalExternalUser.toPath())) {
+            throw new SecurityException("Virtual external storage root contains a symbolic link");
+        }
+
+        File requested = new File(relocated).getAbsoluteFile();
+        Path requestedPath = requested.toPath().normalize();
+        if (!requestedPath.equals(requested.toPath()) || !requestedPath.startsWith(externalUserPath)) {
+            throw new SecurityException("Storage mkdirs path is not in the current virtual user root");
+        }
+        requireNoSymbolicLinkComponents(externalUserPath, requestedPath);
+        File canonicalRequested = requested.getCanonicalFile();
+        if (!requestedPath.equals(canonicalRequested.toPath())
+                || !StorageMkdirsPolicy.isAllowedCanonicalDirectory(
+                        canonicalExternalUser.getPath(), canonicalRequested.getPath(), packageName)) {
+            throw new SecurityException("Storage mkdirs path is not owned by the current guest package");
+        }
+        return canonicalRequested;
+    }
+
+    private static void requireNoSymbolicLinkComponents(Path root, Path target) throws IOException {
+        if (!target.startsWith(root)) throw new SecurityException("Storage path escaped its root");
+        Path current = root;
+        for (Path component : root.relativize(target)) {
+            current = current.resolve(component);
+            if (Files.isSymbolicLink(current)) {
+                throw new SecurityException("Storage mkdirs path contains a symbolic link");
             }
         }
     }

@@ -22,8 +22,10 @@ import com.nexbox.core.core.system.ISystemService;
 import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.core.system.user.BUserStatus;
 import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.entity.JobRecord;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 import com.nexbox.core.proxy.ProxyJobService;
 import com.nexbox.core.utils.JobCompat;
 import com.nexbox.core.utils.Slog;
@@ -65,13 +67,37 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         return new AtomicFile(new File(BEnvironment.getSystemDir(), "jobs-v2.bin"));
     }
     private ProcessRecord caller() {
-        ProcessRecord process = BProcessManagerService.get().findProcessByPid(Binder.getCallingPid());
-        if (Binder.getCallingUid() != android.os.Process.myUid() || process == null
-                || process.bActivityThread == null || !process.bActivityThread.asBinder().isBinderAlive()
-                || !valid(process.userId, process.userGeneration)) {
-            throw new SecurityException("Unknown or expired virtual job caller");
+        int callingPid = Binder.getCallingPid();
+        int callingUid = Binder.getCallingUid();
+        ProcessRecord process = BProcessManagerService.get().findProcessByPid(callingPid);
+        BUserInfo user = process == null ? null : BUserManagerService.get().getUserInfo(process.userId);
+        if (!isCurrentGuest(callingUid, callingPid, process, user)) {
+            rejectCaller("caller");
         }
         return process;
+    }
+    private boolean isCurrentGuest(int callingUid, int callingPid, ProcessRecord process, BUserInfo user) {
+        return JobCallerPolicy.isCurrentGuest(callingUid, NexBoxCore.getHostUid(),
+                callingPid, process == null ? -1 : process.pid,
+                process != null && process.uid == NexBoxCore.getHostUid()
+                        && BProcessManagerService.get().findProcessByPid(callingPid) == process,
+                process != null && process.bActivityThread != null
+                        && process.bActivityThread.asBinder().isBinderAlive(),
+                process == null ? -1 : process.userId,
+                process == null ? 0L : process.userGeneration,
+                user == null ? -1 : user.id,
+                user == null ? 0L : user.createTime,
+                user != null && user.status == BUserStatus.ENABLE);
+    }
+    private void requireCurrentCaller(ProcessRecord expected, String operation) {
+        BUserInfo user = expected == null ? null : BUserManagerService.get().getUserInfo(expected.userId);
+        if (expected == null || !isCurrentGuest(expected.uid, expected.pid, expected, user)) {
+            rejectCaller(operation);
+        }
+    }
+    private void rejectCaller(String operation) {
+        ServiceContractDiagnostics.record("JobManager", operation, "rejected", "guest_job_caller_unavailable");
+        throw new SecurityException("Unknown, disabled, or expired virtual job caller");
     }
     private boolean valid(int userId, long generation) {
         BUserInfo user = BUserManagerService.get().getUserInfo(userId);
@@ -112,6 +138,11 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
                         new Intent().setComponent(info.getService()), PackageManager.GET_META_DATA, null, owner.userId);
                 if (resolved == null || resolved.serviceInfo == null
                         || !"android.permission.BIND_JOB_SERVICE".equals(resolved.serviceInfo.permission)) return JobScheduler.RESULT_FAILURE;
+                if (Build.VERSION.SDK_INT >= 34 && info.isUserInitiated() && !declaresUserInitiatedJobs(owner)) {
+                    Slog.w("BJobManager", "action=schedule stage=rejected reason=guest_permission_not_declared"
+                            + " userId=" + owner.userId + " generation=" + owner.userGeneration);
+                    return JobScheduler.RESULT_FAILURE;
+                }
                 long identity = Binder.clearCallingIdentity();
                 JobRecord previous = find(owner, namespace, info.getId());
                 JobRecord record = new JobRecord();
@@ -132,6 +163,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
                     records.put(record.hostId, record);
                     // Save ownership before OS submission; a crash cannot leave an adoptable unowned job.
                     if (!save()) { restore(previous, record); return JobScheduler.RESULT_FAILURE; }
+                    requireCurrentCaller(owner, "schedule");
                     int result = work == null ? scheduler().schedule(proxy) : scheduler().enqueue(proxy, work);
                     if (result != JobScheduler.RESULT_SUCCESS) restore(previous, record);
                     else {
@@ -204,6 +236,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
                 load();
                 List<JobInfo> result = new ArrayList<>();
                 for (JobRecord r : records.values()) if (owns(r, owner, namespace, allNamespaces) && pending(r)) result.add(JobCompat.copy(r.mJobInfo));
+                requireCurrentCaller(owner, "getPendingJobs");
                 return result;
             }
         } finally { Binder.restoreCallingIdentity(identity); }
@@ -217,6 +250,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
                 load();
                 List<JobRecord> result = new ArrayList<>();
                 for (JobRecord r : records.values()) if (owns(r, owner, null, true) && pending(r)) result.add(r);
+                requireCurrentCaller(owner, "getPendingJobRecords");
                 return result;
             }
         } finally { Binder.restoreCallingIdentity(identity); }
@@ -229,11 +263,16 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
             synchronized (this) {
                 load();
                 JobRecord r = find(owner, namespace, jobId);
-                if (r == null || !pending(r)) return new int[] { -2 };
+                if (r == null || !pending(r)) {
+                    requireCurrentCaller(owner, "getPendingJobReasons");
+                    return new int[] { -2 };
+                }
                 try {
                     Object value = JobScheduler.class.getMethod(multiple ? "getPendingJobReasons" : "getPendingJobReason", int.class)
                             .invoke(scheduler(), r.hostId);
-                    return multiple ? (int[]) value : new int[] { (Integer) value };
+                    int[] result = multiple ? (int[]) value : new int[] { (Integer) value };
+                    requireCurrentCaller(owner, "getPendingJobReasons");
+                    return result;
                 } catch (ReflectiveOperationException failure) {
                     throw new UnsupportedOperationException("Job pending reasons are unavailable", failure);
                 }
@@ -248,7 +287,9 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
             synchronized (this) {
                 load();
                 JobRecord r = find(owner, namespace, jobId);
-                return r != null && pending(r) ? JobCompat.copy(r.mJobInfo) : null;
+                JobInfo result = r != null && pending(r) ? JobCompat.copy(r.mJobInfo) : null;
+                requireCurrentCaller(owner, "getPendingJob");
+                return result;
             }
         } finally { Binder.restoreCallingIdentity(identity); }
     }
@@ -260,6 +301,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
             synchronized (this) {
                 load();
                 JobRecord r = find(owner, namespace, jobId);
+                requireCurrentCaller(owner, "cancel");
                 if (r != null) { remove(r); save(); }
             }
         } finally { Binder.restoreCallingIdentity(identity); }
@@ -271,6 +313,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
         try {
             synchronized (this) {
                 load();
+                requireCurrentCaller(owner, "cancelAll");
                 for (JobRecord r : new ArrayList<>(records.values())) if (owns(r, owner, namespace, allNamespaces)) remove(r);
                 save();
             }
@@ -404,18 +447,27 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     }
     @Override public boolean canRunUserInitiatedJobs() {
         ProcessRecord owner = caller();
-        android.content.pm.PackageInfo info = BPackageManagerService.get().getPackageInfo(owner.info.packageName,
-                PackageManager.GET_PERMISSIONS, owner.userId);
-        boolean declared = false;
-        if (info != null && info.requestedPermissions != null) {
-            for (String permission : info.requestedPermissions) if ("android.permission.RUN_USER_INITIATED_JOBS".equals(permission)) declared = true;
-        }
+        boolean declared = declaresUserInitiatedJobs(owner);
+        requireCurrentCaller(owner, "canRunUserInitiatedJobs");
         if (!declared) return false;
         long identity = Binder.clearCallingIdentity();
         try {
-            return (Boolean) JobScheduler.class.getMethod("canRunUserInitiatedJobs").invoke(scheduler());
+            boolean result = (Boolean) JobScheduler.class.getMethod("canRunUserInitiatedJobs").invoke(scheduler());
+            requireCurrentCaller(owner, "canRunUserInitiatedJobs");
+            return result;
         } catch (ReflectiveOperationException unavailable) { return false; }
         finally { Binder.restoreCallingIdentity(identity); }
+    }
+
+    private boolean declaresUserInitiatedJobs(ProcessRecord owner) {
+        android.content.pm.PackageInfo info = BPackageManagerService.get().getPackageInfo(owner.info.packageName,
+                PackageManager.GET_PERMISSIONS, owner.userId);
+        if (info != null && info.requestedPermissions != null) {
+            for (String permission : info.requestedPermissions) {
+                if ("android.permission.RUN_USER_INITIATED_JOBS".equals(permission)) return true;
+            }
+        }
+        return false;
     }
     @Override public boolean dispatchJobEvent(JobParameters params, JobWorkItem work, String event) throws RemoteException {
         if (Binder.getCallingUid() != android.os.Process.myUid() || !isHostMainProcess(Binder.getCallingPid())) {
@@ -447,6 +499,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     }
     @Override public synchronized void finishJob(int hostId, String nonce, boolean completed) {
         ProcessRecord owner = caller();
+        requireCurrentCaller(owner, "finishJob");
         String key = hostId + ":" + nonce;
         ProcessRecord process = running.get(key);
         if (process == null || process.pid != owner.pid || process.userGeneration != owner.userGeneration) return;
@@ -461,6 +514,7 @@ public class BJobManagerService extends IBJobManagerService.Stub implements ISys
     }
     @Override public synchronized void markJobStarted(int hostId, String nonce) {
         ProcessRecord owner = caller();
+        requireCurrentCaller(owner, "markJobStarted");
         String key = hostId + ":" + nonce;
         ProcessRecord process = running.get(key);
         if (process != null && process.pid == owner.pid && process.userGeneration == owner.userGeneration) acknowledged.add(key);

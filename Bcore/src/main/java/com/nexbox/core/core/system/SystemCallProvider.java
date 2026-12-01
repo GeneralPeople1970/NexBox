@@ -4,6 +4,7 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 
@@ -47,31 +48,43 @@ public class SystemCallProvider extends ContentProvider {
     @Override
     public Bundle call(@NonNull String method, @Nullable String arg, @Nullable Bundle extras) {
         try {
-            Slog.d(TAG, "call: " + method + ", " + extras);
-            if ("VM".equals(method)) {
-                if (!mSystemReady) return null;
-                Bundle bundle = new Bundle();
-                if (extras != null) {
-                    String name = extras.getString(NexBoxIpcKeys.SYSTEM_SERVICE_NAME);
-                    Slog.d(TAG, "Requesting service: " + name);
-                    IBinder service = ServiceManager.getService(name);
-                    if (service != null) {
-                        BundleCompat.putBinder(bundle, NexBoxIpcKeys.SYSTEM_SERVICE_BINDER, service);
-                        Slog.d(TAG, "Service " + name + " provided successfully");
-                    } else {
-                        Slog.w(TAG, "Service " + name + " not found");
-                    }
-                }
-                return bundle;
+            Slog.d(TAG, "stage=call method=" + ("VM".equals(method) ? "VM" : "other"));
+            String serviceName = requireServiceName(method, arg, extras);
+            int callingUid = Binder.getCallingUid();
+            int callingPid = Binder.getCallingPid();
+            BProcessManagerService.get().authorizeCoreServiceRequest(callingUid, callingPid);
+            if (!mSystemReady) return null;
+
+            Bundle bundle = new Bundle();
+            IBinder service = ServiceManager.getService(serviceName);
+            if (service != null) {
+                BundleCompat.putBinder(bundle, NexBoxIpcKeys.SYSTEM_SERVICE_BINDER, service);
+                Slog.d(TAG, "stage=serviceLookup result=available");
+            } else {
+                Slog.w(TAG, "stage=serviceLookup result=unavailable");
             }
-            return super.call(method, arg, extras);
+            return bundle;
+        } catch (SecurityException rejected) {
+            throw rejected;
         } catch (Exception e) {
-            Slog.e(TAG, "Error in SystemCallProvider call method: " + method, e);
+            Slog.e(TAG, "stage=call result=failed exceptionType=" + e.getClass().getSimpleName());
             
             Bundle errorBundle = new Bundle();
-            errorBundle.putString("error", e.getMessage());
+            errorBundle.putString("error", "internal-error");
             return errorBundle;
         }
+    }
+
+    private static String requireServiceName(String method, String arg, Bundle extras) {
+        if (!"VM".equals(method) || arg != null || extras == null || extras.size() != 1
+                || !extras.containsKey(NexBoxIpcKeys.SYSTEM_SERVICE_NAME)) {
+            throw new SecurityException("Invalid NexBox core service request");
+        }
+        String serviceName = extras.getString(NexBoxIpcKeys.SYSTEM_SERVICE_NAME);
+        if (!ServiceManager.isSupportedServiceName(serviceName)) {
+            throw new SecurityException("Unsupported NexBox core service request");
+        }
+        return serviceName;
     }
 
     @Nullable

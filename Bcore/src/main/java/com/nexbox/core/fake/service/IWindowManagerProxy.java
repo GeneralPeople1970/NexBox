@@ -2,6 +2,8 @@ package com.nexbox.core.fake.service;
 
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 
 import java.lang.reflect.Method;
 
@@ -69,9 +71,52 @@ public class IWindowManagerProxy extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && WindowManagerRawIpcPolicy.exposeWrapperBinder(
+                        com.nexbox.core.NexBoxCore.get().isGuestProcess())) {
+            return this;
+        }
+        if (com.nexbox.core.NexBoxCore.get().isGuestProcess()) {
+            String[] parameterTypes = new String[method.getParameterTypes().length];
+            for (int index = 0; index < parameterTypes.length; index++) {
+                parameterTypes[index] = method.getParameterTypes()[index].getName();
+            }
+            WindowManagerGlobalStatePolicy.Decision decision =
+                    WindowManagerGlobalStatePolicy.classify(method.getDeclaringClass().getName(),
+                            method.getName(), method.getReturnType().getName(), parameterTypes);
+            if (decision != WindowManagerGlobalStatePolicy.Decision.ALLOW) {
+                if (decision == WindowManagerGlobalStatePolicy.Decision.REJECT_UNSUPPORTED_SIGNATURE) {
+                    ServiceContractDiagnostics.record("WindowManager", method.getName(),
+                            "rejected", "unsupported_global_window_state_signature");
+                    throw new UnsupportedOperationException(
+                            "Unsupported guest global window-state signature");
+                }
+                if (!WindowManagerGlobalStatePolicy.hasArguments(method.getName(),
+                        method.getParameterTypes(), args)) {
+                    ServiceContractDiagnostics.record("WindowManager", method.getName(),
+                            "rejected", "malformed_global_window_state_arguments");
+                    throw new IllegalArgumentException("Invalid guest window-state request");
+                }
+                ServiceContractDiagnostics.record("WindowManager", method.getName(),
+                        "rejected", "guest_global_window_state_backend_unavailable");
+                throw new UnsupportedOperationException(
+                        "Global display policy is unavailable in this guest");
+            }
+        }
         if (!"openSession".equals(method.getName())) return super.invoke(proxy, method, args);
         // This dispatch must already work while inject() publishes the global service cache.
         return TextInputDiagnostics.call(Component.WINDOW, method.getName(),
                 () -> IWindowSessionProxy.wrap((IInterface) super.invoke(proxy, method, args)));
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (WindowManagerRawIpcPolicy.rejectRawTransact(
+                com.nexbox.core.NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "WindowManager", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest WindowManager transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 }

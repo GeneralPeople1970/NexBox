@@ -9,6 +9,7 @@ import androidx.annotation.Keep;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -25,6 +26,8 @@ import com.nexbox.core.utils.compat.DexFileCompat;
 import com.nexbox.core.core.system.JarManager;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.xposed.RuntimeLog;
+import com.nexbox.core.xposed.BinderIdentityHook;
+import org.lsposed.hiddenapibypass.HiddenApiBypass;
 import java.nio.charset.StandardCharsets;
 
 
@@ -32,14 +35,17 @@ public class NativeCore {
     public static final String TAG = "NativeCore";
     private static final ThreadLocal<Boolean> RESOLVING_CALLER = new ThreadLocal<>();
     private static final AtomicLong LAST_CALLER_LOOKUP_WARNING = new AtomicLong(-10000L);
+    private static volatile boolean binderIdentityReady;
+    private static final AutoCloseable NO_BINDER_IDENTITY = () -> { };
 
     static {
 
         System.loadLibrary("nexbox");
-        RuntimeLog.addConfigurationListener(NativeCore::setLoggingEnabled);
+        RuntimeLog.addConfigurationListener(enabled -> setLoggingEnabled(enabled,
+                enabled && RuntimeLog.isEnabled(android.util.Log.DEBUG)));
     }
 
-    private static native void setLoggingEnabled(boolean enabled);
+    private static native void setLoggingEnabled(boolean enabled, boolean detailed);
 
     /** Read-only diagnostic self-test, invoked only by the debug instrumentation service. */
     @Keep
@@ -81,30 +87,66 @@ public class NativeCore {
     );
 
 
-    @Keep
-    public static int getCallingUid(int origCallingUid) {
+    public static synchronized void initializeBinderIdentity() {
+        if (binderIdentityReady) return;
+        AppConfig config = BActivityThread.getAppConfig();
+        if (!NexBoxCore.get().isGuestProcess() || config == null
+                || config.buid < Process.FIRST_APPLICATION_UID) {
+            throw new IllegalStateException("A bound guest is required for Binder identity");
+        }
         try {
-            // System services and non-guest container processes keep their real Binder caller.
-            // Do not reject multi-user host UIDs by comparing the full UID with an app-id range.
-            if (origCallingUid != NexBoxCore.getHostUid() || !NexBoxCore.get().isGuestProcess()) {
-                return origCallingUid;
+            Method dispatch;
+            Class<?>[] parameters = {int.class, long.class, long.class, int.class};
+            try {
+                dispatch = Binder.class.getDeclaredMethod("execTransact", parameters);
+                dispatch.setAccessible(true);
+            } catch (NoSuchMethodException | SecurityException ordinaryFailure) {
+                dispatch = HiddenApiBypass.getDeclaredMethod(Binder.class, "execTransact", parameters);
+                dispatch.setAccessible(true);
             }
-            AppConfig config = BActivityThread.getAppConfig();
-            if (config == null || config.buid < Process.FIRST_APPLICATION_UID) return origCallingUid;
-            int callerPid = Binder.getCallingPid();
-            int asyncUid = GuestProviderIdentity.getUid();
-            // Only a receiver-authenticated oneway boundary may supply a UID without a PID.
-            // Clearing Binder identity or making a local/outgoing hop must not inherit it.
-            if (callerPid == 0 && asyncUid >= Process.FIRST_APPLICATION_UID) return asyncUid;
-            return CallingUidPolicy.resolve(origCallingUid, NexBoxCore.getHostUid(),
-                    callerPid, Process.myPid(), config.buid,
-                    LocalProviderIdentity.isSystemProvider(), NativeCore::resolveGuestCallerUid);
-        } catch (RuntimeException failure) {
-            // Never replace an unknown caller with SYSTEM_UID, this app, or the process launcher.
-            logCallerLookupFailure(-1, failure.getClass().getSimpleName());
-            return origCallingUid;
+            BinderIdentityHook.install(dispatch, NativeCore::enterIncomingBinderIdentity);
+            configureBinderIdentity(NexBoxCore.getHostUid(), config.buid);
+            setBinderSystemProvider(LocalProviderIdentity.isSystemProvider());
+            setBinderAsyncUid(GuestProviderIdentity.getUid());
+            binderIdentityReady = true;
+            Slog.i(TAG, "action=installCallingIdentity stage=installed boundary=Binder.execTransact"
+                    + " criticalPath=native_only");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            Slog.e(TAG, "action=installCallingIdentity stage=failed reason="
+                    + failure.getClass().getSimpleName());
+            throw new IllegalStateException("Safe Binder identity dispatch is unavailable", failure);
         }
     }
+
+    // All registry IPC runs with a managed transition frame, before entering onTransact.
+    private static AutoCloseable enterIncomingBinderIdentity() {
+        if (!binderIdentityReady) return NO_BINDER_IDENTITY;
+        long caller = realBinderCallingIdentity();
+        int realUid = (int) (caller >>> 32);
+        int callerPid = (int) caller;
+        if (realUid != NexBoxCore.getHostUid() || callerPid <= 0) return NO_BINDER_IDENTITY;
+        AppConfig config = BActivityThread.getAppConfig();
+        int mapped = config == null ? realUid : CallingUidPolicy.resolve(realUid, realUid,
+                callerPid, Process.myPid(), config.buid, LocalProviderIdentity.isSystemProvider(),
+                NativeCore::resolveGuestCallerUid);
+        long identity = ((long) callerPid << 32) | (mapped & 0xffffffffL);
+        long previous = replaceBinderIncomingIdentity(identity);
+        return () -> replaceBinderIncomingIdentity(previous);
+    }
+
+    public static void updateBinderAsyncUid(int uid) {
+        if (binderIdentityReady) setBinderAsyncUid(uid);
+    }
+
+    public static void updateBinderSystemProvider(boolean system) {
+        if (binderIdentityReady) setBinderSystemProvider(system);
+    }
+
+    private static native void configureBinderIdentity(int hostUid, int guestUid);
+    private static native long realBinderCallingIdentity();
+    private static native long replaceBinderIncomingIdentity(long identity);
+    private static native void setBinderAsyncUid(int uid);
+    private static native void setBinderSystemProvider(boolean system);
 
     private static int resolveGuestCallerUid(int callerPid) {
         if (Boolean.TRUE.equals(RESOLVING_CALLER.get())) return -1;

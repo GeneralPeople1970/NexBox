@@ -3,6 +3,7 @@ package com.nexbox.core.media;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -12,8 +13,10 @@ import android.util.Base64;
 import android.webkit.MimeTypeMap;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.core.env.BEnvironment;
+import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
+import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.core.system.xposed.XposedCallerGuard;
 import com.nexbox.core.utils.compat.BundleCompat;
@@ -26,9 +29,11 @@ import java.util.*;
 
 /** Core-process document ownership and persistable grants. Never addresses phone storage. */
 public final class PrivateDocuments {
+    private static final int MAX_SHARED_READ_GRANTS = 256;
     private static final Map<String, Bundle> sessions = new HashMap<>();
     private static JSONObject grants;
     private static final Map<String, ProcessRecord> temporary = new HashMap<>();
+    private static final Map<String, List<SharedReadGrant>> sharedReadGrants = new HashMap<>();
     private static final AtomicFile store = new AtomicFile(new File(BEnvironment.getSystemDir(), "document-grants.json"));
     private PrivateDocuments() { }
     public static String authority() { return NexBoxCore.getHostPkg() + ".nexbox.Documents"; }
@@ -54,6 +59,11 @@ public final class PrivateDocuments {
             try {
                 ProcessRecord p = caller();
                 Bundle response = new Bundle();
+                if ("checkUri".equals(operation)) {
+                    Uri uri = BundleCompat.getParcelable(request, "uri", Uri.class);
+                    response.putBoolean("granted", checkUri(p, uri, request.getInt("flags"), request.getBoolean("full")));
+                    return response;
+                }
                 if ("session".equals(operation)) {
                     Intent intent = BundleCompat.getParcelable(request, "intent", Intent.class);
                     if (intent == null) throw new IllegalArgumentException("Missing selection intent");
@@ -68,22 +78,123 @@ public final class PrivateDocuments {
                     String token = UUID.randomUUID().toString(); sessions.put(token, session); response.putString("session", token);
                     return response;
                 }
+                if ("grantRead".equals(operation)) {
+                    ProcessRecord grantor = caller();
+                    if (request == null) throw new IllegalArgumentException("Missing document grant request");
+                    Uri uri = BundleCompat.getParcelable(request, "uri", Uri.class);
+                    String recipientPackage = request.getString("targetPackage");
+                    int flags = request.getInt("flags");
+                    grantRead(grantor, uri, recipientPackage, flags);
+                    response.putBoolean("granted", true);
+                    return response;
+                }
+                if ("revokeRead".equals(operation)) {
+                    ProcessRecord grantor = caller();
+                    if (request == null) throw new IllegalArgumentException("Missing document revoke request");
+                    Uri uri = BundleCompat.getParcelable(request, "uri", Uri.class);
+                    int flags = request.getInt("flags");
+                    String recipientPackage = request.getString("targetPackage");
+                    String id = requireSingleDocumentId(uri, grantor, flags);
+                    List<SharedReadGrant> shares = sharedReadGrants.get(uri.toString());
+                    if (shares != null) {
+                        boolean ownsMatchingGrant = false;
+                        boolean hasForeignMatchingGrant = false;
+                        for (SharedReadGrant share : shares) {
+                            if (!share.documentId.equals(id)
+                                    || recipientPackage != null
+                                    && !recipientPackage.equals(share.granteePackage)) continue;
+                            if (share.grantorProcess == grantor
+                                    && share.grantorPackage.equals(grantor.getPackageName())
+                                    && share.grantorAppId == grantor.buid
+                                    && share.userId == grantor.userId
+                                    && share.generation == grantor.userGeneration) {
+                                ownsMatchingGrant = true;
+                            } else {
+                                hasForeignMatchingGrant = true;
+                            }
+                        }
+                        if (!ownsMatchingGrant && hasForeignMatchingGrant) {
+                            throw new SecurityException(
+                                    "Guest cannot revoke another process document grant");
+                        }
+                        shares.removeIf(share -> share.grantorProcess == grantor
+                                && share.userId == grantor.userId
+                                && share.generation == grantor.userGeneration
+                                && share.grantorPackage.equals(grantor.getPackageName())
+                                && (recipientPackage == null
+                                || recipientPackage.equals(share.granteePackage))
+                                && share.documentId.equals(id));
+                        if (shares.isEmpty()) sharedReadGrants.remove(uri.toString());
+                    }
+                    response.putBoolean("revoked", true);
+                    return response;
+                }
                 if ("listGrants".equals(operation)) {
+                    if (request == null || !Boolean.TRUE.equals(BundleCompat.getValue(request, "incoming"))
+                            || !(BundleCompat.getValue(request, "persistedOnly") instanceof Boolean)) {
+                        throw new UnsupportedOperationException("Only this caller's incoming document grants are supported");
+                    }
+                    boolean persistedOnly = request.getBoolean("persistedOnly");
                     ArrayList<Bundle> list = new ArrayList<>();
                     for (String key : keys(grants())) {
                         JSONObject entry = grants().getJSONObject(key);
-                        if (!belongs(entry, p) || entry.optInt("persisted") == 0) continue;
+                        int persisted = entry.optInt("persisted");
+                        if (!belongs(entry, p) || persisted == 0
+                                && (persistedOnly || temporary.get(key) != p || entry.optInt("offered") == 0)) continue;
                         Bundle value = new Bundle(); value.putString("uri", entry.getString("uri"));
-                        value.putInt("flags", entry.getInt("persisted")); value.putLong("time", entry.getLong("time")); list.add(value);
+                        // Like UriGrantsManagerService, even an unfiltered list reports the
+                        // persisted modes/time; transient-only entries have 0/INVALID_TIME.
+                        value.putInt("flags", persisted); value.putLong("time", persisted == 0 ? Long.MIN_VALUE : entry.getLong("time")); list.add(value);
+                    }
+                    if (!persistedOnly) {
+                        pruneDeadSharedReadGrants();
+                        Set<String> sharedUris = new HashSet<>();
+                        for (List<SharedReadGrant> shares
+                                : new ArrayList<>(sharedReadGrants.values())) {
+                            for (SharedReadGrant share : new ArrayList<>(shares)) {
+                                if (share.granteePackage.equals(p.getPackageName())
+                                        && PrivateDocumentGrantPolicy.matchesVirtualUid(
+                                        share.userId, p.buid, share.granteeVirtualUid)
+                                        && share.userId == p.userId
+                                        && share.generation == p.userGeneration
+                                        && !sharedUris.contains(share.uri)
+                                        && hasSharedReadAccess(share.documentId, p, share.uri)
+                                        && sharedUris.add(share.uri)) {
+                                    Bundle value = new Bundle();
+                                    value.putString("uri", share.uri);
+                                    value.putInt("flags", 0);
+                                    value.putLong("time", Long.MIN_VALUE);
+                                    list.add(value);
+                                }
+                            }
+                        }
                     }
                     response.putParcelableArrayList("grants", list); return response;
                 }
+                if (!("take".equals(operation) || "release".equals(operation)) || request == null
+                        || !(BundleCompat.getValue(request, "flags") instanceof Integer)) {
+                    throw new IllegalArgumentException("Invalid document grant operation");
+                }
                 Uri uri = BundleCompat.getParcelable(request, "uri", Uri.class);
-                if (uri == null || !authority().equals(uri.getAuthority())) throw new SecurityException("Not a private document URI");
+                if (uri == null || !"content".equals(uri.getScheme()) || uri.getFragment() != null
+                        || !authority().equals(uri.getAuthority())) throw new SecurityException("Not a private document URI");
                 JSONObject next = new JSONObject(grants().toString()); JSONObject entry = next.optJSONObject(uri.toString());
                 int flags = request.getInt("flags");
-                if (flags == 0 || (flags & ~3) != 0) throw new IllegalArgumentException("Invalid grant flags");
+                if ((flags & ~3) != 0) throw new IllegalArgumentException("Invalid grant flags");
                 if (entry == null || !belongs(entry, p)) throw new SecurityException("Document grant missing");
+                int persisted = entry.optInt("persisted");
+                if (persisted == 0 && (temporary.get(uri.toString()) != p || entry.optInt("offered") == 0)) {
+                    throw new SecurityException("No live document grant");
+                }
+                if (flags == 0) {
+                    // Zero modes still require an existing grant, but create no persisted
+                    // permission. AOSP touches an existing persisted grant's time in memory
+                    // without scheduling persistence solely for this zero-mode request.
+                    if ("take".equals(operation) && persisted != 0) {
+                        grants().getJSONObject(uri.toString()).put("time", System.currentTimeMillis());
+                    }
+                    return response;
+                }
                 if ("take".equals(operation)) {
                     if (!entry.optBoolean("persistable") || (entry.getInt("offered") & flags) != flags ||
                             temporary.get(uri.toString()) != p && (entry.optInt("persisted") & flags) != flags)
@@ -96,8 +207,258 @@ public final class PrivateDocuments {
             catch (Exception failure) { throw new IllegalStateException("Document operation failed", failure); }
         }
     }
+
+    private static void grantRead(ProcessRecord grantor, Uri uri, String recipientPackage,
+            int flags) throws Exception {
+        if (!isLiveProcess(grantor)) throw new SecurityException("Expired document grantor");
+        String id = requireSingleDocumentId(uri, grantor, flags);
+        if (!hasOwnedReadGrant(grantor, id, Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
+            throw new SecurityException("Grantor has no current document READ permission");
+        }
+        File target = file(id, false);
+        if (!target.isFile()) throw new SecurityException("Only a single readable file may be shared");
+        if (recipientPackage == null || recipientPackage.isEmpty()
+                || recipientPackage.equals(NexBoxCore.getHostPkg())) {
+            throw new SecurityException("Invalid private document recipient");
+        }
+        ApplicationInfo recipient = BPackageManagerService.get()
+                .getApplicationInfo(recipientPackage, 0, grantor.userId);
+        int recipientUid = recipient == null ? -1 : recipient.uid;
+        int grantorAppId = grantor.buid;
+        int recipientAppId = recipientUid < 0 ? -1 : BUserHandle.getAppId(recipientUid);
+        if (recipient == null || BUserHandle.getUserId(recipientUid) != grantor.userId
+                || !PrivateDocumentGrantPolicy.hasDistinctInstalledRecipient(
+                grantor.getPackageName(), grantorAppId, recipientPackage, recipientAppId,
+                recipientUid >= android.os.Process.FIRST_APPLICATION_UID)) {
+            throw new SecurityException("Private document recipient is not a distinct installed guest");
+        }
+        pruneDeadSharedReadGrants();
+        String uriKey = uri.toString();
+        List<SharedReadGrant> shares = sharedReadGrants.get(uriKey);
+        if (shares == null) {
+            shares = new ArrayList<>();
+            sharedReadGrants.put(uriKey, shares);
+        }
+        for (int index = 0; index < shares.size(); index++) {
+            SharedReadGrant existing = shares.get(index);
+            if (existing.grantorProcess == grantor
+                    && existing.granteePackage.equals(recipientPackage)
+                    && existing.granteeVirtualUid == recipientUid) {
+                return;
+            }
+        }
+        if (sharedReadGrantCount() >= MAX_SHARED_READ_GRANTS) {
+            if (shares.isEmpty()) sharedReadGrants.remove(uriKey);
+            throw new IllegalStateException("Too many temporary private document grants");
+        }
+        shares.add(new SharedReadGrant(uriKey, id, grantor, recipientPackage, recipientUid));
+    }
+
+    private static String requireSingleDocumentId(Uri uri, ProcessRecord caller, int flags)
+            throws Exception {
+        boolean tree = uri != null && DocumentsContract.isTreeUri(uri);
+        String id = null;
+        boolean canonical = false;
+        if (uri != null && "content".equals(uri.getScheme())
+                && authority().equals(uri.getAuthority()) && !tree
+                && uri.getQuery() == null && uri.getFragment() == null) {
+            try {
+                id = DocumentsContract.getDocumentId(uri);
+                JSONObject decoded = decode(id);
+                canonical = id.equals(encode(decoded))
+                        && uri.equals(DocumentsContract.buildDocumentUri(authority(), id))
+                        && decoded.getInt("user") == caller.userId
+                        && decoded.getLong("generation") == caller.userGeneration
+                        && decoded.getString("package").equals(caller.getPackageName());
+            } catch (IllegalArgumentException | org.json.JSONException malformed) {
+                canonical = false;
+            }
+        }
+        if (!PrivateDocumentGrantPolicy.allowsSingleReadRequest(
+                uri == null ? null : uri.getScheme(),
+                uri == null ? null : uri.getAuthority(), authority(), tree,
+                uri != null && uri.getQuery() != null,
+                uri != null && uri.getFragment() != null, canonical, flags)
+                || id == null) {
+            throw new SecurityException("Only an exact single private document READ URI is supported");
+        }
+        return id;
+    }
+
+    private static boolean hasOwnedReadGrant(ProcessRecord owner, String id, int modes)
+            throws Exception {
+        JSONObject target = decode(id);
+        for (String key : keys(grants())) {
+            JSONObject entry = grants().getJSONObject(key);
+            if (!belongs(entry, owner)) continue;
+            int allowed = entry.optInt("persisted")
+                    | (temporary.get(key) == owner ? entry.optInt("offered") : 0);
+            if ((allowed & modes) != modes) continue;
+            JSONObject base = decode(entry.getString("id"));
+            if (id.equals(entry.getString("id")) || entry.optBoolean("tree")
+                    && sameRoot(base, target)
+                    && descendant(base.getString("path"), target.getString("path"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isCanonicalSingleDocumentUri(Uri uri, String id) {
+        try {
+            return uri != null && !DocumentsContract.isTreeUri(uri)
+                    && uri.getQuery() == null && uri.getFragment() == null
+                    && isCanonicalSingleDocumentId(id)
+                    && uri.equals(DocumentsContract.buildDocumentUri(authority(), id));
+        } catch (IllegalArgumentException malformed) {
+            return false;
+        }
+    }
+
+    private static boolean hasSharedReadAccess(String id, ProcessRecord recipient,
+            String expectedUri) throws Exception {
+        if (!isCanonicalSingleDocumentId(id)) return false;
+        String canonicalUri = DocumentsContract.buildDocumentUri(authority(), id).toString();
+        if (!canonicalUri.equals(expectedUri)) return false;
+        List<SharedReadGrant> shares = sharedReadGrants.get(canonicalUri);
+        if (shares == null) return false;
+        for (int index = shares.size() - 1; index >= 0; index--) {
+            SharedReadGrant share = shares.get(index);
+            if (share.userId != recipient.userId
+                    || share.generation != recipient.userGeneration
+                    || !share.granteePackage.equals(recipient.getPackageName())) continue;
+            if (share.modeFlags != Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    || !share.documentId.equals(id)
+                    || !PrivateDocumentGrantPolicy.matchesVirtualUid(share.userId,
+                    recipient.buid, share.granteeVirtualUid)
+                    || !isLiveProcess(share.grantorProcess)
+                    || share.grantorProcess.userId != share.userId
+                    || share.grantorProcess.userGeneration != share.generation
+                    || !share.grantorProcess.getPackageName().equals(share.grantorPackage)
+                    || share.grantorProcess.buid != share.grantorAppId
+                    || !isInstalledGuestPackage(share.grantorPackage, share.userId,
+                    share.grantorAppId)
+                    || !isInstalledGuestPackage(share.granteePackage, share.userId,
+                    BUserHandle.getAppId(share.granteeVirtualUid))
+                    || !hasOwnedReadGrant(share.grantorProcess, id,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
+                shares.remove(index);
+                continue;
+            }
+            return true;
+        }
+        if (shares.isEmpty()) sharedReadGrants.remove(canonicalUri);
+        return false;
+    }
+
+    private static boolean isCanonicalSingleDocumentId(String id) {
+        try {
+            JSONObject decoded = decode(id);
+            return id != null && id.equals(encode(decoded))
+                    && decoded.getInt("user") >= 0 && decoded.getLong("generation") > 0L
+                    && !decoded.getString("package").isEmpty()
+                    && decoded.has("root") && decoded.has("path");
+        } catch (Exception malformed) {
+            return false;
+        }
+    }
+
+    private static boolean isInstalledGuestPackage(String packageName, int userId, int appId) {
+        if (packageName == null || packageName.isEmpty()
+                || packageName.equals(NexBoxCore.getHostPkg())) return false;
+        ApplicationInfo info = BPackageManagerService.get()
+                .getApplicationInfo(packageName, 0, userId);
+        return info != null
+                && BUserHandle.getAppId(info.uid) >= android.os.Process.FIRST_APPLICATION_UID
+                && PrivateDocumentGrantPolicy.matchesVirtualUid(userId, appId, info.uid);
+    }
+
+    private static boolean isLiveProcess(ProcessRecord process) {
+        return process != null && process.pid > 0
+                && BProcessManagerService.get().findProcessByPid(process.pid) == process
+                && process.bActivityThread != null
+                && process.bActivityThread.asBinder().isBinderAlive()
+                && currentGeneration(process.userId) == process.userGeneration;
+    }
+
+    private static long currentGeneration(int userId) {
+        com.nexbox.core.core.system.user.BUserInfo user =
+                BUserManagerService.get().getUserInfo(userId);
+        return user == null ? 0L : user.createTime;
+    }
+
+    private static void pruneDeadSharedReadGrants() {
+        Iterator<Map.Entry<String, List<SharedReadGrant>>> entries =
+                sharedReadGrants.entrySet().iterator();
+        while (entries.hasNext()) {
+            List<SharedReadGrant> shares = entries.next().getValue();
+            shares.removeIf(share -> !isLiveProcess(share.grantorProcess));
+            if (shares.isEmpty()) entries.remove();
+        }
+    }
+
+    private static int sharedReadGrantCount() {
+        int count = 0;
+        for (List<SharedReadGrant> shares : sharedReadGrants.values()) count += shares.size();
+        return count;
+    }
+
+    private static final class SharedReadGrant {
+        final String uri;
+        final String documentId;
+        final int userId;
+        final long generation;
+        final String grantorPackage;
+        final int grantorAppId;
+        final String granteePackage;
+        final int granteeVirtualUid;
+        final int modeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        final ProcessRecord grantorProcess;
+
+        SharedReadGrant(String uri, String documentId, ProcessRecord grantor,
+                String granteePackage, int granteeVirtualUid) {
+            this.uri = uri;
+            this.documentId = documentId;
+            userId = grantor.userId;
+            generation = grantor.userGeneration;
+            grantorPackage = grantor.getPackageName();
+            grantorAppId = grantor.buid;
+            this.granteePackage = granteePackage;
+            this.granteeVirtualUid = granteeVirtualUid;
+            grantorProcess = grantor;
+        }
+    }
+
     private static boolean belongs(JSONObject e, ProcessRecord p) throws Exception {
         return e.getInt("user") == p.userId && e.getLong("generation") == p.userGeneration && e.getString("package").equals(p.getPackageName());
+    }
+
+    private static boolean checkUri(ProcessRecord caller, Uri uri, int modes, boolean full) throws Exception {
+        if (uri == null || !"content".equals(uri.getScheme()) || uri.getFragment() != null
+                || modes == 0 || (modes & ~3) != 0) return false;
+        // The existing gallery policy exposes this shared container library to live guests.
+        // It does not authorize the phone's MediaStore or another provider with a similar path.
+        if (NexBoxMediaContract.isSupportedCollectionUri(uri)) return full;
+        if (!authority().equals(uri.getAuthority())) {
+            android.content.pm.ProviderInfo provider = BPackageManagerService.get()
+                    .resolveContentProvider(uri.getAuthority(), 0, caller.userId);
+            // General access does not invent an explicit URI grant. Full checks additionally
+            // honor the same enabled/exported/read/write/path policy as observer routing.
+            return full && com.nexbox.core.core.system.am.VirtualProviderAccess.canAccess(caller, provider, uri, modes);
+        }
+        final String id;
+        try {
+            id = DocumentsContract.isTreeUri(uri) && uri.getPathSegments().size() == 2
+                    ? DocumentsContract.getTreeDocumentId(uri) : DocumentsContract.getDocumentId(uri);
+            JSONObject target = decode(id);
+            if (target.getInt("user") != caller.userId || target.getLong("generation") != caller.userGeneration) return false;
+        } catch (IllegalArgumentException | org.json.JSONException malformedUri) {
+            return false;
+        }
+        if (hasOwnedReadGrant(caller, id, modes)) return true;
+        return modes == Intent.FLAG_GRANT_READ_URI_PERMISSION
+                && isCanonicalSingleDocumentUri(uri, id)
+                && hasSharedReadAccess(id, caller, uri.toString());
     }
     private static Bundle session(String token) {
         XposedCallerGuard.enforceHostManager();
@@ -229,14 +590,28 @@ public final class PrivateDocuments {
     static File authorized(String id, int flags) throws Exception {
         synchronized (lock()) {
             ProcessRecord p = caller(); JSONObject target = decode(id);
-            for (String key : keys(grants())) {
-                JSONObject e = grants().getJSONObject(key);
-                int allowed = e.optInt("persisted") | (temporary.get(key) == p ? e.optInt("offered") : 0);
-                if (!belongs(e, p) || (allowed & flags) != flags) continue;
-                JSONObject base = decode(e.getString("id"));
-                if (id.equals(e.getString("id")) || e.optBoolean("tree") && sameRoot(base, target) && descendant(base.getString("path"), target.getString("path"))) return file(id, false);
+            if (target.getInt("user") != p.userId
+                    || target.getLong("generation") != p.userGeneration) {
+                throw new SecurityException("Document belongs to another user lifetime");
+            }
+            if (hasOwnedReadGrant(p, id, flags)
+                    || flags == Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    && hasSharedReadAccess(id, p,
+                    DocumentsContract.buildDocumentUri(authority(), id).toString())) {
+                return file(id, false);
             }
             throw new SecurityException("No document permission");
+        }
+    }
+
+    static boolean canWrite(String id) {
+        synchronized (lock()) {
+            try {
+                return hasOwnedReadGrant(caller(), id,
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (Exception notGranted) {
+                return false;
+            }
         }
     }
     private static boolean sameRoot(JSONObject a, JSONObject b) throws Exception {
@@ -290,9 +665,39 @@ public final class PrivateDocuments {
         synchronized (lock()) {
             try {
                 JSONObject next = new JSONObject(grants().toString());
-                for (String key : keys(grants())) { JSONObject e = grants().getJSONObject(key); if (e.getInt("user") == user && (pkg == null || pkg.equals(e.getString("package")))) { next.remove(key); temporary.remove(key); } }
-                save(next); sessions.values().removeIf(s -> s.getInt("user") == user && (pkg == null || pkg.equals(s.getString("package"))));
-            } catch (Exception e) { throw new IllegalStateException("Could not clean document grants", e); }
+                for (String key : keys(grants())) {
+                    JSONObject entry = grants().getJSONObject(key); if (entry.getInt("user") == user && (pkg == null || pkg.equals(entry.getString("package")))) { next.remove(key); temporary.remove(key); }
+                }
+                save(next);
+                sessions.values().removeIf(s -> s.getInt("user") == user && (pkg == null || pkg.equals(s.getString("package"))));
+                int removedSharedReadGrants = 0;
+                Iterator<Map.Entry<String, List<SharedReadGrant>>> entries =
+                        sharedReadGrants.entrySet().iterator();
+                while (entries.hasNext()) {
+                    List<SharedReadGrant> shares = entries.next().getValue();
+                    Iterator<SharedReadGrant> shareIterator = shares.iterator();
+                    while (shareIterator.hasNext()) {
+                        SharedReadGrant share = shareIterator.next();
+                        if (PrivateDocumentGrantPolicy.matchesSharedGrantCleanup(
+                                share.userId, share.grantorPackage, share.granteePackage,
+                                user, pkg)) {
+                            shareIterator.remove();
+                            removedSharedReadGrants++;
+                        }
+                    }
+                    if (shares.isEmpty()) entries.remove();
+                }
+                if (removedSharedReadGrants > 0) {
+                    com.nexbox.core.utils.Slog.i("UriPermission",
+                            "action=privateDocumentOwnerCleanup stage=completed userId=" + user
+                                    + " sharedReadGrantsRemoved=" + removedSharedReadGrants);
+                }
+            } catch (Exception e) {
+                com.nexbox.core.utils.Slog.w("UriPermission",
+                        "action=privateDocumentOwnerCleanup stage=failed userId=" + user
+                                + " reason=" + e.getClass().getSimpleName());
+                throw new IllegalStateException("Could not clean document grants", e);
+            }
         }
     }
     private static final class IntentFilterMime {

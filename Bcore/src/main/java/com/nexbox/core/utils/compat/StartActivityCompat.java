@@ -61,11 +61,21 @@ public class StartActivityCompat {
         return (String) args[resolvedTypeIndex];
     }
 
+    public static String getResolvedType(Object[] args, int intentIndex) {
+        int index = intentIndex + 1;
+        return args == null || index < 0 || index >= args.length ? null : (String) args[index];
+    }
+
     public static IBinder getResultTo(Object[] args) {
         if (args == null || args.length < resultToIndex) {
             return null;
         }
         return (IBinder) args[resultToIndex];
+    }
+
+    public static IBinder getResultTo(Object[] args, int intentIndex) {
+        int index = intentIndex + 2;
+        return args == null || index < 0 || index >= args.length ? null : (IBinder) args[index];
     }
 
     public static String getResultWho(Object[] args) {
@@ -75,6 +85,11 @@ public class StartActivityCompat {
         return (String) args[resultWhoIndex];
     }
 
+    public static String getResultWho(Object[] args, int intentIndex) {
+        int index = intentIndex + 3;
+        return args == null || index < 0 || index >= args.length ? null : (String) args[index];
+    }
+
     public static int getRequestCode(Object[] args) {
         if (args == null || args.length < requestCodeIndex) {
             return -1;
@@ -82,11 +97,21 @@ public class StartActivityCompat {
         return (int) args[requestCodeIndex];
     }
 
+    public static int getRequestCode(Object[] args, int intentIndex) {
+        int index = intentIndex + 4;
+        return args == null || index < 0 || index >= args.length ? -1 : (int) args[index];
+    }
+
     public static int getFlags(Object[] args) {
         if (args == null || args.length < flagsIndex) {
             return -1;
         }
         return (int) args[flagsIndex];
+    }
+
+    public static int getFlags(Object[] args, int intentIndex) {
+        int index = intentIndex + 5;
+        return args == null || index < 0 || index >= args.length ? -1 : (int) args[index];
     }
 
     public static Object getProfilerInfo(Object[] args) {
@@ -103,6 +128,10 @@ public class StartActivityCompat {
         return (Bundle) args[optionsIndex];
     }
 
+    public static Bundle getOptions(Object[] args, int intentIndex) {
+        int index = intentIndex + 7;
+        return args == null || index < 0 || index >= args.length ? null : (Bundle) args[index];
+    }
 
     public static int getAppThreadIndex() {
         return appThreadIndex;

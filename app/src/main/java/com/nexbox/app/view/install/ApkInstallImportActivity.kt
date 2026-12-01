@@ -25,12 +25,18 @@ class ApkInstallImportActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by importModel.state.collectAsStateWithLifecycle()
+            val closeImport = {
+                importModel.cancelTargetConfirmation()
+                finish()
+            }
             NexBoxAppearanceHost {
                 ApkCloneImportScreen(
                     state = state,
+                    onConfirmTarget = importModel::confirmTarget,
+                    onCancelTargetConfirmation = closeImport,
                     onConfirmNewUser = importModel::confirmNewUser,
                     onSkipDuplicate = importModel::skipDuplicate,
-                    onClose = { finish() }
+                    onClose = closeImport
                 )
             }
         }

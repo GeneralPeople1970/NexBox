@@ -282,7 +282,11 @@ public final class ApkBundle {
     private static String splitAbi(Manifest manifest) {
         if (manifest.featureSplit || manifest.splitName == null) return null;
         String name = manifest.splitName.toLowerCase(Locale.ROOT).replace('-', '_');
-        for (String abi : Arrays.asList("arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86", "mips64", "mips", "riscv64")) {
+        if (name.endsWith(".armeabi_v7a")) {
+            return name.substring(name.lastIndexOf('.') + 1).replace('_', '-');
+        }
+        for (String abi : Arrays.asList("arm64-v8a", "armeabi-v7a", "armeabi", "x86_64",
+                "x86", "mips64", "mips", "riscv64")) {
             if (name.endsWith("." + abi.replace('-', '_'))) return abi;
         }
         return null;

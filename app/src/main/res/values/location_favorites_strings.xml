@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="location_get_current">Get current location</string>
     <string name="location_current">Current location</string>
     <string name="location_cached">Last known location</string>
     <string name="location_default">Default location</string>
     <string name="location_approximate">Approximate location</string>
     <string name="location_saved">Saved location</string>
     <string name="location_locating">Finding your location</string>
+    <string name="location_permission_required">Location permission is not granted. Current location is unavailable.</string>
     <string name="location_favorites">Favorites</string>
     <string name="location_favorites_empty">No favorites</string>
     <string name="location_favorites_load_failed">Could not load favorites</string>
@@ -20,4 +22,22 @@
     <string name="location_favorite_save_failed">Could not save changes. Please retry.</string>
     <string name="location_save">Save</string>
     <string name="location_retry">Retry</string>
+    <string name="location_joystick_save_failed">Could not update the joystick setting. Please retry.</string>
+    <string name="rocker_enable">Enable location joystick</string>
+    <string name="rocker_movement_speed">Movement speed</string>
+    <string name="rocker_walk">Walk · 5 km/h</string>
+    <string name="rocker_run">Run · 10 km/h</string>
+    <string name="rocker_cycle">Cycle · 20 km/h</string>
+    <string name="rocker_custom_speed">Custom speed · %1$.1f km/h</string>
+    <string name="rocker_auto_lock">Auto-lock at full tilt</string>
+    <string name="rocker_lock_seconds">%1$d seconds</string>
+    <string name="rocker_appearance">Appearance</string>
+    <string name="rocker_size">Size · %1$d dp</string>
+    <string name="rocker_opacity">Opacity · %1$d%%</string>
+    <string name="rocker_reset_position">Reset joystick position</string>
+    <string name="rocker_drag_base">Drag base</string>
+    <string name="rocker_speed_value">%1$.1f km/h</string>
+    <string name="rocker_stop">Stop / unlock</string>
+    <string name="rocker_idle">Idle</string>
+    <string name="rocker_adjust_speed">Speed</string>
 </resources>

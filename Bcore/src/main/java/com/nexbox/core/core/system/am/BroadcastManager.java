@@ -19,6 +19,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
+import androidx.core.content.PermissionChecker;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -180,16 +181,32 @@ public final class BroadcastManager implements PackageMonitor {
 
     boolean hasPermission(String packageName, String permission, int userId) {
         if (permission == null) return true;
-        PackageInfo info = packages.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-        if (info == null || info.requestedPermissions == null || !Arrays.asList(info.requestedPermissions).contains(permission)) return false;
-        PermissionInfo platformPermission = null;
-        try {
-            platformPermission = NexBoxCore.getPackageManager().getPermissionInfo(permission, 0);
-            if (NexBoxCore.getPackageManager().checkPermission(permission, NexBoxCore.getHostPkg()) == PackageManager.PERMISSION_GRANTED) return true;
+        if (!guestDeclaresPermission(packageName, permission, userId)) return false;
+        PermissionInfo platformPermission = platformPermission(permission);
+        if (platformPermission != null) {
+            if (NexBoxCore.getPackageManager().checkPermission(permission, NexBoxCore.getHostPkg())
+                    == PackageManager.PERMISSION_GRANTED) return true;
             if ("android".equals(platformPermission.packageName)) return false;
-        } catch (PackageManager.NameNotFoundException virtualPermission) {
-            // Permissions owned solely by an installed virtual package are checked below.
         }
+        return hasVirtualPermission(packageName, permission, userId, platformPermission);
+    }
+
+    private boolean guestDeclaresPermission(String packageName, String permission, int userId) {
+        PackageInfo info = packages.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
+        return info != null && info.requestedPermissions != null
+                && Arrays.asList(info.requestedPermissions).contains(permission);
+    }
+
+    private PermissionInfo platformPermission(String permission) {
+        try {
+            return NexBoxCore.getPackageManager().getPermissionInfo(permission, 0);
+        } catch (PackageManager.NameNotFoundException virtualPermission) {
+            return null;
+        }
+    }
+
+    private boolean hasVirtualPermission(String packageName, String permission, int userId,
+            PermissionInfo platformPermission) {
         for (BPackageSettings owner : packages.getBPackageSettings()) {
             if (!owner.getInstalled(userId)) continue;
             PackageInfo issuer = packages.getPackageInfo(owner.pkg.packageName,
@@ -224,6 +241,22 @@ public final class BroadcastManager implements PackageMonitor {
             }
         }
         return false;
+    }
+
+    boolean hasPermission(ProcessRecord caller, String permission, int userId) {
+        if (caller == null || caller.userId != userId || caller.uid != NexBoxCore.getHostUid()) return false;
+        if (permission == null) return true;
+        if (!guestDeclaresPermission(caller.getPackageName(), permission, userId)) return false;
+        PermissionInfo platformPermission = platformPermission(permission);
+        if (platformPermission == null || !"android".equals(platformPermission.packageName)) {
+            return hasVirtualPermission(caller.getPackageName(), permission, userId, platformPermission);
+        }
+        if (NexBoxCore.getPackageManager().checkPermission(permission, NexBoxCore.getHostPkg())
+                != PackageManager.PERMISSION_GRANTED) return false;
+        Context context = NexBoxCore.getContext();
+        if (context == null || !NexBoxCore.getHostPkg().equals(context.getPackageName())) return false;
+        return PermissionChecker.checkPermission(context, permission, caller.pid,
+                NexBoxCore.getHostUid(), NexBoxCore.getHostPkg()) == PermissionChecker.PERMISSION_GRANTED;
     }
 
     private boolean permitted(Request request, String targetPackage, boolean exported, String permission) {

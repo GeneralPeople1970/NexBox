@@ -172,7 +172,8 @@ class NexBoxLoader {
                                         AppFreezeButtonManager.sync(activity)
                                         AppFreezeManager.onActivityStarted(
                                                 BActivityThread.getAppPackageName(),
-                                                BActivityThread.getUserId()
+                                                BActivityThread.getUserId(),
+                                                BActivityThread.getAppConfig()?.userGeneration ?: 0L
                                         )
                                     } catch (e: Exception) {
                                         NexLog.e(TAG, "Error in onActivityStarted: ${e.message}", e)
@@ -185,7 +186,8 @@ class NexBoxLoader {
                                         AppFreezeButtonManager.sync(activity)
                                         AppFreezeManager.onActivityResumed(
                                                 BActivityThread.getAppPackageName(),
-                                                BActivityThread.getUserId()
+                                                BActivityThread.getUserId(),
+                                                BActivityThread.getAppConfig()?.userGeneration ?: 0L
                                         )
                                     } catch (e: Exception) {
                                         NexLog.e(TAG, "Error in onActivityResumed: ${e.message}", e)
@@ -198,6 +200,7 @@ class NexBoxLoader {
                                         AppFreezeManager.onActivityStopped(
                                                 BActivityThread.getAppPackageName(),
                                                 BActivityThread.getUserId(),
+                                                BActivityThread.getAppConfig()?.userGeneration ?: 0L,
                                                 activity.isChangingConfigurations
                                         )
                                         if (!activity.isChangingConfigurations) {

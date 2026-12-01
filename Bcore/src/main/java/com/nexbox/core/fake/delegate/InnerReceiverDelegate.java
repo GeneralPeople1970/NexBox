@@ -48,6 +48,10 @@ public final class InnerReceiverDelegate {
 
     public static synchronized InnerReceiverDelegate getDelegate(IBinder binder) { return RECEIVERS.get(binder); }
 
+    public boolean isRegistered() {
+        return registered;
+    }
+
     public static synchronized InnerReceiverDelegate createProxy(IIntentReceiver base) {
         if (base == null || base.asBinder() == null) throw new IllegalArgumentException("Receiver Binder is missing");
         InnerReceiverDelegate delegate = RECEIVERS.get(base.asBinder());

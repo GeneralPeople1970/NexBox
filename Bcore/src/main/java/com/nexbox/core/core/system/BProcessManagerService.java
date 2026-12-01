@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,6 +37,7 @@ import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.pm.PackageCodeAvailability;
 import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.core.system.user.BUserStatus;
 import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.core.system.xposed.BXposedManagerService;
 import com.nexbox.core.core.system.xposed.XposedCallerGuard;
@@ -45,6 +47,7 @@ import com.nexbox.core.proxy.ProxyContentProvider;
 import com.nexbox.core.proxy.ProxyManifest;
 import com.nexbox.core.utils.BzFileUtils;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.ProcessLifecycleLog;
 import com.nexbox.core.utils.compat.ApplicationThreadCompat;
 import com.nexbox.core.utils.compat.BundleCompat;
 import com.nexbox.core.utils.compat.FrameworkMemberAccess;
@@ -68,6 +71,7 @@ public class BProcessManagerService implements ISystemService {
 
     private static final class SlotLease {
         final ProcessRecord record;
+        PendingStart pendingStart;
         boolean connecting = true;
         boolean retired;
         boolean failureRecorded;
@@ -79,6 +83,7 @@ public class BProcessManagerService implements ISystemService {
     private static final class PendingStart {
         final ProcessRecord record;
         final SlotLease lease;
+        final Map<String, Integer> joiningPackages = new HashMap<>();
         boolean cancelled;
         ProcessRecord result;
         RuntimeException failure;
@@ -86,6 +91,17 @@ public class BProcessManagerService implements ISystemService {
         PendingStart(ProcessRecord record) {
             this.record = record;
             lease = new SlotLease(record);
+            lease.pendingStart = this;
+        }
+
+        void addJoiner(String packageName) {
+            joiningPackages.merge(packageName, 1, Integer::sum);
+        }
+
+        void removeJoiner(String packageName) {
+            Integer count = joiningPackages.get(packageName);
+            if (count == null || count <= 1) joiningPackages.remove(packageName);
+            else joiningPackages.put(packageName, count - 1);
         }
     }
 
@@ -133,6 +149,8 @@ public class BProcessManagerService implements ISystemService {
         RunningSnapshot running = null;
         PendingStart pending = null;
         boolean owner = false;
+        boolean joinedPending = false;
+        boolean clearStaleProcDirectory = false;
         while (pending == null) {
             synchronized (BPackageManagerService.get().getLifecycleLock()) {
                 BUserInfo user = BUserManagerService.get().getUserInfo(userId);
@@ -167,13 +185,15 @@ public class BProcessManagerService implements ISystemService {
                             current.hostedPackages.add(packageName);
                             return current;
                         }
-                        retireProcessLocked(current, true, false);
+                        retireProcessLocked(current, true, false, "cached_client_unavailable");
                     }
                     Map<String, PendingStart> starts = mStartingProcesses.get(buid);
                     pending = starts == null ? null : starts.get(processName);
                     if (pending != null) {
                         if (pending.cancelled || pending.record.userGeneration != user.createTime
                                 || (bpid >= 0 && pending.record.bpid != bpid)) return null;
+                        pending.addJoiner(packageName);
+                        joinedPending = true;
                     } else if (running != null) {
                         GmsProcessRestartPolicy.Key restartKey = new GmsProcessRestartPolicy.Key(
                                 packageName, processName, userId, user.createTime);
@@ -187,6 +207,7 @@ public class BProcessManagerService implements ISystemService {
                             }
                         } else {
                             bpid = getUsingBPidL(running);
+                            clearStaleProcDirectory = bpid >= 0;
                         }
                         if (bpid < 0) throw new IllegalStateException("No processes available");
                         ProcessRecord app = new ProcessRecord(info, processName, user.createTime);
@@ -209,7 +230,16 @@ public class BProcessManagerService implements ISystemService {
             }
             if (pending == null) running = new RunningSnapshot();
         }
-        if (!owner) return awaitStart(pending, packageName);
+        if (!owner) return awaitStart(pending, packageName, joinedPending);
+        if (clearStaleProcDirectory) {
+            RunningSnapshot beforeDispatch = new RunningSnapshot();
+            if (!mayReuseGuestProcessSlot(
+                    snapshotHasProcess(beforeDispatch, bpid, -1), false)) {
+                return finishReservedProcess(pending, null,
+                        new IllegalStateException("Reserved guest slot became occupied before dispatch"));
+            }
+            clearStaleProcessDirectory(bpid);
+        }
         return initializeReservedProcess(pending);
     }
 
@@ -217,24 +247,33 @@ public class BProcessManagerService implements ISystemService {
         return actual > 0L && (expected == 0L || actual == expected);
     }
 
-    private ProcessRecord awaitStart(PendingStart pending, String packageName) {
-        if (!pending.record.initLock.block(PROCESS_JOIN_TIMEOUT_MS)) {
-            Slog.w(TAG, "stage=startProcessDeferred reason=connection_pending process=" + pending.record.processName);
-            return null; // This waiter does not cancel a connection shared with other callers.
-        }
-        synchronized (BPackageManagerService.get().getLifecycleLock()) {
-            BUserInfo user = BUserManagerService.get().getUserInfo(pending.record.userId);
-            ApplicationInfo installed = user == null || user.createTime != pending.record.userGeneration
-                    ? null : BPackageManagerService.get().getApplicationInfo(packageName, 0, user.id);
-            synchronized (mProcessLock) {
-                if (pending.failure != null) throw pending.failure;
-                ProcessRecord result = pending.result;
-                if (pending.cancelled || result == null || installed == null
-                        || BUserHandle.getAppId(installed.uid) != BUserHandle.getAppId(result.buid)
-                        || !isCurrentProcessLocked(result) || result.bActivityThread == null
-                        || !result.bActivityThread.asBinder().isBinderAlive()) return null;
-                result.hostedPackages.add(packageName);
-                return result;
+    private ProcessRecord awaitStart(PendingStart pending, String packageName, boolean joinedPending) {
+        try {
+            if (!pending.record.initLock.block(PROCESS_JOIN_TIMEOUT_MS)) {
+                Slog.w(TAG, "stage=startProcessDeferred reason=connection_pending process=" + pending.record.processName);
+                return null; // This waiter does not cancel a connection shared with other callers.
+            }
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                BUserInfo user = BUserManagerService.get().getUserInfo(pending.record.userId);
+                ApplicationInfo installed = user == null || user.createTime != pending.record.userGeneration
+                        ? null : BPackageManagerService.get().getApplicationInfo(packageName, 0, user.id);
+                synchronized (mProcessLock) {
+                    if (pending.failure != null) throw pending.failure;
+                    ProcessRecord result = pending.result;
+                    if (pending.cancelled || result == null || installed == null
+                            || BUserHandle.getAppId(installed.uid) != BUserHandle.getAppId(result.buid)
+                            || !isCurrentProcessLocked(result) || result.bActivityThread == null
+                            || !result.bActivityThread.asBinder().isBinderAlive()) return null;
+                    result.hostedPackages.add(packageName);
+                    return result;
+                }
+            }
+        } finally {
+            if (joinedPending) {
+                synchronized (mProcessLock) {
+                    pending.removeJoiner(packageName);
+                    mProcessLock.notifyAll();
+                }
             }
         }
     }
@@ -259,6 +298,157 @@ public class BProcessManagerService implements ISystemService {
         return finishReservedProcess(pending, client, failure);
     }
 
+    public AppConfig authorizePendingProviderInit(String authority, int callingPid, int callingUid,
+                                                   int originPid, int originUid) {
+        long identity = Binder.clearCallingIdentity();
+        try {
+            int hostUid = NexBoxCore.getHostUid();
+            if (callingPid <= 0 || callingUid != hostUid) {
+                throw new SecurityException("Provider initialization requires a container process");
+            }
+            RunningSnapshot running = new RunningSnapshot();
+            int callerSlot = guestSlotForPid(running, callingPid);
+            if (callerSlot < 0 || !snapshotHasProcess(running, callerSlot, callingPid)) {
+                throw new SecurityException("Provider initialization caller has no exact guest slot");
+            }
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                ProcessRecord candidate;
+                synchronized (mProcessLock) {
+                    SlotLease lease = mSlotOwners.get(callerSlot);
+                    if (lease == null) {
+                        throw new SecurityException("Provider initialization has no pending slot owner");
+                    }
+                    candidate = lease.record;
+                }
+                BUserInfo user = BUserManagerService.get().getUserInfo(candidate.userId);
+                synchronized (mProcessLock) {
+                    SlotLease lease = mSlotOwners.get(callerSlot);
+                    boolean ownsSlot = lease != null && lease.record == candidate;
+                    Map<String, PendingStart> starts = mStartingProcesses.get(processKey(candidate));
+                    PendingStart pending = starts == null ? null : starts.get(candidate.processName);
+                    boolean currentPendingStart = pending != null && pending.record == candidate
+                            && !pending.cancelled && isCurrentStartLocked(pending);
+                    String slotAuthority = ProxyManifest.getProxyAuthorities(callerSlot);
+                    String expectedAuthority = Objects.equals(candidate.getProviderAuthority(), slotAuthority)
+                            ? slotAuthority : null;
+                    boolean authorized = PendingProviderInitPolicy.isAuthorized(
+                            callingUid, hostUid, callingPid, originPid, Process.myPid(), originUid,
+                            callerSlot, candidate.bpid,
+                            ProxyManifest.FREE_COUNT, candidate.pid, authority, expectedAuthority,
+                            candidate.userId, user == null ? -1 : user.id,
+                            candidate.userGeneration, user == null ? -1L : user.createTime,
+                            user != null && user.status == BUserStatus.ENABLE,
+                            currentPendingStart, ownsSlot, lease != null && lease.connecting,
+                            pending != null && pending.cancelled, lease == null || lease.retired);
+                    if (!authorized) {
+                        throw new SecurityException("Provider initialization does not match the pending process");
+                    }
+                    return candidate.getClientConfig();
+                }
+            }
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    public void authorizeCoreServiceRequest(int callingUid, int callingPid) {
+        long identity = Binder.clearCallingIdentity();
+        try {
+            int hostUid = NexBoxCore.getHostUid();
+            if (callingPid <= 0 || callingUid != hostUid) {
+                throw new SecurityException("Core services require a container process");
+            }
+            RunningSnapshot running = new RunningSnapshot();
+            if (snapshotHasHostMainProcess(running, callingPid, hostUid)) return;
+
+            int callerSlot = guestSlotForPid(running, callingPid);
+            if (callerSlot < 0 || !snapshotHasProcess(running, callerSlot, callingPid)) {
+                throw new SecurityException("Core service caller has no exact reserved slot");
+            }
+
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                SlotLease capturedLease;
+                ProcessRecord candidate;
+                synchronized (mProcessLock) {
+                    capturedLease = mSlotOwners.get(callerSlot);
+                    if (capturedLease == null || capturedLease.record == null) {
+                        throw new SecurityException("Core service caller has no slot owner");
+                    }
+                    candidate = capturedLease.record;
+                }
+
+                BUserInfo user = candidate.userId < 0
+                        ? null : BUserManagerService.get().getUserInfo(candidate.userId);
+                synchronized (mProcessLock) {
+                    SlotLease lease = mSlotOwners.get(callerSlot);
+                    Map<String, PendingStart> starts = mStartingProcesses.get(processKey(candidate));
+                    PendingStart pending = starts == null ? null : starts.get(candidate.processName);
+                    boolean ownsSlot = lease == capturedLease && lease.record == candidate
+                            && candidate.bpid == callerSlot;
+                    boolean currentPendingStart = pending != null && pending.record == candidate
+                            && !pending.cancelled && isCurrentStartLocked(pending);
+                    boolean currentGuest = ownsSlot && !lease.connecting && !lease.retired
+                            && candidate.pid == callingPid && isCurrentProcessLocked(candidate)
+                            && mLiveIdentityProcesses.get(callingPid) == candidate
+                            && mPidsSelfLocked.contains(candidate)
+                            && candidate.bActivityThread != null
+                            && candidate.bActivityThread.asBinder().isBinderAlive();
+                    boolean pendingGuest = ownsSlot && lease.connecting && !lease.retired
+                            && currentPendingStart && !pending.cancelled
+                            && (candidate.pid <= 0 || candidate.pid == callingPid);
+                    boolean currentUser = user != null && user.id == candidate.userId
+                            && user.status == BUserStatus.ENABLE && candidate.userGeneration > 0L
+                            && user.createTime == candidate.userGeneration;
+                    boolean previousClientBinderDead = candidate.bActivityThread != null
+                            && !candidate.bActivityThread.asBinder().isBinderAlive();
+                    // system_server may relaunch a proxy Activity before HCallback can send its
+                    // ActivityRecord capability to BAMS. This only supplies the bootstrap
+                    // Binder. BAMS still validates that capability before adopting the PID.
+                    boolean recoveryGuest = mayAuthorizeRetiredCoreServiceRequest(
+                            ownsSlot, callerSlot, candidate.bpid, lease != null && lease.retired,
+                            lease != null && lease.connecting, pending != null,
+                            callingPid, candidate.pid, previousClientBinderDead,
+                            candidate.userId, user == null ? -1 : user.id,
+                            candidate.userGeneration, user == null ? -1L : user.createTime,
+                            user != null && user.status == BUserStatus.ENABLE);
+                    if (!currentUser || candidate.uid != hostUid || candidate.userId < 0
+                            || !ownsSlot || !(pendingGuest || currentGuest || recoveryGuest)) {
+                        throw new SecurityException("Core service caller does not match a live user slot");
+                    }
+                }
+            }
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    private boolean snapshotHasHostMainProcess(RunningSnapshot snapshot, int pid, int uid) {
+        String hostPackage = NexBoxCore.getHostPkg();
+        int hostUid = NexBoxCore.getHostUid();
+        for (ActivityManager.RunningAppProcessInfo process : snapshot.processes) {
+            if (process != null && isHostMainProcess(hostPackage, hostUid,
+                    pid, uid, process.pid, process.uid, process.processName)) return true;
+        }
+        return false;
+    }
+
+    static boolean isHostMainProcess(String hostPackage, int hostUid, int callingPid, int callingUid,
+                                     int processPid, int processUid, String processName) {
+        return hostPackage != null && !hostPackage.isEmpty() && hostUid >= 0
+                && callingPid > 0 && callingUid == hostUid && processPid == callingPid
+                && processUid == hostUid && hostPackage.equals(processName);
+    }
+
+    private int guestSlotForPid(RunningSnapshot snapshot, int pid) {
+        String hostPackage = NexBoxCore.getHostPkg();
+        for (ActivityManager.RunningAppProcessInfo process : snapshot.processes) {
+            if (process != null && process.pid == pid && process.uid == Process.myUid()) {
+                return parseGuestSlot(hostPackage, process.processName);
+            }
+        }
+        return -1;
+    }
+
     private ProcessRecord finishReservedProcess(PendingStart pending, ClientConnection client, RuntimeException failure) {
         ProcessRecord record = pending.record;
         boolean google = GmsCompat.isCorePackage(record.getPackageName());
@@ -269,7 +459,8 @@ public class BProcessManagerService implements ISystemService {
                         ? null : BPackageManagerService.get().getApplicationInfo(record.getPackageName(), 0, record.userId);
                 synchronized (mProcessLock) {
                     boolean ownsSlot = mSlotOwners.get(record.bpid) == pending.lease;
-                    boolean publish = failure == null && client != null && client.alive()
+                    boolean clientAlive = failure == null && client != null && client.alive();
+                    boolean publish = clientAlive
                             && !pending.cancelled && ownsSlot && isCurrentStartLocked(pending)
                             && samePackageCode(record.info, installed);
                     if (client != null && ownsSlot) {
@@ -288,13 +479,21 @@ public class BProcessManagerService implements ISystemService {
                         pending.result = record;
                         Slog.iLazy(TAG, () -> "stage=processReady package=" + record.getPackageName()
                                 + " process=" + record.processName + " userId=" + record.userId
+                                + " generation=" + record.userGeneration
                                 + " pid=" + record.pid + " slot=" + record.bpid);
                     } else {
+                        String reason = failure != null ? "attachment_failed" : client == null ? "client_unavailable"
+                                : !clientAlive ? "client_binder_not_alive" : pending.cancelled ? "publication_cancelled"
+                                : !ownsSlot ? "slot_replaced" : !isCurrentStartLocked(pending) ? "start_replaced"
+                                : "package_identity_changed";
                         pending.cancelled = true;
                         pending.lease.retired = true;
+                        ProcessLifecycleLog.record("registryRetired", reason, record,
+                                "processDeath=unknown exceptionType="
+                                        + (failure == null ? "none" : failure.getClass().getName()));
                         if (!google) pending.failure = failure;
                         if (ownsSlot && record.bActivityThread != null
-                                && record.bActivityThread.asBinder().isBinderAlive()) record.kill();
+                                && record.bActivityThread.asBinder().isBinderAlive()) record.requestExit(reason);
                         if (!pending.lease.failureRecorded && google && isCurrentStartLocked(pending)) {
                             pending.lease.failureRecorded = true;
                             mGoogleRestarts.onFailure(new GmsProcessRestartPolicy.Key(record.getPackageName(),
@@ -312,11 +511,13 @@ public class BProcessManagerService implements ISystemService {
                 pending.result = null;
                 // An allocation or local publication failure must not leave an apparently
                 // reusable process or an unretired slot after the completion signal opens.
-                if (isCurrentProcessLocked(record)) retireProcessLocked(record, false, true);
+                if (isCurrentProcessLocked(record)) retireProcessLocked(record, false, true, "publication_failed");
                 pending.lease.retired = true;
+                ProcessLifecycleLog.record("publicationFailed", "publication_failed", record,
+                        "processDeath=unknown exceptionType=" + problem.getClass().getName());
                 if (mSlotOwners.get(record.bpid) == pending.lease && record.bActivityThread != null
                         && record.bActivityThread.asBinder().isBinderAlive()) {
-                    record.kill();
+                    record.requestExit("publication_failed");
                 }
             }
             if (problem instanceof Error) throw (Error) problem;
@@ -365,7 +566,7 @@ public class BProcessManagerService implements ISystemService {
         if (record == null || !GmsCompat.isCorePackage(record.getPackageName())) return;
         synchronized (mProcessLock) {
             if (findProcessRecord(record.getPackageName(), record.processName, record.userId) == record) {
-                onProcessDie(record);
+                onProcessDie(record, "google_provider_binder_died");
             }
         }
     }
@@ -378,9 +579,24 @@ public class BProcessManagerService implements ISystemService {
             if (slot >= 0) usingPs.add(slot);
         }
         for (int slot = 0; slot < ProxyManifest.FREE_COUNT; slot++) {
-            if (!usingPs.contains(slot) && !mSlotOwners.containsKey(slot)) return slot;
+            if (mayReuseGuestProcessSlot(usingPs.contains(slot), mSlotOwners.containsKey(slot))) {
+                return slot;
+            }
         }
         return -1;
+    }
+
+    static boolean mayReuseGuestProcessSlot(boolean snapshotHasProcess, boolean slotHasOwner) {
+        return !snapshotHasProcess && !slotHasOwner;
+    }
+
+    private static void clearStaleProcessDirectory(int slot) {
+        File directory = new File(BEnvironment.getProcDir(), Integer.toString(slot));
+        int removed = BzFileUtils.deleteDir(directory);
+        if (removed > 0) {
+            ProcessLifecycleLog.self("procDirectoryCleared", "slot_reuse_after_ams_confirmation",
+                    "slot=" + slot + " removedEntries=" + removed);
+        }
     }
 
     private boolean snapshotHasProcess(RunningSnapshot snapshot, int slot, int pid) {
@@ -414,6 +630,35 @@ public class BProcessManagerService implements ISystemService {
         startProcessLocked(packageName, processName, userId, bpid, callingPid);
     }
 
+    public ProcessRecord recoverActivityProcess(ProcessRecord previous, int callingPid) {
+        if (previous == null || callingPid <= 0 || Binder.getCallingUid() != NexBoxCore.getHostUid()
+                || findProcessByPid(callingPid) != null) {
+            throw new SecurityException("Activity recovery requires an uninitialized host guest slot");
+        }
+        RunningSnapshot running = new RunningSnapshot();
+        if (!snapshotHasProcess(running, previous.bpid, callingPid)) {
+            throw new SecurityException("Activity recovery caller does not own the captured guest slot");
+        }
+        synchronized (mProcessLock) {
+            SlotLease lease = mSlotOwners.get(previous.bpid);
+            if (lease != null) {
+                if (lease.record != previous || lease.connecting
+                        || previous.pid == callingPid || previous.bActivityThread == null
+                        || previous.bActivityThread.asBinder().isBinderAlive()) {
+                    throw new SecurityException("Previous activity process exit is not confirmed");
+                }
+                // The OS can relaunch before our queued death recipient retires the old record.
+                // A dead original Binder plus the exact new AMS slot identity establishes this race.
+                if (!lease.retired) retireProcessLocked(previous, true, false, "system_recovery_previous_client_dead");
+                // The OS has restarted this exact slot with a new PID. The capability
+                // was checked by AMS before reaching here; no arbitrary slot is adopted.
+                mSlotOwners.remove(previous.bpid);
+            }
+        }
+        return startProcessLocked(previous.getPackageName(), previous.processName,
+                previous.userId, previous.bpid, callingPid, previous.userGeneration);
+    }
+
     private int parseBPid(String stubProcessName) {
         return parseGuestSlot(NexBoxCore.getHostPkg(), stubProcessName);
     }
@@ -437,12 +682,19 @@ public class BProcessManagerService implements ISystemService {
                 && parseGuestSlot(hostPackage, processName) >= 0;
     }
 
+    static boolean isExactGuestSlotProcess(String hostPackage, int hostUid, int serverPid,
+                                           int slot, int pid, int uid, String processName) {
+        return slot >= 0 && slot < ProxyManifest.FREE_COUNT
+                && slot == parseGuestSlot(hostPackage, processName)
+                && isGuestRecoveryCandidate(hostPackage, hostUid, serverPid, pid, uid, processName);
+    }
+
     private ClientConnection connectReservedProcess(ProcessRecord record) {
-        AppConfig config = record.getClientConfig();
-        Bundle bundle = new Bundle();
-        bundle.putParcelable(AppConfig.KEY, config);
-        Bundle initialized = ProviderCall.callSafely(record.getProviderAuthority(), ProxyContentProvider.METHOD_INIT_PROCESS, null, bundle);
-        IBinder binder = initialized == null ? null : BundleCompat.getBinder(initialized, ProxyContentProvider.KEY_CLIENT);
+        String authority = record.getProviderAuthority();
+        Bundle initialized = ProviderCall.callSafely(
+                authority, ProxyContentProvider.METHOD_INIT_PROCESS, authority, null);
+        IBinder binder = initialized == null ? null
+                : BundleCompat.getBinder(initialized, ProxyContentProvider.KEY_CLIENT);
         int reportedPid = initialized == null ? -1 : initialized.getInt(ProxyContentProvider.KEY_PID, -1);
         if (binder == null || !binder.isBinderAlive()) return null;
         IBActivityThread activityThread = IBActivityThread.Stub.asInterface(binder);
@@ -459,33 +711,41 @@ public class BProcessManagerService implements ISystemService {
             record.pid = reportedPid;
             record.bActivityThread = activityThread;
             if (lease.retired) {
-                if (binder.isBinderAlive()) record.kill();
+                if (binder.isBinderAlive()) record.requestExit("connection_completed_after_retirement");
                 return null;
             }
         }
         try {
             binder.linkToDeath(new IBinder.DeathRecipient() {
                 @Override public void binderDied() {
+                    ProcessLifecycleLog.record("binderDeathObserved", "guest_client_binder_died", record,
+                            "target=guest_client processDeath=unknown");
                     binder.unlinkToDeath(this, 0);
-                    onProcessDie(record);
+                    onProcessDie(record, "guest_client_binder_died");
                 }
             }, 0);
             IInterface appThread = ApplicationThreadCompat.asInterface(activityThread.getActivityThread());
             return new ClientConnection(activityThread, appThread, reportedPid);
         } catch (RemoteException failure) {
+            ProcessLifecycleLog.record("connectionFailed", "guest_attachment_remote_exception", record,
+                    "exceptionType=" + failure.getClass().getName() + " processDeath=unknown");
             throw new IllegalStateException("Guest client died during attachment", failure);
         }
     }
 
     public void onProcessDie(ProcessRecord record) {
+        onProcessDie(record, "guest_connection_lost");
+    }
+
+    private void onProcessDie(ProcessRecord record, String reason) {
         if (record == null) return;
         synchronized (mProcessLock) {
-            retireProcessLocked(record, true, false);
+            retireProcessLocked(record, true, false, reason);
         }
     }
 
     /** Registry retirement is by exact record/slot lease, never just processName or pid. */
-    private void retireProcessLocked(ProcessRecord record, boolean reportFailure, boolean kill) {
+    private void retireProcessLocked(ProcessRecord record, boolean reportFailure, boolean requestExit, String reason) {
         SlotLease lease = mSlotOwners.get(record.bpid);
         boolean ownsSlot = lease != null && lease.record == record;
         boolean current = isCurrentProcessLocked(record);
@@ -515,7 +775,11 @@ public class BProcessManagerService implements ISystemService {
             mGoogleRestarts.onFailure(new GmsProcessRestartPolicy.Key(record.getPackageName(),
                     record.processName, record.userId, record.userGeneration), SystemClock.elapsedRealtime());
         }
-        if (kill && record.bActivityThread != null && record.bActivityThread.asBinder().isBinderAlive()) record.kill();
+        ProcessLifecycleLog.record("registryRetired", reason, record,
+                "exitRequestRequested=" + requestExit + " processDeath=unknown");
+        if (requestExit && record.bActivityThread != null && record.bActivityThread.asBinder().isBinderAlive()) {
+            record.requestExit(reason);
+        }
         if (current && ownsSlot) {
             removeProc(record);
             BXposedManagerService.get().onProcessDied(record.pid);
@@ -550,36 +814,97 @@ public class BProcessManagerService implements ISystemService {
     }
 
     public void killAllByPackageName(String packageName) {
-        synchronized (mProcessLock) {
-            mGoogleRestarts.clearPackage(packageName, -1);
-            int appId = BPackageManagerService.get().getAppId(packageName);
-            for (SlotLease lease : new ArrayList<>(mSlotOwners.values())) {
-                if (BUserHandle.getAppId(lease.record.buid) == appId) {
-                    retireProcessLocked(lease.record, false, true);
+        Map<Integer, Long> generations = new HashMap<>();
+        Map<Integer, List<String>> targetsByUser = new HashMap<>();
+        Slog.i(TAG, "action=killAllByPackageName stage=start package=" + packageName
+                + " callerPid=" + Binder.getCallingPid() + " callerUid=" + Binder.getCallingUid());
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            List<BUserInfo> users = BUserManagerService.get().getAllUsers();
+            if (users.isEmpty()) {
+                throw new IllegalStateException("Package processes could not be attributed to a user");
+            }
+            Map<Integer, BUserInfo> usersById = new HashMap<>();
+            for (BUserInfo user : users) usersById.put(user.id, user);
+
+            Map<Integer, Set<String>> packagesByUser = new HashMap<>();
+            synchronized (mProcessLock) {
+                for (SlotLease lease : mSlotOwners.values()) {
+                    ProcessRecord record = lease.record;
+                    Set<String> processPackages = packagesForProcessLocked(record);
+                    if (processPackages.contains(packageName)) {
+                        packagesByUser.computeIfAbsent(record.userId, ignored -> new LinkedHashSet<>())
+                                .addAll(processPackages);
+                    }
                 }
+            }
+
+            Set<Integer> userIds = new HashSet<>(usersById.keySet());
+            userIds.addAll(packagesByUser.keySet());
+            for (int userId : userIds) {
+                BUserInfo user = usersById.get(userId);
+                if (user == null) {
+                    if (!hasNoProcessStateForUserId(userId)) {
+                        throw new IllegalStateException("Package process belongs to an unavailable user");
+                    }
+                    continue;
+                }
+                Set<String> targets = packagesByUser.get(userId);
+                List<String> packageNames = targets == null
+                        ? java.util.Collections.singletonList(packageName)
+                        : new ArrayList<>(targets);
+                generations.put(userId, user.createTime);
+                targetsByUser.put(userId, packageNames);
+            }
+        }
+        for (Map.Entry<Integer, List<String>> entry : targetsByUser.entrySet()) {
+            if (!stopPackagesIfMatches(entry.getValue(), entry.getKey(), generations.get(entry.getKey()))) {
+                throw new IllegalStateException("Package processes were not confirmed stopped");
             }
         }
     }
 
     public void killUser(int userId) {
-        synchronized (mProcessLock) {
-            mGoogleRestarts.clearUser(userId);
-            for (SlotLease lease : new ArrayList<>(mSlotOwners.values())) {
-                if (lease.record.userId == userId) retireProcessLocked(lease.record, false, true);
+        long generation;
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null) {
+                if (!hasNoProcessStateForUserId(userId)) {
+                    throw new IllegalStateException("Processes remain for an unavailable user");
+                }
+                return;
             }
+            generation = user.createTime;
+        }
+        if (!stopUserIfMatches(userId, generation)) {
+            throw new IllegalStateException("User processes were not confirmed stopped");
         }
     }
 
     public void killPackageAsUser(String packageName, int userId) {
-        synchronized (mProcessLock) {
-            mGoogleRestarts.clearPackage(packageName, userId);
-            int appId = BPackageManagerService.get().getAppId(packageName);
-            for (SlotLease lease : new ArrayList<>(mSlotOwners.values())) {
-                ProcessRecord record = lease.record;
-                if (record.userId == userId && BUserHandle.getAppId(record.buid) == appId) {
-                    retireProcessLocked(record, false, true);
+        long generation;
+        Set<String> targets = new LinkedHashSet<>();
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null) {
+                if (!hasNoProcessStateForUserId(userId)) {
+                    throw new IllegalStateException("Processes remain for an unavailable user");
+                }
+                return;
+            }
+            generation = user.createTime;
+            targets.add(packageName);
+            synchronized (mProcessLock) {
+                for (SlotLease lease : mSlotOwners.values()) {
+                    ProcessRecord record = lease.record;
+                    if (record.userId == userId) {
+                        Set<String> processPackages = packagesForProcessLocked(record);
+                        if (processPackages.contains(packageName)) targets.addAll(processPackages);
+                    }
                 }
             }
+        }
+        if (!stopPackagesIfMatches(new ArrayList<>(targets), userId, generation)) {
+            throw new IllegalStateException("Package processes were not confirmed stopped");
         }
     }
 
@@ -632,47 +957,293 @@ public class BProcessManagerService implements ISystemService {
 
     /** Used only when an owned stale task cannot be refreshed without restarting its space. */
     public boolean stopUserIfMatches(int userId, long userGeneration) {
+        Set<String> packages = new HashSet<>();
         synchronized (BPackageManagerService.get().getLifecycleLock()) {
             BUserInfo user = BUserManagerService.get().getUserInfo(userId);
             if (user == null || userGeneration <= 0 || user.createTime != userGeneration) return false;
-            Set<String> packages = new HashSet<>();
             synchronized (mProcessLock) {
                 for (SlotLease lease : mSlotOwners.values()) {
                     ProcessRecord process = lease.record;
                     if (process.userId == userId && process.userGeneration == userGeneration) {
-                        packages.addAll(process.hostedPackages);
+                        packages.addAll(packagesForProcessLocked(process));
                     }
                 }
             }
-            return stopPackagesIfMatches(new ArrayList<>(packages), userId, userGeneration);
         }
+        return stopPackagesIfMatches(new ArrayList<>(packages), userId, userGeneration)
+                && hasNoProcessStateForUserId(userId);
+    }
+
+    public boolean hasConnectingProcessForUser(int userId, long userGeneration) {
+        if (userId < 0 || userGeneration <= 0L) return false;
+        synchronized (BPackageManagerService.get().getLifecycleLock()) {
+            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+            if (user == null || user.createTime != userGeneration) return false;
+            synchronized (mProcessLock) {
+                for (SlotLease lease : mSlotOwners.values()) {
+                    ProcessRecord record = lease.record;
+                    if (lease.connecting && !lease.retired && record.userId == userId
+                            && record.userGeneration == userGeneration
+                            && currentPendingStartLocked(record) != null) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    public boolean hasNoProcessStateForUserId(int userId) {
+        if (userId < 0) return false;
+        RunningSnapshot running;
+        try {
+            running = new RunningSnapshot();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+        synchronized (mProcessLock) {
+            pruneRetiredSlotsLocked(running);
+            boolean ownedSlot = false;
+            for (SlotLease lease : mSlotOwners.values()) {
+                if (lease.record.userId == userId) {
+                    ownedSlot = true;
+                    break;
+                }
+            }
+            boolean pendingStart = false;
+            for (Map<String, PendingStart> starts : mStartingProcesses.values()) {
+                for (PendingStart pending : starts.values()) {
+                    if (pending.record.userId == userId) {
+                        pendingStart = true;
+                        break;
+                    }
+                }
+                if (pendingStart) break;
+            }
+            boolean registeredProcess = false;
+            for (ProcessRecord process : mPidsSelfLocked) {
+                if (process.userId == userId) {
+                    registeredProcess = true;
+                    break;
+                }
+            }
+            boolean untrackedGuest = !untrackedGuestProcesses(running).isEmpty();
+            return mayClearUserData(ownedSlot, pendingStart, registeredProcess, untrackedGuest);
+        }
+    }
+
+    static boolean mayClearUserData(boolean ownedSlot, boolean pendingStart,
+                                    boolean registeredProcess, boolean untrackedGuest) {
+        return !ownedSlot && !pendingStart && !registeredProcess && !untrackedGuest;
+    }
+
+    static boolean mayPerformDestructiveProcessCleanup(boolean hasUntrackedGuestProcesses) {
+        return !hasUntrackedGuestProcesses;
+    }
+
+    static boolean mayTrackConnectingGuestProcess(boolean currentLease, boolean connecting,
+            boolean retired, boolean currentPendingStart, boolean cancelled,
+            int leaseSlot, int processSlot, int recordPid, int observedPid) {
+        return currentLease && connecting && !retired && currentPendingStart && !cancelled
+                && leaseSlot >= 0 && leaseSlot < ProxyManifest.FREE_COUNT
+                && leaseSlot == processSlot && observedPid > 0
+                && (recordPid <= 0 || recordPid == observedPid);
+    }
+
+    static boolean mayRequestRetiredSlotExit(boolean currentLease, boolean retired,
+            boolean connecting, boolean hasPendingStart, int targetUserId, long expectedGeneration,
+            int recordUserId, long recordGeneration, int recordPid, int observedPid,
+            boolean appThreadAlive) {
+        return currentLease && retired && !connecting && !hasPendingStart && appThreadAlive
+                && targetUserId >= 0 && recordUserId == targetUserId
+                && expectedGeneration > 0L && recordGeneration == expectedGeneration
+                && observedPid > 0 && (recordPid <= 0 || recordPid == observedPid);
+    }
+
+    static boolean mayAuthorizeRetiredCoreServiceRequest(boolean ownsSlot, int callerSlot, int recordSlot,
+            boolean retired, boolean connecting, boolean hasPendingStart, int callingPid, int recordPid,
+            boolean previousClientBinderDead, int recordUserId, int currentUserId,
+            long recordGeneration, long currentGeneration, boolean userEnabled) {
+        return ownsSlot && callerSlot >= 0 && callerSlot < ProxyManifest.FREE_COUNT
+                && callerSlot == recordSlot && retired && !connecting && !hasPendingStart
+                && callingPid > 0 && recordPid > 0 && callingPid != recordPid
+                && previousClientBinderDead && recordUserId >= 0 && currentUserId == recordUserId
+                && recordGeneration > 0L && currentGeneration == recordGeneration && userEnabled;
     }
 
     /** Preserve process records until death cleanup confirms that the captured app processes exited. */
     public boolean stopPackagesIfMatches(List<String> packageNames, int userId, long userGeneration) {
-        RunningSnapshot running = new RunningSnapshot();
-        synchronized (BPackageManagerService.get().getLifecycleLock()) {
-            BUserInfo user = BUserManagerService.get().getUserInfo(userId);
-            if (user == null || userGeneration <= 0 || user.createTime != userGeneration) return false;
-            synchronized (mProcessLock) {
-                pruneRetiredSlotsLocked(running);
-                Set<String> requestedPackages = new HashSet<>(packageNames);
-                for (SlotLease lease : mSlotOwners.values()) {
-                    ProcessRecord record = lease.record;
-                    if (record.userId == userId && record.userGeneration == userGeneration
-                            && requestedPackages.contains(record.getPackageName())
-                            && (lease.connecting || lease.retired)) {
-                        Slog.w(TAG, "stage=packageStopRejected reason=connection_or_exit_unconfirmed userId=" + userId);
+        return stopPackagesIfMatches(packageNames, userId, userGeneration, null);
+    }
+
+    public boolean stopPackagesIfMatchesFromCaller(List<String> packageNames, int userId,
+            long userGeneration, ProcessRecord expectedCaller) {
+        if (expectedCaller == null) return false;
+        return stopPackagesIfMatches(packageNames, userId, userGeneration, expectedCaller);
+    }
+
+    private boolean stopPackagesIfMatches(List<String> packageNames, int userId,
+            long userGeneration, ProcessRecord expectedCaller) {
+        long requestId = SystemClock.elapsedRealtimeNanos();
+        int callerPid = Binder.getCallingPid();
+        int callerUid = Binder.getCallingUid();
+        Slog.i(TAG, "action=stopPackagesIfMatches stage=requested requestId=" + requestId
+                + " callerPid=" + callerPid + " callerUid=" + callerUid
+                + " callerKind=" + (expectedCaller == null ? "manager" : "guest")
+                + " userId=" + userId + " generation=" + userGeneration
+                + " packageCount=" + (packageNames == null ? -1 : packageNames.size()));
+        long connectionDeadline = SystemClock.elapsedRealtime() + PROCESS_JOIN_TIMEOUT_MS;
+        boolean lifecycleLockAlreadyHeld =
+                Thread.holdsLock(BPackageManagerService.get().getLifecycleLock());
+        while (true) {
+            ProcessRecord connecting;
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+                if (user == null || userGeneration <= 0 || user.createTime != userGeneration) return false;
+                synchronized (mProcessLock) {
+                    if (expectedCaller != null && !isCurrentStopCallerLocked(
+                            expectedCaller, packageNames, userId, userGeneration)) return false;
+                    connecting = findConnectingProcessLocked(packageNames, userId, userGeneration);
+                }
+                if (connecting == null) {
+                    RunningSnapshot running;
+                    try {
+                        running = new RunningSnapshot();
+                    } catch (RuntimeException unavailable) {
                         return false;
                     }
+                    BUserInfo current = BUserManagerService.get().getUserInfo(userId);
+                    if (current == null || current.createTime != userGeneration) return false;
+                    synchronized (mProcessLock) {
+                        if (expectedCaller != null && !isCurrentStopCallerLocked(
+                                expectedCaller, packageNames, userId, userGeneration)) return false;
+                        connecting = findConnectingProcessLocked(packageNames, userId, userGeneration);
+                    }
+                    if (connecting == null) {
+                        return stopPackagesIfMatchesLocked(
+                                packageNames, userId, userGeneration, running, requestId);
+                    }
                 }
-                List<ProcessRecord> stopping = new ArrayList<>();
+            }
+
+            long remaining = connectionDeadline - SystemClock.elapsedRealtime();
+            if (lifecycleLockAlreadyHeld || remaining <= 0 || !connecting.initLock.block(remaining)) {
+                Slog.w(TAG, "stage=packageStopRejected reason=connection_pending userId="
+                        + userId + " generation=" + userGeneration);
+                return false;
+            }
+            // A completed start may have been replaced or retired. Re-read the user, slot
+            // owner and AMS snapshot before deciding whether it is safe to stop.
+        }
+    }
+
+    private boolean isCurrentStopCallerLocked(ProcessRecord caller, List<String> packageNames,
+            int userId, long userGeneration) {
+        IBinder callerBinder = caller.bActivityThread == null
+                ? null : caller.bActivityThread.asBinder();
+        if (caller.userId != userId || caller.userGeneration != userGeneration
+                || caller.pid <= 0 || !isCurrentProcessLocked(caller)
+                || mLiveIdentityProcesses.get(caller.pid) != caller
+                || !mPidsSelfLocked.contains(caller)
+                || callerBinder == null || !callerBinder.isBinderAlive()) {
+            return false;
+        }
+        return !Collections.disjoint(caller.hostedPackages, new HashSet<>(packageNames));
+    }
+
+    private ProcessRecord findConnectingProcessLocked(List<String> packageNames, int userId,
+            long userGeneration) {
+        Set<String> requestedPackages = new HashSet<>(packageNames);
+        for (Map.Entry<Integer, SlotLease> entry : mSlotOwners.entrySet()) {
+            SlotLease lease = entry.getValue();
+            ProcessRecord record = lease.record;
+            if (record == null || !lease.connecting || lease.retired
+                    || record.bpid != entry.getKey() || record.userId != userId
+                    || record.userGeneration != userGeneration) {
+                continue;
+            }
+            PendingStart pending = currentPendingStartLocked(record);
+            if (pending != null && pending.record == record && pending.lease == lease
+                    && !pending.cancelled
+                    && (overlaps(record.hostedPackages, requestedPackages)
+                    || overlaps(pending.joiningPackages.keySet(), requestedPackages))) {
+                return record;
+            }
+        }
+        return null;
+    }
+
+    private PendingStart currentPendingStartLocked(ProcessRecord record) {
+        Map<String, PendingStart> starts = mStartingProcesses.get(processKey(record));
+        PendingStart pending = starts == null ? null : starts.get(record.processName);
+        return pending != null && pending.record == record && !pending.cancelled
+                && isCurrentStartLocked(pending) ? pending : null;
+    }
+
+    private Set<String> packagesForProcessLocked(ProcessRecord record) {
+        Set<String> packages = new LinkedHashSet<>(record.hostedPackages);
+        SlotLease lease = mSlotOwners.get(record.bpid);
+        PendingStart pending = lease == null || lease.record != record || lease.retired
+                ? null : lease.pendingStart;
+        if (pending != null && !pending.cancelled) packages.addAll(pending.joiningPackages.keySet());
+        return packages;
+    }
+
+    private static boolean overlaps(Set<String> first, Set<String> second) {
+        return !Collections.disjoint(first, second);
+    }
+
+    private boolean stopPackagesIfMatchesLocked(List<String> packageNames, int userId,
+            long userGeneration, RunningSnapshot running, long requestId) {
+        BUserInfo user = BUserManagerService.get().getUserInfo(userId);
+        if (user == null || userGeneration <= 0 || user.createTime != userGeneration) return false;
+        List<ProcessRecord> retiredExitRequests = new ArrayList<>();
+        List<ProcessRecord> stopping = new ArrayList<>();
+        Set<Integer> affectedSlots = new HashSet<>();
+        Set<String> requestedPackages = new HashSet<>(packageNames);
+        synchronized (mProcessLock) {
+            pruneRetiredSlotsLocked(running);
+            if (!mayPerformDestructiveProcessCleanup(
+                    !untrackedGuestProcesses(running).isEmpty())) {
+                Slog.w(TAG, "stage=packageStopRejected reason=untracked_guest_process userId="
+                        + userId + " generation=" + userGeneration);
+                return false;
+            }
+            Map<Integer, ProcessRecord> unconfirmedRetiredSlotProcesses = new HashMap<>();
+            for (SlotLease lease : mSlotOwners.values()) {
+                ProcessRecord record = lease.record;
+                Set<String> processPackages = packagesForProcessLocked(record);
+                if (record.userId == userId && record.userGeneration == userGeneration
+                        && !Collections.disjoint(processPackages, requestedPackages)) {
+                    affectedSlots.add(record.bpid);
+                    if (lease.connecting) {
+                        Slog.w(TAG, "stage=packageStopRejected reason=connection_pending userId=" + userId);
+                        return false;
+                    }
+                    if (lease.retired) {
+                        int retiredPid = findRetiredSlotProcessPid(running, record.bpid, lease,
+                                userId, userGeneration);
+                        if (retiredPid <= 0) {
+                            ProcessLifecycleLog.record("exitUnconfirmed",
+                                    "retired_guest_identity_unconfirmed", record,
+                                    "slot=" + record.bpid + " processDeath=unknown");
+                            Slog.w(TAG, "stage=packageStopRejected reason=retired_slot_exit_unconfirmed userId="
+                                    + userId + " generation=" + userGeneration);
+                            return false;
+                        }
+                        unconfirmedRetiredSlotProcesses.put(record.bpid, record);
+                    }
+                }
+            }
+            if (!unconfirmedRetiredSlotProcesses.isEmpty()) {
+                retiredExitRequests.addAll(unconfirmedRetiredSlotProcesses.values());
+            } else {
                 for (String packageName : packageNames) {
-                    mGoogleRestarts.clearPackage(packageName, userId);
                     for (ProcessRecord record : getPackageProcessAsUser(packageName, userId)) {
-                        if (!record.hostedPackages.contains(packageName)) continue;
+                        Set<String> hostedPackages = packagesForProcessLocked(record);
+                        if (!hostedPackages.contains(packageName)) continue;
                         // Never terminate an out-of-scope app merely because it shares a UID/process.
-                        if (!requestedPackages.containsAll(record.hostedPackages)) {
+                        if (!requestedPackages.containsAll(hostedPackages)) {
                             Slog.w(TAG, "stage=packageStopRejected reason=shared_process_outside_scope userId=" + userId);
                             return false;
                         }
@@ -682,48 +1253,157 @@ public class BProcessManagerService implements ISystemService {
                             Slog.w(TAG, "stage=packageStopRejected reason=unverified_process userId=" + userId);
                             return false;
                         }
+                        affectedSlots.add(record.bpid);
                         if (!stopping.contains(record)) stopping.add(record);
                     }
                 }
-                try {
-                    for (ProcessRecord record : stopping) {
-                        if (record.bActivityThread.asBinder().isBinderAlive()) Process.killProcess(record.pid);
+            }
+        }
+        if (!retiredExitRequests.isEmpty()) {
+            // This request targets the captured process Binder, never a reusable PID.
+            for (ProcessRecord record : retiredExitRequests) {
+                requestGuestProcessExit(record, "failed_start_cleanup");
+            }
+            Slog.w(TAG, "stage=packageStopRejected reason=retired_slot_exit_unconfirmed userId="
+                    + userId + " generation=" + userGeneration);
+            return false;
+        }
+        for (ProcessRecord record : stopping) {
+            Slog.i(TAG, "action=stopPackagesIfMatches stage=exitRequest requestId=" + requestId
+                    + " targetPid=" + record.pid + " targetPackage=" + record.getPackageName()
+                    + " userId=" + record.userId + " generation=" + record.userGeneration
+                    + " slot=" + record.bpid);
+            if (record.bActivityThread.asBinder().isBinderAlive()
+                    && !record.requestExit("conditional_package_stop")) {
+                Slog.w(TAG, "stage=packageStopRejected reason=exit_request_failed userId=" + userId);
+                return false;
+            }
+        }
+
+        // Keep process identities registered until linkToDeath retires them. A
+        // failed/timed-out stop must remain visible to a subsequent reset attempt.
+        long deadline = SystemClock.elapsedRealtime() + 3000L;
+        synchronized (mProcessLock) {
+            while (true) {
+                boolean pending = false;
+                for (ProcessRecord record : stopping) {
+                    if (record.bActivityThread.asBinder().isBinderAlive()
+                            || mPidsSelfLocked.contains(record)) {
+                        pending = true;
+                        break;
                     }
-                } catch (RuntimeException failure) {
-                    Slog.w(TAG, "stage=packageStopRejected reason=kill_failed userId=" + userId, failure);
+                }
+                if (!pending) {
+                    break;
+                }
+                long remaining = deadline - SystemClock.elapsedRealtime();
+                if (remaining <= 0) {
+                    Slog.w(TAG, "stage=packageStopRejected reason=exit_unconfirmed userId=" + userId
+                            + " generation=" + userGeneration);
                     return false;
                 }
-                // Keep process identities registered until linkToDeath retires them. A
-                // failed/timed-out stop must remain visible to a subsequent reset attempt.
-                long deadline = SystemClock.elapsedRealtime() + 3000L;
-                while (true) {
-                    boolean pending = false;
-                    for (ProcessRecord record : stopping) {
-                        if (record.bActivityThread.asBinder().isBinderAlive()
-                                || mPidsSelfLocked.contains(record)) {
-                            pending = true;
-                            break;
-                        }
-                    }
-                    if (!pending) {
-                        for (String packageName : packageNames) mGoogleRestarts.clearPackage(packageName, userId);
-                        return true;
-                    }
-                    long remaining = deadline - SystemClock.elapsedRealtime();
-                    if (remaining <= 0) {
-                        Slog.w(TAG, "stage=packageStopRejected reason=exit_unconfirmed userId=" + userId
-                                + " generation=" + userGeneration);
-                        return false;
-                    }
-                    try {
-                        // Releases mProcessLock so the existing death cleanup can finish.
-                        mProcessLock.wait(Math.min(remaining, 50L));
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        return false;
-                    }
+                try {
+                    // Releases mProcessLock so the existing death cleanup can finish.
+                    mProcessLock.wait(Math.min(remaining, 50L));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return false;
                 }
             }
+        }
+        RunningSnapshot settled;
+        try {
+            // A system-server Activity relaunch can create a new :pN process before the
+            // core has adopted its new PID into a lease. Re-read AMS while the lifecycle
+            // lock still prevents package/user mutation and local slot reservation.
+            settled = new RunningSnapshot();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+        synchronized (mProcessLock) {
+            pruneRetiredSlotsLocked(settled);
+            if (!mayPerformDestructiveProcessCleanup(
+                    !untrackedGuestProcesses(settled).isEmpty())) {
+                Slog.w(TAG, "stage=packageStopRejected reason=guest_process_reappeared userId="
+                        + userId + " generation=" + userGeneration);
+                return false;
+            }
+            for (ActivityManager.RunningAppProcessInfo process : settled.processes) {
+                if (process == null || !isGuestRecoveryCandidate(NexBoxCore.getHostPkg(), Process.myUid(),
+                        Process.myPid(), process.pid, process.uid, process.processName)) continue;
+                if (affectedSlots.contains(parseGuestSlot(NexBoxCore.getHostPkg(), process.processName))) {
+                    Slog.w(TAG, "stage=packageStopRejected reason=slot_reoccupied userId=" + userId
+                            + " generation=" + userGeneration);
+                    return false;
+                }
+            }
+        }
+        for (String packageName : packageNames) mGoogleRestarts.clearPackage(packageName, userId);
+        return true;
+    }
+
+    private int findRetiredSlotProcessPid(RunningSnapshot running, int slot, SlotLease lease,
+                                         int userId, long userGeneration) {
+        ProcessRecord record = lease.record;
+        if (slot < 0 || slot >= ProxyManifest.FREE_COUNT || mSlotOwners.get(slot) != lease
+                || !lease.retired || lease.connecting || record == null || record.bpid != slot
+                || record.userId != userId || record.userGeneration != userGeneration
+                || record.userGeneration <= 0L || record.uid != NexBoxCore.getHostUid()) {
+            return -1;
+        }
+        Map<String, PendingStart> starts = mStartingProcesses.get(processKey(record));
+        boolean hasPendingStart = starts != null && starts.containsKey(record.processName);
+
+        String hostPackage = NexBoxCore.getHostPkg();
+        int hostUid = NexBoxCore.getHostUid();
+        IBinder appThreadBinder = record.appThread == null ? null : record.appThread.asBinder();
+        boolean appThreadAlive = appThreadBinder != null && appThreadBinder.isBinderAlive();
+        int match = -1;
+        for (ActivityManager.RunningAppProcessInfo process : running.processes) {
+            boolean currentLease = mSlotOwners.get(slot) == lease;
+            if (process == null || !isExactGuestSlotProcess(hostPackage, hostUid, Process.myPid(),
+                    slot, process.pid, process.uid, process.processName)
+                    || !mayRequestRetiredSlotExit(currentLease, lease.retired, lease.connecting,
+                            hasPendingStart, userId, userGeneration, record.userId,
+                            record.userGeneration, record.pid, process.pid, appThreadAlive)) {
+                continue;
+            }
+            if (match > 0) return -1;
+            match = process.pid;
+        }
+        return match;
+    }
+
+    static boolean requestGuestProcessExit(ProcessRecord record, String reason) {
+        if (record == null || record.bActivityThread == null) return false;
+        try {
+            IBinder binder = record.bActivityThread.asBinder();
+            if (binder == null || !binder.isBinderAlive()) {
+                ProcessLifecycleLog.record("exitUnconfirmed", reason + "_exit_request_unavailable",
+                        record, "signalRequested=false processDeath=unconfirmed");
+                return false;
+            }
+            // The guest endpoint validates that the caller is the exact core process that
+            // initialized it, then kills itself on a Binder thread. This remains effective
+            // while the guest main looper is blocked during Application startup and cannot
+            // enqueue IApplicationThread.scheduleSuicide onto that looper.
+            if (!record.bActivityThread.requestExit(reason)) {
+                ProcessLifecycleLog.record("exitUnconfirmed", reason + "_exit_request_rejected",
+                        record, "request=IBActivityThread.requestExit signalRequested=false"
+                                + " processDeath=unconfirmed");
+                return false;
+            }
+            ProcessLifecycleLog.record("exitRequested", reason, record,
+                    "request=IBActivityThread.requestExit target=processBinder"
+                            + " processDeath=unconfirmed");
+            return true;
+        } catch (Exception | LinkageError unavailable) {
+            Slog.w(TAG, "stage=packageStopRejected reason=guest_exit_request_failed"
+                    + " exceptionType=" + unavailable.getClass().getSimpleName());
+            ProcessLifecycleLog.record("exitUnconfirmed", reason + "_exit_request_unavailable",
+                    record, "signalRequested=false waitForAmsConfirmation=true"
+                            + " processDeath=unconfirmed");
+            return false;
         }
     }
 
@@ -902,6 +1582,14 @@ public class BProcessManagerService implements ISystemService {
         }
     }
 
+    public boolean isPackageHostedByProcess(ProcessRecord process, String packageName) {
+        if (process == null || packageName == null) return false;
+        synchronized (mProcessLock) {
+            return findProcessByPid(process.pid) == process
+                    && process.hostedPackages.contains(packageName);
+        }
+    }
+
     public void notifyApplicationLocales(String packageName, int userId, long generation) {
         List<ProcessRecord> processes;
         synchronized (mProcessLock) {
@@ -1059,49 +1747,24 @@ public class BProcessManagerService implements ISystemService {
 
     @Override
     public void systemReady() {
-        // This runs before package/user state is loaded or service Binders are published.
-        // Old guests may have survived an earlier core process and still own file handles.
+        // An orphan has no retained ApplicationThread Binder. A PID snapshot cannot safely
+        // target it because the PID could be reused after the snapshot, so defer cleanup.
+        RunningSnapshot running = new RunningSnapshot();
+        Map<Integer, String> orphans;
         synchronized (mProcessLock) {
-            Map<Integer, String> orphans = untrackedGuestProcesses();
-            for (Map.Entry<Integer, String> orphan : orphans.entrySet()) {
-                // Re-read AMS identity immediately before signaling. Do not use the guest's
-                // renamed /proc command line, a package-name guess, or same UID alone.
-                if (orphan.getValue().equals(untrackedGuestProcesses().get(orphan.getKey()))) {
-                    Process.killProcess(orphan.getKey());
-                }
-            }
-            if (!orphans.isEmpty()) {
-                long deadline = SystemClock.elapsedRealtime() + 3000L;
-                while (true) {
-                    Map<Integer, String> current = untrackedGuestProcesses();
-                    boolean pending = false;
-                    for (Map.Entry<Integer, String> orphan : orphans.entrySet()) {
-                        if (orphan.getValue().equals(current.get(orphan.getKey()))) {
-                            pending = true;
-                            break;
-                        }
-                    }
-                    if (!pending) break;
-                    long remaining = deadline - SystemClock.elapsedRealtime();
-                    if (remaining <= 0) {
-                        throw new IllegalStateException("Previous guest processes have not exited; user data was preserved");
-                    }
-                    try {
-                        Thread.sleep(Math.min(remaining, 50L));
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException("Guest process recovery was interrupted", interrupted);
-                    }
-                }
-                Slog.i(TAG, "action=recoverOrphanProcesses exited=" + orphans.size());
-            }
+            orphans = untrackedGuestProcesses(running);
+        }
+        if (!mayPerformDestructiveProcessCleanup(!orphans.isEmpty())) {
+            ProcessLifecycleLog.self("recoveryDeferred", "orphan_guest_process_unowned",
+                    "orphanCount=" + orphans.size() + " processDirectory=preserved");
+            return;
         }
         BzFileUtils.deleteDir(BEnvironment.getProcDir());
     }
 
-    private Map<Integer, String> untrackedGuestProcesses() {
+    private Map<Integer, String> untrackedGuestProcesses(RunningSnapshot snapshot) {
         Map<Integer, String> result = new HashMap<>();
-        for (ActivityManager.RunningAppProcessInfo process : runningHostProcesses()) {
+        for (ActivityManager.RunningAppProcessInfo process : snapshot.processes) {
             if (process == null || !isGuestRecoveryCandidate(NexBoxCore.getHostPkg(), Process.myUid(),
                     Process.myPid(), process.pid, process.uid, process.processName)) continue;
             boolean tracked = false;
@@ -1111,9 +1774,27 @@ public class BProcessManagerService implements ISystemService {
                     break;
                 }
             }
+            if (!tracked) tracked = isCurrentConnectingGuestProcessLocked(process);
             if (!tracked) result.put(process.pid, process.processName);
         }
         return result;
+    }
+
+    private boolean isCurrentConnectingGuestProcessLocked(
+            ActivityManager.RunningAppProcessInfo process) {
+        int slot = parseGuestSlot(NexBoxCore.getHostPkg(), process.processName);
+        if (slot < 0) return false;
+        SlotLease lease = mSlotOwners.get(slot);
+        if (lease == null || lease.record == null) return false;
+        ProcessRecord record = lease.record;
+        Map<String, PendingStart> starts = mStartingProcesses.get(processKey(record));
+        PendingStart pending = starts == null ? null : starts.get(record.processName);
+        boolean currentPendingStart = pending != null && pending.record == record
+                && pending.lease == lease && isCurrentStartLocked(pending);
+        return mayTrackConnectingGuestProcess(mSlotOwners.get(slot) == lease,
+                lease.connecting, lease.retired, currentPendingStart,
+                pending != null && pending.cancelled, record.bpid, slot,
+                record.pid, process.pid);
     }
 
     private static List<ActivityManager.RunningAppProcessInfo> runningHostProcesses() {

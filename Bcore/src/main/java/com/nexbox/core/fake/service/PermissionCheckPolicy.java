@@ -2,6 +2,7 @@ package com.nexbox.core.fake.service;
 
 import java.util.Arrays;
 import java.util.Set;
+import com.nexbox.core.core.system.user.BUserHandle;
 
 /** Read-only permission-query identity mapping; no permission is granted by this policy. */
 final class PermissionCheckPolicy {
@@ -30,6 +31,7 @@ final class PermissionCheckPolicy {
     static final class Identity {
         final String guestPackage;
         final int guestUid;
+        final int guestFullUid;
         final int guestUser;
         final String hostPackage;
         final int hostUid;
@@ -40,6 +42,7 @@ final class PermissionCheckPolicy {
                 int hostUid, int hostUser, int processPid) {
             this.guestPackage = guestPackage;
             this.guestUid = guestUid;
+            this.guestFullUid = BUserHandle.getUid(guestUser, BUserHandle.getAppId(guestUid));
             this.guestUser = guestUser;
             this.hostPackage = hostPackage;
             this.hostUid = hostUid;
@@ -78,6 +81,13 @@ final class PermissionCheckPolicy {
                 }
                 break;
             case PERMISSION:
+                // Android 12/13 legacy interface keeps permission first, like IPackageManager.
+                if ("checkPermission".equals(method) && matches(types, STRING, STRING, "int")) {
+                    return new Layout(0, 1, -1, -1, 2, -1);
+                }
+                if ("checkUidPermission".equals(method) && matches(types, STRING, "int")) {
+                    return new Layout(0, -1, 1, -1, -1, -1);
+                }
                 // Android 15 IPermissionManager puts package/UID first. The third package-query
                 // argument is a persistent device identifier, NOT a package or Android user.
                 if ("checkPermission".equals(method) && matches(types, STRING, STRING, STRING, "int")) {
@@ -89,6 +99,10 @@ final class PermissionCheckPolicy {
                 break;
         }
         return Layout.UNKNOWN;
+    }
+
+    static boolean isPackageScopedBackend(Backend backend) {
+        return backend == Backend.PACKAGE || backend == Backend.PERMISSION;
     }
 
     static boolean isCurrentGuest(Layout layout, Object[] args, Identity identity) {
@@ -112,11 +126,12 @@ final class PermissionCheckPolicy {
         if (layout.pid >= 0) {
             if (layout.pid >= args.length || !(args[layout.pid] instanceof Integer)) return false;
             int pid = (Integer) args[layout.pid];
-            if (pid != -1 && pid != identity.processPid) return false;
-            return uid == identity.guestUid || (uid == identity.hostUid && pid == identity.processPid);
+            if (pid != identity.processPid) return false;
+            return uid == identity.guestUid || uid == identity.guestFullUid
+                    || uid == identity.hostUid;
         }
         // A bare check for the real host UID is not assumed to be a query for this guest.
-        return uid == identity.guestUid;
+        return uid == identity.guestUid || uid == identity.guestFullUid;
     }
 
     static Object[] mapCurrentGuest(Layout layout, Object[] original, Identity identity) {

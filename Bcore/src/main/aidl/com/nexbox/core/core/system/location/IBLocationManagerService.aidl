@@ -3,6 +3,7 @@ package com.nexbox.core.core.system.location;
 import com.nexbox.core.entity.location.BLocation;
 import com.nexbox.core.entity.location.BCell;
 import com.nexbox.core.entity.location.BLocationState;
+import android.location.Location;
 
 import java.util.List;
 
@@ -54,4 +55,13 @@ interface IBLocationManagerService {
 
     // The returned states are confirmed only after the entire batch is persisted once.
     List<BLocationState> setLocationStates(int userId, long userCreateTime, in List<BLocationState> states);
+    // Correct-order live location wire; legacy persisted BLocation remains unchanged.
+    BLocationState getLiveLocation(int userId, String packageName);
+    // Runtime Location carries Android's absent coarse-only altitude/speed/bearing fields.
+    @nullable Location getSystemLocation(int userId, long userCreateTime, String packageName);
+    // Host-only motion commit. Positive speed requires the owning guest's resumed Activity.
+    // Zero speed commits the final location and may run after that Activity has paused.
+    void applyRockerMotion(int userId, long userCreateTime, String ownerPackage, int ownerPid,
+        in IBinder ownerToken, in IBinder activityToken,
+        in List<BLocationState> states, float speed, float bearing);
 }

@@ -55,6 +55,9 @@ public class IOCore {
     public String redirectPath(String path) {
         if (TextUtils.isEmpty(path))
             return path;
+        if (containsParentPathComponent(path)) {
+            throw new SecurityException("Path traversal is not allowed");
+        }
         String relocated = relocateHistoricalPath(path);
         if (!path.equals(relocated)) return relocated;
         if (inside(path, mInternalRoot) || inside(path, mExternalRoot)) {
@@ -65,6 +68,21 @@ public class IOCore {
             path = Objects.requireNonNull(mRedirectMap.get(key)) + path.substring(key.length());
 
         return path;
+    }
+
+    private static boolean containsParentPathComponent(String path) {
+        // Keep the slash-delimited rule aligned with the native filesystem hooks.
+        int componentStart = 0;
+        for (int index = 0; index <= path.length(); index++) {
+            if (index < path.length() && path.charAt(index) != '/') continue;
+            if (index - componentStart == 2
+                    && path.charAt(componentStart) == '.'
+                    && path.charAt(componentStart + 1) == '.') {
+                return true;
+            }
+            componentStart = index + 1;
+        }
+        return false;
     }
 
     public File redirectPath(File path) {

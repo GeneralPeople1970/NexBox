@@ -104,7 +104,7 @@ final class AccountAccess {
         if (caller == null) return requested == null ? NexBoxCore.getHostPkg() : requested;
         if (requested == null || requested.equals(caller.getPackageName())) return caller.getPackageName();
         PackageInfo target = mPms.getPackageInfo(requested, 0, userId);
-        if (target != null && target.applicationInfo != null && (target.applicationInfo.uid == caller.buid
+        if (target != null && target.applicationInfo != null && (target.applicationInfo.uid == caller.getVirtualUid()
                 || (accountType != null && ownsAccountType(accountType, caller.getPackageName(), userId)))) return requested;
         throw new SecurityException("Account query package does not belong to its caller");
     }
@@ -178,7 +178,8 @@ final class AccountAccess {
         String requested = options.getString(AccountManager.KEY_ANDROID_PACKAGE_NAME);
         if (requested != null && !packageName.equals(requested)) {
             PackageInfo owner = mPms.getPackageInfo(requested, 0, userId);
-            if (caller == null || owner == null || owner.applicationInfo == null || owner.applicationInfo.uid != caller.buid) {
+            if (caller == null || owner == null || owner.applicationInfo == null
+                    || owner.applicationInfo.uid != caller.getVirtualUid()) {
                 throw new SecurityException("Account request package does not belong to its caller");
             }
             packageName = requested;

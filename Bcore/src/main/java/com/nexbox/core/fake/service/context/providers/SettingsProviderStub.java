@@ -9,7 +9,9 @@ import android.provider.Settings;
 
 import java.lang.reflect.Method;
 
+import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.fake.device.DeviceSpoofManager;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 
 /** Hooks the actual IContentProvider path used by Settings.Secure, including direct queries. */
 public final class SettingsProviderStub extends SystemProviderStub {
@@ -35,9 +37,46 @@ public final class SettingsProviderStub extends SystemProviderStub {
     }
 
     @Override
+    protected boolean allowGuestSystemOperation(Method method, Object[] args) {
+        if (super.allowGuestSystemOperation(method, args)) return true;
+        return DeviceSpoofManager.isCurrentProcessEnabled()
+                && SystemProviderDataPolicy.isVirtualAndroidIdQuery(
+                        method, isSecureQuery(args), targetsAndroidId(args));
+    }
+
+    @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        boolean guestProcess = NexBoxCore.get().isGuestProcess();
+        if (guestProcess && "call".equals(method.getName())) {
+            String[] parameterTypes = new String[method.getParameterTypes().length];
+            for (int index = 0; index < parameterTypes.length; index++) {
+                parameterTypes[index] = method.getParameterTypes()[index].getName();
+            }
+            if (!SettingsProviderCallPolicy.supportsCallSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), parameterTypes)) {
+                ServiceContractDiagnostics.record("ContentProvider", method.getName(),
+                        "rejected", "system_provider_call_signature_unsupported");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest Settings provider call signature");
+            }
+            String localPreference = SettingsProviderCallPolicy.localAccessibilityPreference(method, args);
+            if (localPreference != null) {
+                Bundle result = new Bundle();
+                result.putString("value", localPreference);
+                return result;
+            }
+            if (DeviceSpoofManager.isCurrentProcessEnabled()
+                    && SettingsProviderCallPolicy.isVirtualAndroidIdCall(
+                            method.getDeclaringClass().getName(), method.getName(),
+                            method.getReturnType().getName(), parameterTypes, args)) {
+                Bundle result = new Bundle();
+                result.putString("value", DeviceSpoofManager.getAndroidIdForCurrentUser());
+                return result;
+            }
+        }
         if (!DeviceSpoofManager.isCurrentProcessEnabled()) return super.invoke(proxy, method, args);
-        if ("call".equals(method.getName()) && args != null && args.length >= 3) {
+        if (!guestProcess && "call".equals(method.getName()) && args != null && args.length >= 3) {
             // All supported IContentProvider.call signatures end in (method, arg, extras).
             int request = args.length - 3;
             if ("GET_secure".equals(args[request]) && Settings.Secure.ANDROID_ID.equals(args[request + 1])) {

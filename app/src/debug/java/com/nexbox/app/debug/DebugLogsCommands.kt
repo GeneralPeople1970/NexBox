@@ -1,7 +1,6 @@
 package com.nexbox.app.debug
 
 import android.app.ActivityManager
-import android.app.ApplicationExitInfo
 import android.content.Context
 import com.nexbox.app.util.LogHistoryParser
 import com.nexbox.app.util.LogOrigin
@@ -9,6 +8,7 @@ import com.nexbox.app.util.LogPrivacy
 import com.nexbox.app.util.LogQuery
 import com.nexbox.app.util.LogSettings
 import com.nexbox.app.util.NexLog
+import com.nexbox.app.util.ProcessExitSummary
 import com.nexbox.app.util.QueryLogRecord
 import java.io.File
 import org.json.JSONArray
@@ -164,18 +164,7 @@ internal class DebugLogsCommands(private val context: Context) {
                 LogOrigin(exit.timestamp, exit.processName, exit.pid, "", ""))) }.take(requestedLimit)
         return JSONObject().put("scope", "host_uid").put("returnedCount", exits.size)
             .put("entries", JSONArray().apply { exits.forEach { exit ->
-                put(JSONObject().put("timeMillis", exit.timestamp).put("process", exit.processName).put("pid", exit.pid)
-                    .put("reason", exit.reason).put("reasonName", when (exit.reason) {
-                        ApplicationExitInfo.REASON_CRASH -> "java_crash"
-                        ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
-                        ApplicationExitInfo.REASON_ANR -> "anr"
-                        ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
-                        ApplicationExitInfo.REASON_USER_REQUESTED -> "user_requested"
-                        ApplicationExitInfo.REASON_EXIT_SELF -> "exit_self"
-                        ApplicationExitInfo.REASON_SIGNALED -> "signaled"
-                        else -> "other"
-                    }).put("status", exit.status).put("importance", exit.importance)
-                    .put("pssKb", exit.pss).put("rssKb", exit.rss))
+                put(ProcessExitSummary.json(exit))
             } })
     }
 

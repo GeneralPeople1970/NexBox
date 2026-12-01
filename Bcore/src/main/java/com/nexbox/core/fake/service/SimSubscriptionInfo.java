@@ -11,24 +11,26 @@ import com.nexbox.core.fake.device.SimProfile;
 final class SimSubscriptionInfo {
     private SimSubscriptionInfo() {}
 
-    static SubscriptionInfo create(SimProfile.Card card) {
+    static SubscriptionInfo create(SimProfile.Card card, boolean exposeIccId, boolean exposePhoneNumber) {
+        String iccId = exposeIccId ? card.iccid : "";
+        String phoneNumber = exposePhoneNumber ? card.e164PhoneNumber() : "";
         try {
             Class<?> type = Class.forName("android.telephony.SubscriptionInfo$Builder");
             Constructor<?> constructor = type.getDeclaredConstructor();
             constructor.setAccessible(true);
             Object builder = constructor.newInstance();
             set(builder, "setId", int.class, card.subscriptionId);
-            set(builder, "setIccId", String.class, card.iccid);
+            set(builder, "setIccId", String.class, iccId);
             set(builder, "setSimSlotIndex", int.class, card.slotIndex);
             set(builder, "setDisplayName", CharSequence.class, card.home.name);
             set(builder, "setCarrierName", CharSequence.class, card.home.name);
-            set(builder, "setNumber", String.class, card.e164PhoneNumber());
+            set(builder, "setNumber", String.class, phoneNumber);
             set(builder, "setMcc", String.class, card.home.mcc);
             set(builder, "setMnc", String.class, card.home.mnc);
             set(builder, "setCountryIso", String.class, card.home.countryIso);
             // A roaming observation is not permission to enable paid data roaming.
             set(builder, "setDataRoaming", int.class, 0);
-            try { set(builder, "setCardString", String.class, card.iccid); } catch (ReflectiveOperationException ignored) {}
+            try { set(builder, "setCardString", String.class, iccId); } catch (ReflectiveOperationException ignored) {}
             Method build = type.getDeclaredMethod("build");
             build.setAccessible(true);
             return (SubscriptionInfo) build.invoke(builder);
@@ -47,9 +49,9 @@ final class SimSubscriptionInfo {
                     else if (types[i] == boolean.class) args[i] = false;
                     else if (types[i] == long.class) args[i] = 0L;
                 }
-                Object[] first = {card.subscriptionId, card.iccid, card.slotIndex, card.home.name,
-                        card.home.name, 0, 0, card.e164PhoneNumber(), 0, null, card.home.mcc, card.home.mnc,
-                        card.home.countryIso, false, null, card.iccid};
+                Object[] first = {card.subscriptionId, iccId, card.slotIndex, card.home.name,
+                        card.home.name, 0, 0, phoneNumber, 0, null, card.home.mcc, card.home.mnc,
+                        card.home.countryIso, false, null, iccId};
                 System.arraycopy(first, 0, args, 0, first.length);
                 try {
                     constructor.setAccessible(true);

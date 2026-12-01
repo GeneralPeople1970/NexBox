@@ -50,6 +50,15 @@ public class BStorageManager extends CoreServiceManager<IBStorageManagerService>
         }
     }
 
+    public boolean mkdirs(int uid, String packageName, String path, int userId, long userGeneration) {
+        try {
+            return requireContractService().mkdirs(uid, packageName, path, userId, userGeneration);
+        } catch (RemoteException e) {
+            Slog.e("BStorageManager", "Container operation failed", e);
+            throw new IllegalStateException("Virtual storage directory could not be created", e);
+        }
+    }
+
     public Uri getUriForFile(String file) {
         try {
             return requireContractService().getUriForFile(file);

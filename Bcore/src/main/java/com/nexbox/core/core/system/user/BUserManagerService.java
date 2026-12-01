@@ -2,13 +2,17 @@ package com.nexbox.core.core.system.user;
 
 import com.nexbox.core.utils.Slog;
 
+import android.os.Binder;
 import android.os.Parcel;
 import android.os.Bundle;
+import android.os.Process;
 import com.nexbox.core.core.GmsCore;
 import com.nexbox.core.core.system.BProcessManagerService;
+import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.accounts.BAccountManagerService;
 import com.nexbox.core.core.system.am.BActivityManagerService;
 import com.nexbox.core.fake.device.DeviceSpoofManager;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 import android.os.RemoteException;
 
 import androidx.core.util.AtomicFile;
@@ -71,9 +75,47 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public BUserInfo getUserInfo(int userId) {
+        ProcessRecord caller = guestQueryCaller();
+        if (caller == null) return readUserInfoSnapshot(userId);
+        BUserInfo ownUser = currentGuestUserSnapshot(caller);
+        if (!UserQueryPolicy.canAccessUser(userId, caller.userId)) {
+            ServiceContractDiagnostics.record(
+                    "UserManager", "getUserInfo", "isolated", "guest_cross_user_query");
+            return null;
+        }
+        return ownUser;
+    }
+
+    private BUserInfo readUserInfoSnapshot(int userId) {
         ensureUserRegistryReadable();
         synchronized (mUsers) {
             return snapshot(mUsers.get(userId));
+        }
+    }
+
+    private ProcessRecord guestQueryCaller() {
+        int callingPid = Binder.getCallingPid();
+        if (callingPid == Process.myPid()) return null;
+        ProcessRecord registered = BProcessManagerService.get().findProcessByPid(callingPid);
+        if (registered == null) {
+            XposedCallerGuard.enforceHostManager();
+            return null;
+        }
+        ProcessRecord caller = XposedCallerGuard.requireGuest();
+        if (caller != registered) throw new SecurityException("Guest process identity changed");
+        return caller;
+    }
+
+    private BUserInfo currentGuestUserSnapshot(ProcessRecord caller) {
+        ensureUserRegistryReadable();
+        synchronized (mUsers) {
+            BUserInfo user = snapshot(mUsers.get(caller.userId));
+            if (user == null || !UserQueryPolicy.isCurrentGuest(
+                    caller.userId, caller.userGeneration, user.id, user.createTime,
+                    user.status == BUserStatus.ENABLE)) {
+                throw new SecurityException("Virtual user lifetime has expired");
+            }
+            return user;
         }
     }
 
@@ -89,6 +131,16 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public boolean exists(int userId) {
+        ProcessRecord caller = guestQueryCaller();
+        if (caller != null) {
+            currentGuestUserSnapshot(caller);
+            if (!UserQueryPolicy.canAccessUser(userId, caller.userId)) {
+                ServiceContractDiagnostics.record(
+                        "UserManager", "exists", "isolated", "guest_cross_user_query");
+                return false;
+            }
+            return true;
+        }
         ensureUserRegistryReadable();
         synchronized (mUsers) {
             return mUsers.get(userId) != null;
@@ -98,6 +150,7 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
     @Override
     public BUserInfo createUser(int userId) throws RemoteException {
         XposedCallerGuard.enforceHostManagerOrCore();
+        if (userId < 0) throw new IllegalArgumentException("A virtual user id must be nonnegative");
         ensureUserRegistryReadable();
         synchronized (BPackageManagerService.get().getLifecycleLock()) {
             synchronized (mUserLock) {
@@ -109,8 +162,18 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
 
     @Override
     public List<BUserInfo> getUsers() {
+        ProcessRecord caller = guestQueryCaller();
         ensureUserRegistryReadable();
         synchronized (mUsers) {
+            if (caller != null) {
+                BUserInfo ownUser = snapshot(mUsers.get(caller.userId));
+                if (ownUser == null || !UserQueryPolicy.isCurrentGuest(
+                        caller.userId, caller.userGeneration, ownUser.id, ownUser.createTime,
+                        ownUser.status == BUserStatus.ENABLE)) {
+                    throw new SecurityException("Virtual user lifetime has expired");
+                }
+                return java.util.Collections.singletonList(ownUser);
+            }
             ArrayList<BUserInfo> bUsers = new ArrayList<>();
             for (BUserInfo value : mUsers.values()) {
                 if (value.id >= 0) {
@@ -173,9 +236,9 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
     public void deleteUser(int userId) throws RemoteException {
         XposedCallerGuard.enforceHostManagerOrCore();
         ensureUserRegistryReadable();
-        synchronized (BPackageManagerService.get().getLifecycleLock()) {
-            BUserInfo user = getUserInfo(userId);
-            if (user != null) deleteUserIfMatches(userId, user.createTime, false);
+        BUserInfo user = getUserInfo(userId);
+        if (user != null && !deleteUserIfMatches(userId, user.createTime, false)) {
+            throw new IllegalStateException("User deletion was not confirmed");
         }
     }
 
@@ -252,27 +315,57 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         XposedCallerGuard.enforceHostManagerOrCore();
         ensureUserRegistryReadable();
         if (userId < 0 || createTime <= 0) return false;
-        synchronized (BPackageManagerService.get().getLifecycleLock()) {
-            synchronized (mUserLock) {
-                BUserInfo previous = mUsers.get(userId);
-                if (previous == null || previous.createTime != createTime) return false;
+        BProcessManagerService processes = BProcessManagerService.get();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            // Home refresh probes every group. Reject populated/stale candidates before
+            // stopping anything; repeat under the commit lock after the lock-free stop.
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                BUserInfo current = getUserInfo(userId);
+                if (current == null || current.createTime != createTime) return false;
+                BPackageManagerService.get().requireLifecycleMetadataReadable();
+                if (onlyIfEmpty && (BPackageManagerService.get().hasAnyInstalledPackage(userId)
+                        || hasUserFiles(userId))) {
+                    Slog.d(TAG, "action=deleteUser stage=skipped reason=user_not_empty userId="
+                            + userId + " generation=" + createTime);
+                    return false;
+                }
+            }
+            if (!processes.stopUserIfMatches(userId, createTime)) {
+                if (processes.hasConnectingProcessForUser(userId, createTime)) continue;
+                return false;
+            }
+            boolean retryAfterConnectingStart = false;
+            synchronized (BPackageManagerService.get().getLifecycleLock()) {
+                BUserInfo user = getUserInfo(userId);
+                if (user == null || user.createTime != createTime) return false;
                 BPackageManagerService.get().requireLifecycleMetadataReadable();
                 if (onlyIfEmpty && BPackageManagerService.get().hasAnyInstalledPackage(userId)) {
                     return false;
                 }
                 if (onlyIfEmpty && hasUserFiles(userId)) return false;
-                BPackageManagerService.get().deleteUser(userId);
-                clearEnvironment(userId);
-                synchronized (mUsers) {
-                    mUsers.remove(userId);
-                    if (!saveUserInfoLocked()) {
-                        mUsers.put(userId, previous);
-                        throw new IllegalStateException("Could not persist user deletion");
+                if (!processes.stopUserIfMatches(userId, createTime)) {
+                    retryAfterConnectingStart = processes.hasConnectingProcessForUser(userId, createTime);
+                    if (!retryAfterConnectingStart) return false;
+                } else {
+                    synchronized (mUserLock) {
+                        BUserInfo previous = mUsers.get(userId);
+                        if (previous == null || previous.createTime != createTime) return false;
+                        BPackageManagerService.get().deleteUser(userId);
+                        clearEnvironment(userId, createTime);
+                        synchronized (mUsers) {
+                            mUsers.remove(userId);
+                            if (!saveUserInfoLocked()) {
+                                mUsers.put(userId, previous);
+                                throw new IllegalStateException("Could not persist user deletion");
+                            }
+                        }
+                        return true;
                     }
                 }
-                return true;
             }
+            if (!retryAfterConnectingStart) return false;
         }
+        return false;
     }
 
     @Override
@@ -296,41 +389,72 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         receipt.data.putLong("createTime", createTime);
         receipt.data.putBoolean("deleted", false);
         BPackageManagerService packages = BPackageManagerService.get();
-        synchronized (packages.getLifecycleLock()) {
-            try {
-                packages.requireInventoryLocked(userId, createTime, token);
-                synchronized (mUserLock) {
-                    BUserInfo previous = getUserInfo(userId);
-                    if (onlyIfEmpty && (packages.hasAnyInstalledPackage(userId) || hasUserFiles(userId))) {
+        BProcessManagerService processes = BProcessManagerService.get();
+        try {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                synchronized (packages.getLifecycleLock()) {
+                    packages.requireInventoryLocked(userId, createTime, token);
+                    if (onlyIfEmpty && (packages.hasAnyInstalledPackage(userId)
+                            || hasUserFiles(userId))) {
                         return receipt.failure("user_not_empty");
                     }
-                    packages.deleteUserWithReceipt(userId, receipt);
-                    receipt.begin("clear_environment");
-                    clearEnvironment(userId);
-                    receipt.confirmed("environmentCleared");
-                    receipt.begin("persist_user_removal");
-                    synchronized (mUsers) {
-                        mUsers.remove(userId);
-                        if (!saveUserInfoLocked()) {
-                            mUsers.put(userId, previous);
-                            return receipt.failure("user_removal_unconfirmed");
+                }
+                receipt.begin("stop_user_processes");
+                if (!processes.stopUserIfMatches(userId, createTime)) {
+                    if (processes.hasConnectingProcessForUser(userId, createTime)) continue;
+                    return receipt.failure("process_exit_unconfirmed");
+                }
+                boolean retryAfterConnectingStart = false;
+                synchronized (packages.getLifecycleLock()) {
+                    packages.requireInventoryLocked(userId, createTime, token);
+                    receipt.begin("stop_user_processes");
+                    if (!processes.stopUserIfMatches(userId, createTime)) {
+                        retryAfterConnectingStart =
+                                processes.hasConnectingProcessForUser(userId, createTime);
+                        if (!retryAfterConnectingStart) {
+                            return receipt.failure("process_exit_unconfirmed");
+                        }
+                    } else {
+                        synchronized (mUserLock) {
+                            BUserInfo previous = getUserInfo(userId);
+                            if (onlyIfEmpty
+                                    && (packages.hasAnyInstalledPackage(userId) || hasUserFiles(userId))) {
+                                return receipt.failure("user_not_empty");
+                            }
+                            receipt.confirmed("userProcessesStopped");
+                            packages.deleteUserWithReceipt(userId, receipt);
+                            receipt.begin("clear_environment");
+                            clearEnvironment(userId, createTime);
+                            receipt.confirmed("environmentCleared");
+                            receipt.begin("persist_user_removal");
+                            synchronized (mUsers) {
+                                mUsers.remove(userId);
+                                if (!saveUserInfoLocked()) {
+                                    mUsers.put(userId, previous);
+                                    return receipt.failure("user_removal_unconfirmed");
+                                }
+                            }
+                            receipt.confirmed("userRemoved");
+                            receipt.data.putBoolean("deleted", true);
+                            receipt.data.putBoolean("saved", true);
+                            return receipt.success();
                         }
                     }
-                    receipt.confirmed("userRemoved");
-                    receipt.data.putBoolean("deleted", true);
-                    receipt.data.putBoolean("saved", true);
-                    return receipt.success();
                 }
-            } catch (MutationReceipt.Rejected failure) {
-                return receipt.failure(failure.code);
-            } catch (Exception failure) {
-                return receipt.failure("state_unavailable");
-            } finally {
-                Slog.i(TAG, "action=conditionalDelete requestId=" + requestId + " userId=" + userId
-                        + " generation=" + createTime + " stage=" + receipt.data.getString("stage")
-                        + " mutationState=" + receipt.data.getString("mutationState")
-                        + " success=" + receipt.data.getBoolean("success"));
+                if (!retryAfterConnectingStart) {
+                    return receipt.failure("process_exit_unconfirmed");
+                }
             }
+            return receipt.failure("process_exit_unconfirmed");
+        } catch (MutationReceipt.Rejected failure) {
+            return receipt.failure(failure.code);
+        } catch (Exception failure) {
+            return receipt.failure("state_unavailable");
+        } finally {
+            Slog.i(TAG, "action=conditionalDelete requestId=" + requestId + " userId=" + userId
+                    + " generation=" + createTime + " stage=" + receipt.data.getString("stage")
+                    + " mutationState=" + receipt.data.getString("mutationState")
+                    + " success=" + receipt.data.getBoolean("success"));
         }
     }
 
@@ -348,6 +472,15 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         final long resetId = mGmsResetSequence.incrementAndGet();
         BPackageManagerService packages = BPackageManagerService.get();
         BAccountManagerService accounts = BAccountManagerService.get();
+        List<String> preflightComponents;
+        synchronized (packages.getLifecycleLock()) {
+            BUserInfo user = getUserInfo(userId);
+            if (user == null || user.createTime != userCreateTime) return false;
+            packages.requireLifecycleMetadataReadable();
+            preflightComponents = packages.getInstalledGmsPackagesForUser(userId);
+        }
+        if (!BProcessManagerService.get().stopPackagesForGmsReset(
+                preflightComponents, userId, userCreateTime)) return false;
         // Process starts, package mutation and user recreation share this lock. Do not
         // hold mUserLock while closing authenticator sessions or stopping components.
         synchronized (packages.getLifecycleLock()) {
@@ -414,12 +547,21 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
     }
 
     /** A failed cleanup keeps the ID reserved; creation retries cleanup before publishing it. */
-    private void clearEnvironment(int userId) {
+    private void clearEnvironment(int userId, long expectedGeneration) {
         BPackageManagerService.get().requireLifecycleMetadataReadable();
         if (BEnvironment.getExternalVirtualRoot() == null) {
             throw new IllegalStateException("External user storage is unavailable; existing data was preserved");
         }
-        com.nexbox.core.core.system.BProcessManagerService.get().killUser(userId);
+        if (expectedGeneration > 0L) {
+            BUserInfo user = getUserInfo(userId);
+            if (user == null || user.createTime != expectedGeneration
+                    || !BProcessManagerService.get().stopUserIfMatches(userId, expectedGeneration)) {
+                throw new IllegalStateException("User processes are not confirmed stopped; data was preserved");
+            }
+        } else if (getUserInfo(userId) != null
+                || !BProcessManagerService.get().hasNoProcessStateForUserId(userId)) {
+            throw new IllegalStateException("An unused user id still has live process state; data was preserved");
+        }
         com.nexbox.core.core.system.am.BJobManagerService.get().removeUser(userId);
         com.nexbox.core.core.system.am.VirtualPendingIntents.removeOwner(userId, null);
         com.nexbox.core.media.PrivateDocuments.removeOwner(userId, null);
@@ -448,10 +590,13 @@ public class BUserManagerService extends IBUserManagerService.Stub implements IS
         if ((userId >= 0 && BPackageManagerService.get().hasAnyInstalledPackage(userId)) || hasUserFiles(userId)) {
             throw new IllegalStateException("The unused user id still has stored data and needs recovery");
         }
+        if (userId >= 0 && !BProcessManagerService.get().hasNoProcessStateForUserId(userId)) {
+            throw new IllegalStateException("The unused user id still has process state and needs recovery");
+        }
         // Older builds could leave raw package flags for an absent id. Remove those
         // before publishing the replacement, not just its CE/DE/external directories.
         if (userId >= 0) BPackageManagerService.get().deleteUser(userId);
-        clearEnvironment(userId);
+        clearEnvironment(userId, 0L);
         BUserInfo bUserInfo = new BUserInfo();
         bUserInfo.id = userId;
         bUserInfo.status = BUserStatus.ENABLE;

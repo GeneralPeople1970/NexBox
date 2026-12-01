@@ -12,6 +12,7 @@ import com.nexbox.core.core.system.user.BUserInfo
 import com.nexbox.core.entity.pm.InstallOption
 import com.nexbox.core.utils.BzFileUtils
 import com.nexbox.core.utils.compat.PackageSignaturesCompat.LEGACY_QUERY_FLAG
+import java.io.File
 import java.util.IdentityHashMap
 import java.util.function.Supplier
 
@@ -63,6 +64,7 @@ internal class PackageQueryContext @JvmOverloads constructor(
 
     private val snapshots = IdentityHashMap<BPackage, Snapshot>()
     private val applications = IdentityHashMap<Snapshot, ApplicationInfo?>()
+    private val bluetoothScanManifestFlags = IdentityHashMap<Snapshot, Int?>()
     private val installedApplications = HashMap<String, ApplicationInfo?>()
     private val signaturePackages = HashMap<String, PackageInfo?>()
     private val permissions = HashMap<String, Int>()
@@ -95,6 +97,21 @@ internal class PackageQueryContext @JvmOverloads constructor(
 
     fun permission(permission: String): Int = permissions.getOrPut(permission) { host.permission(permission) }
 
+    fun bluetoothScanManifestPermissionFlags(snapshot: Snapshot): Int =
+        cached(bluetoothScanManifestFlags, snapshot) {
+            if (!snapshot.code.requestedPermissions.contains(BLUETOOTH_SCAN_PERMISSION)) {
+                0
+            } else {
+                try {
+                    val baseCodePath = snapshot.code.baseCodePath
+                    if (baseCodePath.isNullOrBlank()) 0
+                    else ApkManifest.readBluetoothScanPermissionFlags(File(baseCodePath))
+                } catch (_: Exception) {
+                    0
+                }
+            }
+        } ?: 0
+
     fun sharedLibraryFile(): String = sharedLibrary ?: host.sharedLibraryFile().also { sharedLibrary = it }
 
     /** Cached templates are private to this request; callers receive their own mutable result. */
@@ -107,6 +124,8 @@ internal class PackageQueryContext @JvmOverloads constructor(
     }
 
     companion object {
+        private const val BLUETOOTH_SCAN_PERMISSION = "android.permission.BLUETOOTH_SCAN"
+
         @JvmStatic
         fun raw(flags: Int, userId: Int, createTime: Long): PackageQueryContext =
             PackageQueryContext(flags, userId, createTime, AndroidHostQueries, false)

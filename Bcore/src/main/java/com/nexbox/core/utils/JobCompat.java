@@ -6,7 +6,11 @@ import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import com.nexbox.core.app.BActivityThread;
+import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.entity.JobRecord;
+import com.nexbox.core.fake.frameworks.BUserManager;
 import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -50,6 +54,12 @@ public final class JobCompat {
         return names;
     }
     public static JobParameters restore(JobRecord record, JobParameters host, Runnable finished) {
+        AppConfig owner = BActivityThread.getAppConfig();
+        if (owner == null || !record.packageName.equals(owner.packageName)
+                || record.userId != owner.userId || record.generation <= 0
+                || record.generation != owner.userGeneration) {
+            throw new SecurityException("Job dispatch owner does not match the current guest");
+        }
         Parcel p = Parcel.obtain();
         try {
             host.writeToParcel(p, 0);
@@ -58,7 +68,9 @@ public final class JobCompat {
             set(guest, "jobId", record.mJobInfo.getId());
             set(guest, "extras", new android.os.PersistableBundle(record.mJobInfo.getExtras()));
             if (android.os.Build.VERSION.SDK_INT >= 34) set(guest, "mJobNamespace", record.namespace);
-            set(guest, "callback", new Callback((IBinder) get(host, "callback"), record.mJobInfo.getId(), record.hostId, finished, () -> {
+            set(guest, "callback", new Callback((IBinder) get(host, "callback"),
+                    record.mJobInfo.getId(), record.hostId, record.packageName, record.userId,
+                    record.generation, android.os.Process.myPid(), finished, () -> {
                 try { com.nexbox.core.NexBoxCore.getBJobManager().getService().markJobStarted(record.hostId, record.nonce); }
                 catch (Exception failure) { Slog.w("JobCompat", "Cannot register job start", failure); }
             }));
@@ -91,12 +103,41 @@ public final class JobCompat {
         private final IBinder base;
         private final int originalId;
         private final int hostId;
+        private final String ownerPackage;
+        private final int ownerUserId;
+        private final long ownerGeneration;
+        private final int ownerPid;
         private final Runnable finished;
         private final Runnable started;
-        Callback(IBinder base, int originalId, int hostId, Runnable finished, Runnable started) {
-            this.base = base; this.originalId = originalId; this.hostId = hostId; this.finished = finished; this.started = started;
+        Callback(IBinder base, int originalId, int hostId, String ownerPackage, int ownerUserId,
+                long ownerGeneration, int ownerPid, Runnable finished, Runnable started) {
+            this.base = base;
+            this.originalId = originalId;
+            this.hostId = hostId;
+            this.ownerPackage = ownerPackage;
+            this.ownerUserId = ownerUserId;
+            this.ownerGeneration = ownerGeneration;
+            this.ownerPid = ownerPid;
+            this.finished = finished;
+            this.started = started;
         }
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            AppConfig current = BActivityThread.getAppConfig();
+            BUserInfo liveUser;
+            try {
+                liveUser = BUserManager.get().getService().getUserInfo(ownerUserId);
+            } catch (RemoteException | RuntimeException failure) {
+                throw new SecurityException("Cannot verify the current job owner generation", failure);
+            }
+            if (!JobCallbackOwnerPolicy.isCurrentOwner(Binder.getCallingPid(), ownerPid,
+                    ownerPackage, ownerUserId, ownerGeneration,
+                    current == null ? null : current.packageName,
+                    current == null ? -1 : current.userId,
+                    current == null ? 0L : current.userGeneration,
+                    liveUser == null ? -1 : liveUser.id,
+                    liveUser == null ? 0L : liveUser.createTime)) {
+                throw new SecurityException("Job callback caller does not own this guest job");
+            }
             if (code == INTERFACE_TRANSACTION) { if (reply != null) reply.writeString(DESCRIPTOR); return true; }
             String name = names.get(code);
             if (!SUPPORTED.contains(name)) throw new SecurityException("Unsupported Job callback " + name);

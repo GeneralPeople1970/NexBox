@@ -3,6 +3,7 @@ package com.nexbox.core.core.system.xposed;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.os.Build;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 
@@ -29,9 +30,11 @@ import com.nexbox.core.core.system.pm.BPackageManagerService;
 import com.nexbox.core.core.system.pm.PackageMonitor;
 import com.nexbox.core.core.system.user.BUserManagerService;
 import com.nexbox.core.core.system.user.BUserInfo;
+import com.nexbox.core.core.system.user.BUserStatus;
 import com.nexbox.core.entity.pm.InstalledModule;
 import com.nexbox.core.entity.pm.ModuleLoadState;
 import com.nexbox.core.entity.pm.XposedRuntimeStatus;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 import com.nexbox.core.utils.Slog;
 import com.nexbox.core.xposed.RuntimeCapabilities;
 
@@ -194,10 +197,12 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
                     PackageInfo info = BPackageManagerService.get().getInstalledPackageSnapshot(target, userId);
                     if (info != null && !NexBoxCore.getHostPkg().equals(target) && !"com.nexbox.gallery".equals(target)) targets.add(target);
                 }
-                if (targets.isEmpty()) return targets;
-                if (BProcessManagerService.get().stopPackagesIfMatches(targets, userId, generation)) {
-                    return new ArrayList<>();
-                }
+            }
+            if (targets.isEmpty()) return targets;
+            Slog.i(TAG, "action=stopChangedTargets stage=requested userId=" + userId
+                    + " generation=" + generation + " packageCount=" + targets.size());
+            if (BProcessManagerService.get().stopPackagesIfMatches(targets, userId, generation)) {
+                return new ArrayList<>();
             }
         } catch (RuntimeException failure) {
             // All failures after commit describe an unconfirmed stop, never a failed save.
@@ -282,8 +287,8 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
                     XposedModuleInspector.isCandidate(target), module.staticScope, module.recommendedScope)) continue;
             applySelection(module, entry.getValue(), state);
             result.add(module);
-            issued.put(module.packageName, new IssuedModuleState(process.userId, module.packageName,
-                    process.getPackageName(), entry.getValue()));
+            issued.put(module.packageName, new IssuedModuleState(process.userId, process.userGeneration,
+                    module.packageName, process.getPackageName(), entry.getValue()));
         }
         synchronized (reportLock) { issuedModules.put(process.pid, issued); }
         return result;
@@ -344,13 +349,25 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
     }
 
     @Override public void reportModuleLoad(String modulePackage, boolean loaded, String detail) {
-        ProcessRecord process = XposedCallerGuard.requireGuest();
+        ProcessRecord process;
+        try {
+            process = XposedCallerGuard.requireGuest();
+        } catch (SecurityException staleCaller) {
+            rejectModuleReport("guest_report_lifetime_expired");
+            return;
+        }
         ensureReady();
         XposedConfigState current = store.snapshot();
+        int callerPid = Binder.getCallingPid();
+        int callerUid = Binder.getCallingUid();
         synchronized (reportLock) {
             Map<String, IssuedModuleState> issued = issuedModules.get(process.pid);
             IssuedModuleState issuedState = issued == null ? null : issued.get(modulePackage);
-            if (issuedState == null) throw new SecurityException("Module was not selected for this guest process");
+            if (issuedState == null || !ModuleLoadReportPolicy.matchesIssuedOwner(
+                    process.userId, process.userGeneration, process.getPackageName(),
+                    issuedState.userId, issuedState.userGeneration, issuedState.targetPackage)) {
+                rejectModuleReport("module_not_issued_to_current_process");
+            }
             ModuleLoadState report = new ModuleLoadState();
             report.userId = process.userId;
             report.pid = process.pid;
@@ -358,10 +375,38 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
             report.processName = process.processName;
             report.modulePackage = modulePackage;
             report.loaded = loaded;
-            report.detail = detail == null ? "" : detail.substring(0, Math.min(detail.length(), MAX_DETAIL));
+            report.detail = ModuleLoadReportPolicy.sanitizeDetail(detail, MAX_DETAIL);
             report.timestamp = System.currentTimeMillis();
             report.processAlive = true;
             report.restartRequired = issuedState.requiresRestart(current);
+            ProcessRecord authenticatedCaller;
+            try {
+                authenticatedCaller = XposedCallerGuard.requireGuest();
+            } catch (SecurityException staleCaller) {
+                rejectModuleReport("guest_report_lifetime_expired");
+                return;
+            }
+            BUserInfo user;
+            try {
+                user = BUserManagerService.get().getUserInfo(process.userId);
+            } catch (SecurityException staleUser) {
+                rejectModuleReport("guest_report_lifetime_expired");
+                return;
+            }
+            boolean processStillRegistered =
+                    BProcessManagerService.get().findProcessByPid(callerPid) == process;
+            boolean clientBinderAlive = process.bActivityThread != null
+                    && process.bActivityThread.asBinder().isBinderAlive();
+            if (!ModuleLoadReportPolicy.isCurrentCaller(callerUid, NexBoxCore.getHostUid(),
+                    callerPid, process.uid, process.pid, process.userId, process.userGeneration,
+                    user == null ? -1 : user.id, user == null ? 0L : user.createTime,
+                    user != null && user.status == BUserStatus.ENABLE,
+                    authenticatedCaller == process && processStillRegistered, clientBinderAlive)
+                    || !ModuleLoadReportPolicy.matchesIssuedOwner(
+                    process.userId, process.userGeneration, process.getPackageName(),
+                    issuedState.userId, issuedState.userGeneration, issuedState.targetPackage)) {
+                rejectModuleReport("guest_report_lifetime_expired");
+            }
             String key = process.pid + ":" + modulePackage;
             reports.remove(key);
             reports.put(key, report);
@@ -371,6 +416,11 @@ public final class BXposedManagerService extends IBXposedManagerService.Stub imp
                     + " loaded=" + loaded + " restartRequired=" + report.restartRequired + " detail=" + report.detail;
             if (loaded) Slog.i(TAG, diagnostic); else Slog.e(TAG, diagnostic);
         }
+    }
+
+    private static void rejectModuleReport(String reason) {
+        ServiceContractDiagnostics.record("Xposed", "reportModuleLoad", "rejected", reason);
+        throw new SecurityException("Module report does not belong to a current issued guest module");
     }
 
     @Override public List<ModuleLoadState> getModuleStates(int userId) {

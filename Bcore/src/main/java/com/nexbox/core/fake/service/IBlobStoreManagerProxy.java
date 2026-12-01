@@ -5,6 +5,8 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.util.Log;
 
 import java.lang.reflect.InvocationTargetException;
@@ -125,6 +127,16 @@ public final class IBlobStoreManagerProxy extends BinderInvocationStub {
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (BlobStoreRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "BlobStoreManager", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest BlobStore transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 
     private static CharSequence resolveGuestDescription(int resourceId) {

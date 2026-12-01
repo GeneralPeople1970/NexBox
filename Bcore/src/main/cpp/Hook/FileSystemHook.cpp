@@ -1,10 +1,12 @@
 #include "FileSystemHook.h"
 #include "IO.h"
+#include "PathRoutePolicy.h"
 #include "Log.h"
 #include "xdl.h"
 #include "Dobby/dobby.h"
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdint>
@@ -22,6 +24,35 @@
 namespace {
 thread_local bool inFileHook = false;
 std::once_flag installed;
+
+// Failure metadata only: filenames and contents can contain wallet or account data.
+void recordOpenFailure(const char *operation, bool remapped, bool relative, int error) noexcept {
+    if (operation == nullptr || !nexbox_detailed_logging_enabled()) return;
+    static std::mutex budgetLock;
+    static std::chrono::steady_clock::time_point window{};
+    static unsigned admitted = 0;
+    static unsigned suppressed = 0;
+    const int savedErrno = errno;
+    try {
+        unsigned skipped;
+        {
+            std::lock_guard<std::mutex> guard(budgetLock);
+            const auto now = std::chrono::steady_clock::now();
+            if (now - window >= std::chrono::minutes(1)) { window = now; admitted = 0; }
+            if (admitted >= 20) {
+                if (suppressed != UINT_MAX) ++suppressed;
+                errno = savedErrno;
+                return;
+            }
+            ++admitted;
+            skipped = std::exchange(suppressed, 0);
+        }
+        nexbox_log_print(ANDROID_LOG_DEBUG, "NativeFileAccess",
+                "action=%s stage=failed errno=%d remapped=%s relative=%s suppressed=%u path=omitted contents=omitted",
+                operation, error, remapped ? "true" : "false", relative ? "true" : "false", skipped);
+    } catch (...) { /* Optional evidence must not replace an IO result. */ }
+    errno = savedErrno;
+}
 
 class FileCall {
 public:
@@ -57,15 +88,24 @@ const char *mappedPath(int dirfd, const char *path, std::string &storage) {
 }
 
 template<typename Result, typename Call>
-Result routeAt(int dirfd, const char *path, Result failure, Call call) {
+Result routeAt(int dirfd, const char *path, Result failure, Call call, const char *operation = nullptr) {
     if (inFileHook || path == nullptr) return call(path);
     FileCall scope;
     const int savedErrno = errno;
+    if (PathRoutePolicy::containsParentComponent(path)) {
+        errno = EACCES;
+        recordOpenFailure(operation, false, path[0] != '/', errno);
+        return failure;
+    }
     try {
         std::string storage;
         const char *redirected = mappedPath(dirfd, path, storage);
         errno = savedErrno;
-        return call(redirected);
+        Result result = call(redirected);
+        const int resultErrno = errno;
+        if (result == failure) recordOpenFailure(operation, redirected != path, path[0] != '/', resultErrno);
+        errno = resultErrno;
+        return result;
     } catch (const std::bad_alloc &) {
         errno = ENOMEM;
     } catch (...) {
@@ -75,14 +115,19 @@ Result routeAt(int dirfd, const char *path, Result failure, Call call) {
 }
 
 template<typename Result, typename Call>
-Result route(const char *path, Result failure, Call call) {
-    return routeAt(AT_FDCWD, path, failure, call);
+Result route(const char *path, Result failure, Call call, const char *operation = nullptr) {
+    return routeAt(AT_FDCWD, path, failure, call, operation);
 }
 
 template<typename Call>
 int routePair(int oldfd, const char *oldpath, int newfd, const char *newpath, Call call) {
     if (inFileHook || oldpath == nullptr || newpath == nullptr) return call(oldpath, newpath);
     FileCall scope;
+    if (PathRoutePolicy::containsParentComponent(oldpath)
+            || PathRoutePolicy::containsParentComponent(newpath)) {
+        errno = EACCES;
+        return -1;
+    }
     const int savedErrno = errno;
     try {
         std::string fromStorage;
@@ -91,6 +136,28 @@ int routePair(int oldfd, const char *oldpath, int newfd, const char *newpath, Ca
         const char *to = mappedPath(newfd, newpath, toStorage);
         errno = savedErrno;
         return call(from, to);
+    } catch (const std::bad_alloc &) { errno = ENOMEM; }
+    catch (...) { errno = EIO; }
+    return -1;
+}
+
+template<typename Call>
+int routeSymlinkAt(const char *target, int linkdirfd, const char *linkpath, Call call) {
+    if (inFileHook || target == nullptr || linkpath == nullptr) return call(target, linkpath);
+    FileCall scope;
+    if (PathRoutePolicy::containsParentComponent(target)
+            || PathRoutePolicy::containsParentComponent(linkpath)) {
+        errno = EACCES;
+        return -1;
+    }
+    const int savedErrno = errno;
+    try {
+        std::string targetStorage;
+        std::string linkStorage;
+        const char *mappedTarget = target[0] == '/' ? mappedPath(AT_FDCWD, target, targetStorage) : target;
+        const char *mappedLink = mappedPath(linkdirfd, linkpath, linkStorage);
+        errno = savedErrno;
+        return call(mappedTarget, mappedLink);
     } catch (const std::bad_alloc &) { errno = ENOMEM; }
     catch (...) { errno = EIO; }
     return -1;
@@ -116,7 +183,7 @@ int mapped_open(const char *path, int flags, ...) {
         mode = readMode(args);
         va_end(args);
     }
-    return route(path, -1, [&](const char *mapped) { return original_open(mapped, flags, mode); });
+    return route(path, -1, [&](const char *mapped) { return original_open(mapped, flags, mode); }, "open");
 }
 
 int (*original_open64)(const char *, int, ...) = nullptr;
@@ -128,7 +195,7 @@ int mapped_open64(const char *path, int flags, ...) {
         mode = readMode(args);
         va_end(args);
     }
-    return route(path, -1, [&](const char *mapped) { return original_open64(mapped, flags, mode); });
+    return route(path, -1, [&](const char *mapped) { return original_open64(mapped, flags, mode); }, "open64");
 }
 
 int (*original_openat)(int, const char *, int, ...) = nullptr;
@@ -140,7 +207,7 @@ int mapped_openat(int dirfd, const char *path, int flags, ...) {
         mode = readMode(args);
         va_end(args);
     }
-    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_openat(dirfd, mapped, flags, mode); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_openat(dirfd, mapped, flags, mode); }, "openat");
 }
 
 int (*original_openat64)(int, const char *, int, ...) = nullptr;
@@ -152,17 +219,17 @@ int mapped_openat64(int dirfd, const char *path, int flags, ...) {
         mode = readMode(args);
         va_end(args);
     }
-    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_openat64(dirfd, mapped, flags, mode); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original_openat64(dirfd, mapped, flags, mode); }, "openat64");
 }
 
 int (*original___open_2)(const char *, int) = nullptr;
 int mapped___open_2(const char *path, int flags) {
-    return route(path, -1, [&](const char *mapped) { return original___open_2(mapped, flags); });
+    return route(path, -1, [&](const char *mapped) { return original___open_2(mapped, flags); }, "open_checked");
 }
 
 int (*original___openat_2)(int, const char *, int) = nullptr;
 int mapped___openat_2(int dirfd, const char *path, int flags) {
-    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original___openat_2(dirfd, mapped, flags); });
+    return routeAt(dirfd, path, -1, [&](const char *mapped) { return original___openat_2(dirfd, mapped, flags); }, "openat_checked");
 }
 
 int (*original_stat)(const char *, struct stat *) = nullptr;
@@ -222,12 +289,12 @@ ssize_t mapped_readlinkat(int dirfd, const char *path, char *buffer, size_t size
 
 FILE * (*original_fopen)(const char *, const char *) = nullptr;
 FILE * mapped_fopen(const char *path, const char *mode) {
-    return route(path, static_cast<FILE *>(nullptr), [&](const char *mapped) { return original_fopen(mapped, mode); });
+    return route(path, static_cast<FILE *>(nullptr), [&](const char *mapped) { return original_fopen(mapped, mode); }, "fopen");
 }
 
 FILE * (*original_fopen64)(const char *, const char *) = nullptr;
 FILE * mapped_fopen64(const char *path, const char *mode) {
-    return route(path, static_cast<FILE *>(nullptr), [&](const char *mapped) { return original_fopen64(mapped, mode); });
+    return route(path, static_cast<FILE *>(nullptr), [&](const char *mapped) { return original_fopen64(mapped, mode); }, "fopen64");
 }
 
 struct InstalledHook { void *address; void *trampoline; int signature; };
@@ -247,6 +314,20 @@ int (*original_mkdirat)(int, const char *, mode_t) = nullptr;
 int mapped_mkdirat(int fd, const char *path, mode_t mode) { return routeAt(fd, path, -1, [&](const char *p) { return original_mkdirat(fd, p, mode); }); }
 int (*original_rmdir)(const char *) = nullptr;
 int mapped_rmdir(const char *path) { return route(path, -1, [&](const char *p) { return original_rmdir(p); }); }
+int (*original_symlink)(const char *, const char *) = nullptr;
+int mapped_symlink(const char *target, const char *linkpath) {
+    return routeSymlinkAt(target, AT_FDCWD, linkpath,
+            [&](const char *mappedTarget, const char *mappedLink) {
+                return original_symlink(mappedTarget, mappedLink);
+            });
+}
+int (*original_symlinkat)(const char *, int, const char *) = nullptr;
+int mapped_symlinkat(const char *target, int linkdirfd, const char *linkpath) {
+    return routeSymlinkAt(target, linkdirfd, linkpath,
+            [&](const char *mappedTarget, const char *mappedLink) {
+                return original_symlinkat(mappedTarget, linkdirfd, mappedLink);
+            });
+}
 std::array<InstalledHook, 32> hooks{};
 size_t hookCount = 0;
 int missingCount = 0, failedCount = 0;
@@ -325,12 +406,20 @@ bool coveredRenameAt(void *library, void *address, size_t symbolSize) {
 }
 #endif
 
-void install(void *library, const char *name, void *replacement, void **original, int signature) {
+void install(void *library, const char *name, void *replacement, void **original, int signature,
+             bool required = false) {
     size_t symbolSize = 0;
     void *address = xdl_sym(library, name, &symbolSize);
     if (address == nullptr) {
         ++missingCount;
-        nexbox_log_print(ANDROID_LOG_DEBUG, "FileSystemHook", "stage=unavailable symbol=%s reason=missing", name);
+        if (required) {
+            ++failedCount;
+            nexbox_log_print(ANDROID_LOG_ERROR, "FileSystemHook",
+                    "stage=failed symbol=%s reason=required_missing", name);
+        } else {
+            nexbox_log_print(ANDROID_LOG_DEBUG, "FileSystemHook",
+                    "stage=unavailable symbol=%s reason=missing", name);
+        }
         return;
     }
     for (size_t index = 0; index < hookCount; index++) {
@@ -386,11 +475,11 @@ bool FileSystemHook::init() {
             return;
         }
         install(library, "open", reinterpret_cast<void *>(mapped_open),
-                reinterpret_cast<void **>(&original_open), 1);
+                reinterpret_cast<void **>(&original_open), 1, true);
         install(library, "open64", reinterpret_cast<void *>(mapped_open64),
                 reinterpret_cast<void **>(&original_open64), 1);
         install(library, "openat", reinterpret_cast<void *>(mapped_openat),
-                reinterpret_cast<void **>(&original_openat), 2);
+                reinterpret_cast<void **>(&original_openat), 2, true);
         install(library, "openat64", reinterpret_cast<void *>(mapped_openat64),
                 reinterpret_cast<void **>(&original_openat64), 2);
         install(library, "__open_2", reinterpret_cast<void *>(mapped___open_2),
@@ -432,6 +521,10 @@ bool FileSystemHook::init() {
         install(library, "mkdir", reinterpret_cast<void *>(mapped_mkdir), reinterpret_cast<void **>(&original_mkdir), 20);
         install(library, "mkdirat", reinterpret_cast<void *>(mapped_mkdirat), reinterpret_cast<void **>(&original_mkdirat), 21);
         install(library, "rmdir", reinterpret_cast<void *>(mapped_rmdir), reinterpret_cast<void **>(&original_rmdir), 15);
+        install(library, "symlink", reinterpret_cast<void *>(mapped_symlink),
+                reinterpret_cast<void **>(&original_symlink), 22);
+        install(library, "symlinkat", reinterpret_cast<void *>(mapped_symlinkat),
+                reinterpret_cast<void **>(&original_symlinkat), 23);
         xdl_close(library);
         ready = failedCount == 0;
         nexbox_log_print(ready ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "FileSystemHook",

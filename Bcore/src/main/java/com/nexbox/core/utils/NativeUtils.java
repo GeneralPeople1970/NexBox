@@ -108,7 +108,7 @@ public final class NativeUtils {
     }
 
     static File nativeLibraryDirectory(File libraryRoot, String abi, boolean extract) {
-        if (extract || TextUtils.isEmpty(abi)) return libraryRoot;
+        if (extract || abi == null || abi.isEmpty()) return libraryRoot;
         String instructionSet = switch (abi) {
             case "arm64-v8a" -> "arm64";
             case "armeabi", "armeabi-v7a" -> "arm";

@@ -14,15 +14,17 @@ import android.os.RemoteException;
 import android.os.IInterface;
 import android.text.TextUtils;
 
+import java.io.FileDescriptor;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Objects;
 
 import black.android.app.BRActivityManagerOreo;
 import black.android.content.BRContentProviderHolderOreo;
 import black.android.content.BRContentProviderNative;
-import black.android.content.pm.BRUserInfo;
 import black.android.util.BRSingleton;
 import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.app.BActivityThread;
@@ -39,7 +41,7 @@ import com.nexbox.core.fake.delegate.InnerReceiverDelegate;
 import com.nexbox.core.fake.delegate.ServiceConnectionDelegate;
 import com.nexbox.core.fake.frameworks.BActivityManager;
 import com.nexbox.core.fake.frameworks.BPackageManager;
-import com.nexbox.core.fake.hook.ClassInvocationStub;
+import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
 import com.nexbox.core.fake.hook.ProxyMethods;
@@ -57,6 +59,7 @@ import com.nexbox.core.utils.compat.BundleCompat;
 import com.nexbox.core.utils.compat.ParceledListSliceCompat;
 import com.nexbox.core.utils.compat.TaskDescriptionCompat;
 import com.nexbox.core.utils.Slog;
+import org.lsposed.hiddenapibypass.HiddenApiBypass;
 
 import static android.content.Context.RECEIVER_EXPORTED;
 import static android.content.Context.RECEIVER_NOT_EXPORTED;
@@ -65,26 +68,68 @@ import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 
 
 @ScanClass(ActivityManagerCommonProxy.class)
-public class IActivityManagerProxy extends ClassInvocationStub {
+public class IActivityManagerProxy extends BinderInvocationStub {
     public static final String TAG = "ActivityManagerStub";
+    private static final String SERVICE_NAME = "activity";
+
+    public IActivityManagerProxy() {
+        super(resolveActivityManagerBinder());
+    }
+
+    private static Object currentActivityManagerSingletonValue() {
+        Object singleton = BRActivityManagerOreo.get().IActivityManagerSingleton();
+        return BRSingleton.get(singleton).get();
+    }
+
+    private static Object resolveActivityManager() {
+        Object service = currentActivityManagerSingletonValue();
+        for (int depth = 0; depth < 8 && service != null
+                && Proxy.isProxyClass(service.getClass()); depth++) {
+            InvocationHandler handler = Proxy.getInvocationHandler(service);
+            if (!(handler instanceof IActivityManagerProxy)) break;
+            Object base = ((IActivityManagerProxy) handler).getBase();
+            if (base == null || base == service) break;
+            service = base;
+        }
+        return service;
+    }
+
+    private static IBinder resolveActivityManagerBinder() {
+        Object service = resolveActivityManager();
+        return service instanceof IInterface ? ((IInterface) service).asBinder() : null;
+    }
 
     @Override
     protected Object getWho() {
-        Object iActivityManager = null;
-        iActivityManager = BRActivityManagerOreo.get().IActivityManagerSingleton();
-        return BRSingleton.get(iActivityManager).get();
+        return resolveActivityManager();
     }
 
     @Override
     protected void inject(Object base, Object proxy) {
-        Object iActivityManager = null;
-        iActivityManager = BRActivityManagerOreo.get().IActivityManagerSingleton();
+        if (!(base instanceof IInterface)) {
+            throw new IllegalStateException("ActivityManager interface is unavailable");
+        }
+        IBinder binder = ((IInterface) base).asBinder();
+        if (binder == null) {
+            throw new IllegalStateException("ActivityManager Binder is unavailable");
+        }
+        replaceServiceBase(base, binder);
+        Object iActivityManager = BRActivityManagerOreo.get().IActivityManagerSingleton();
         BRSingleton.get(iActivityManager)._set_mInstance(proxy);
+        if (NexBoxCore.get().isGuestProcess()) {
+            replaceSystemService(SERVICE_NAME);
+        }
     }
 
     @Override
     public boolean isBadEnv() {
-        return getProxyInvocation() != getWho();
+        if (getProxyInvocation() != currentActivityManagerSingletonValue()) return true;
+        return NexBoxCore.get().isGuestProcess() && !isServiceCacheReplaced(SERVICE_NAME);
+    }
+
+    public boolean hasGuestProxyInfrastructureReady() {
+        return ActivityManagerHookReadinessPolicy.hasProxyInfrastructure(
+                getBase() != null, getProxyInvocation() != null, !isBadEnv());
     }
 
     @Override
@@ -97,32 +142,236 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        boolean guestProcess = NexBoxCore.get().isGuestProcess();
+        if ("asBinder".equals(method.getName()) && method.getParameterCount() == 0
+                && guestProcess) {
+            return this;
+        }
+        if (guestProcess && ActivityManagerHookReadinessPolicy.shouldRejectGuestCall(
+                method.getName(), hasRegisteredMethodHook(method.getName()))) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_required_hook_unavailable");
+            throw new UnsupportedOperationException(
+                    "Guest ActivityManager method handler is unavailable");
+        }
+        if (guestProcess
+                && ActivityManagerHookReadinessPolicy.shouldRejectUnregisteredIntentSenderCall(
+                        method.getName(), hasRegisteredMethodHook(method.getName()))) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_pending_intent_signature_unsupported");
+            throw new UnsupportedOperationException(
+                    "Unsupported guest PendingIntent creation signature");
+        }
+        if (guestProcess && ActivityManagerUidObserverPolicy.isUidObserverMethod(method.getName())
+                && !hasRegisteredMethodHook(method.getName())) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_uid_observer_handler_unavailable");
+            throw new UnsupportedOperationException(
+                    "Guest UID observer method handler is unavailable");
+        }
+        if (guestProcess && "sendIntentSender".equals(method.getName())
+                && !hasRegisteredMethodHook(method.getName())) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_intent_sender_hook_unavailable");
+            throw new UnsupportedOperationException(
+                    "Guest IntentSender send handler is unavailable");
+        }
         // Provider, connection and permission operations preserve failures and execute once.
         // A default result or replay can hide a denial or register a second service binding.
         String name = method.getName();
-        if (NexBoxCore.get().isGuestProcess() && "getInfoForIntentSender".equals(name)) {
-            Bundle request = new Bundle(); request.putBinder("target", ((IInterface) args[0]).asBinder());
-            Bundle info = NexBoxCore.getBActivityManager().getService().pendingIntentOperation("info", request);
-            return Class.forName("android.app.ActivityManager$PendingIntentInfo")
-                    .getConstructor(String.class, int.class, boolean.class, int.class)
-                    .newInstance(info.getString("package"), info.getInt("uid"), info.getBoolean("immutable"), info.getInt("type"));
+        if (NexBoxCore.get().isGuestProcess() && ActivityTaskQueryPolicy.isHostTaskQuery(name)) {
+            throw new SecurityException("Guest cannot query host task handles");
         }
-        if (NexBoxCore.get().isGuestProcess() && IUriGrantsManagerProxy.handles(name)) return IUriGrantsManagerProxy.handle(name, args);
+        if (NexBoxCore.get().isGuestProcess() && "getInfoForIntentSender".equals(name)) {
+            return GuestPendingIntentInfo.query(getBase(), method, args);
+        }
+        if (NexBoxCore.get().isGuestProcess() && "cancelIntentSender".equals(name)) {
+            return cancelGuestIntentSender(getBase(), method, args);
+        }
+        if (NexBoxCore.get().isGuestProcess() && UriPermissionQueries.handles(name))
+            return UriPermissionQueries.invoke(getBase(), method, args);
+        if (NexBoxCore.get().isGuestProcess() && IUriGrantsManagerProxy.handles(name)) return IUriGrantsManagerProxy.handle(method, args);
         // Binder failure may follow a completed side effect. Never retry the intercepted
         // operation or turn a permission denial into a guessed, possibly wrong-typed result.
         return super.invoke(proxy, method, args);
+    }
+
+    @Override
+    public IInterface queryLocalInterface(String descriptor) {
+        try {
+            if (descriptor == null || !descriptor.equals(getInterfaceDescriptor())) return null;
+            return super.queryLocalInterface(descriptor);
+        } catch (RemoteException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    @Override
+    public boolean transact(int code, android.os.Parcel data, android.os.Parcel reply, int flags)
+            throws RemoteException {
+        rejectGuestRawBinder("transact");
+        return super.transact(code, data, reply, flags);
+    }
+
+    @Override
+    public void dump(FileDescriptor fd, String[] args) throws RemoteException {
+        rejectGuestRawBinder("dump");
+        super.dump(fd, args);
+    }
+
+    @Override
+    public void dumpAsync(FileDescriptor fd, String[] args) throws RemoteException {
+        rejectGuestRawBinder("dumpAsync");
+        super.dumpAsync(fd, args);
+    }
+
+    private static void rejectGuestRawBinder(String methodName) {
+        if (!NexBoxCore.get().isGuestProcess()) return;
+        ServiceContractDiagnostics.record(
+                "ActivityManager", methodName, "rejected", "guest_raw_ipc_unsupported");
+        throw new SecurityException("Raw guest ActivityManager Binder calls are unsupported");
+    }
+
+    private static Object cancelGuestIntentSender(Object who, Method method, Object[] args) throws Throwable {
+        Class<?>[] parameters = method.getParameterTypes();
+        if (method.getReturnType() != void.class || args == null || args.length != 1
+                || parameters.length != 1
+                || !"android.content.IIntentSender".equals(parameters[0].getName())
+                || parameters[0].getClassLoader() != IBinder.class.getClassLoader()
+                || !(args[0] instanceof IInterface)) {
+            ServiceContractDiagnostics.record("PendingIntent", "cancelIntentSender", "unsupported",
+                    "cancellation_signature");
+            throw new UnsupportedOperationException("Unsupported PendingIntent cancellation signature");
+        }
+        IBinder target = ((IInterface) args[0]).asBinder();
+        if (target == null) throw new IllegalArgumentException("Missing PendingIntent token");
+        Object info;
+        Method infoMethod;
+        try {
+            infoMethod = who.getClass().getMethod("getInfoForIntentSender", parameters);
+        } catch (NoSuchMethodException missingPublicMethod) {
+            infoMethod = method.getDeclaringClass().getMethod("getInfoForIntentSender", parameters);
+        }
+        try {
+            infoMethod.setAccessible(true);
+            info = infoMethod.invoke(who, args);
+        } catch (InvocationTargetException failure) {
+            throw failure.getCause() == null ? failure : failure.getCause();
+        }
+        Class<?> infoType = infoMethod.getReturnType();
+        if (info == null || !"android.app.ActivityManager$PendingIntentInfo".equals(infoType.getName())) {
+            ServiceContractDiagnostics.record("PendingIntent", "cancelIntentSender", "rejected",
+                    "owner_metadata_unavailable");
+            throw new SecurityException("PendingIntent owner metadata is unavailable");
+        }
+        String creatorPackage;
+        int creatorUid;
+        try {
+            creatorPackage = (String) invokePendingIntentInfoAccessor(infoType, info, "getCreatorPackage");
+            creatorUid = (Integer) invokePendingIntentInfoAccessor(infoType, info, "getCreatorUid");
+        } catch (ReflectiveOperationException | RuntimeException ordinaryFailure) {
+            throw new SecurityException("PendingIntent owner metadata could not be verified", ordinaryFailure);
+        }
+        if (PendingIntentCancellationPolicy.isClearlyExternalCreator(NexBoxCore.getHostPkg(),
+                NexBoxCore.getHostUid(), creatorPackage, creatorUid)) {
+            try {
+                method.invoke(who, args);
+                return null;
+            } catch (InvocationTargetException failure) {
+                throw failure.getCause() == null ? failure : failure.getCause();
+            }
+        }
+        android.os.Bundle request = new android.os.Bundle();
+        request.putBinder("target", target);
+        IBActivityManagerService activities = NexBoxCore.getBActivityManager().getService();
+        if (activities == null) throw new IllegalStateException("Virtual activity service unavailable");
+        android.os.Bundle response = activities.pendingIntentOperation("cancel", request);
+        if (response == null) throw new IllegalStateException("Virtual PendingIntent cancellation returned no result");
+        if (!response.getBoolean("cancelled", false)) {
+            ServiceContractDiagnostics.record("PendingIntent", "cancelIntentSender", "rejected",
+                    response.getString("classification", "unregistered"));
+            throw new SecurityException("PendingIntent does not belong to the current guest");
+        }
+        return null;
+    }
+
+    private static Object invokePendingIntentInfoAccessor(Class<?> infoType, Object info, String name)
+            throws ReflectiveOperationException {
+        Method accessor;
+        try {
+            accessor = infoType.getMethod(name);
+        } catch (NoSuchMethodException | SecurityException ordinaryFailure) {
+            try {
+                accessor = infoType.getDeclaredMethod(name);
+            } catch (NoSuchMethodException | SecurityException restrictedFailure) {
+                accessor = HiddenApiBypass.getDeclaredMethod(infoType, name);
+            }
+        }
+        accessor.setAccessible(true);
+        try {
+            return accessor.invoke(info);
+        } catch (InvocationTargetException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof ReflectiveOperationException) {
+                throw (ReflectiveOperationException) cause;
+            }
+            throw new IllegalStateException("PendingIntent metadata accessor failed", cause);
+        }
     }
 
     @ProxyMethod("getUidProcessState")
     public static class GetUidProcessState extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Object[] mapped = args == null ? null : args.clone();
-            if (mapped != null && mapped.length == 2 && mapped[0] instanceof Integer
-                    && mapped[1] instanceof String) {
-                if ((Integer) mapped[0] == BActivityThread.getBUid()) mapped[0] = NexBoxCore.getHostUid();
-                if (BActivityThread.getAppPackageName().equals(mapped[1])) mapped[1] = NexBoxCore.getHostPkg();
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return invokeServiceMethod(who, method, args);
             }
+            if (!ActivityManagerGuestQueryPolicy.supportsUidProcessStateSignature(
+                    method.getName(), method.getReturnType().getName(), getParameterTypeNames(method))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "unsupported_uid_process_state_signature");
+                throw new UnsupportedOperationException("Unsupported guest process state query signature");
+            }
+            AppConfig config = BActivityThread.getAppConfig();
+            if (args == null || args.length != 2 || !(args[0] instanceof Integer)
+                    || !(args[1] instanceof String) || config == null || config.token == null
+                    || TextUtils.isEmpty(config.packageName) || config.buid <= 0
+                    || config.userId < 0 || config.userGeneration <= 0L
+                    || !ActivityManagerGuestQueryPolicy.matchesUidProcessStateSubject(
+                            (Integer) args[0], (String) args[1], config.buid, config.packageName)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_process_state_subject_mismatch");
+                throw new SecurityException("Guest process state query subject is not current");
+            }
+            GuestPermissionChecks.requireDeclaredAny("android.permission.PACKAGE_USAGE_STATS");
+            IBActivityManagerService activities = BActivityManager.get().getService();
+            if (activities == null) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "unavailable", "guest_process_generation_unavailable");
+                throw new SecurityException("Guest process generation could not be verified");
+            }
+            AppConfig liveConfig;
+            try {
+                liveConfig = activities.resolveProviderCaller(android.os.Process.myPid(), config.token);
+            } catch (RemoteException failure) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "unavailable", "guest_process_generation_unavailable");
+                throw new SecurityException("Guest process generation could not be verified", failure);
+            }
+            if (liveConfig == null || !config.packageName.equals(liveConfig.packageName)
+                    || !Objects.equals(config.processName, liveConfig.processName)
+                    || config.bpid != liveConfig.bpid || config.buid != liveConfig.buid
+                    || config.uid != liveConfig.uid || config.userId != liveConfig.userId
+                    || !ActivityManagerGuestQueryPolicy.hasCurrentGuestGeneration(
+                            config.userGeneration, liveConfig.userGeneration)
+                    || !Objects.equals(config.token, liveConfig.token)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_process_generation_stale");
+                throw new SecurityException("Guest process generation is no longer current");
+            }
+            Object[] mapped = args == null ? null : args.clone();
+            mapped[0] = NexBoxCore.getHostUid();
+            mapped[1] = NexBoxCore.getHostPkg();
             try {
                 return method.invoke(who, mapped);
             } catch (java.lang.reflect.InvocationTargetException failure) {
@@ -135,15 +384,29 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class GetContentProvider extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            boolean guestProcess = NexBoxCore.get().isGuestProcess();
             int authIndex = getAuthIndex(method);
             if (authIndex < 0) {
+                if (guestProcess
+                        && ProviderAcquisitionSignaturePolicy.rejectGuestUnknownSignature(authIndex)) {
+                    ServiceContractDiagnostics.record("ContentProvider", method.getName(),
+                            "unsupported", "guest_acquire_signature_unsupported");
+                    throw new UnsupportedOperationException(
+                            "Unsupported guest content provider acquisition signature");
+                }
                 return invokeProvider(who, method, args, "", "UNCLASSIFIED");
             }
-            int userIndex = authIndex + 1;
+            if (guestProcess && !ProviderAcquisitionSignaturePolicy.hasArguments(
+                    method.getParameterTypes(), args, authIndex)) {
+                ServiceContractDiagnostics.record("ContentProvider", method.getName(),
+                        "rejected", "guest_acquire_arguments_malformed");
+                throw new IllegalArgumentException("Invalid guest content provider request");
+            }
             if (args == null || args.length != method.getParameterTypes().length
                     || !(args[authIndex] instanceof String)) {
                 throw new IllegalArgumentException("Invalid content provider request");
             }
+            int userIndex = authIndex + 1;
             String authority = (String) args[authIndex];
             String callerPackage = BActivityThread.getAppPackageName();
             if (TextUtils.isEmpty(callerPackage)) callerPackage = authIndex == 2 && args[1] instanceof String
@@ -154,6 +417,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             hostRequest[userIndex] = NexBoxCore.getHostUserId();
 
             if (ProviderRoutePolicy.isContainerAuthority(authority, NexBoxCore.getHostPkg(), ProxyManifest.FREE_COUNT)) {
+                if (NexBoxCore.get().isGuestProcess()
+                        && !ProviderRoutePolicy.guestMayUseHostDiagnostics(authority,
+                                NexBoxCore.getHostPkg(),
+                                BActivityThread.getAppConfig() == null
+                                        ? null : BActivityThread.getAppConfig().packageName,
+                                BActivityThread.getAppConfig() != null)) {
+                    ServiceContractDiagnostics.record(
+                            "ContentProvider", method.getName(), "rejected", "host_diagnostics_authority");
+                    throw new SecurityException("Guest cannot acquire the host diagnostics provider");
+                }
                 return acquireSystem(who, method, hostRequest, authority, callerPackage, userId);
             }
             if (NexBoxMediaContract.PUBLIC_AUTHORITY.equals(authority)) {
@@ -211,7 +484,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (BActivityThread.getAppPid() < 0 || TextUtils.isEmpty(providerInfo.packageName)) return null;
             IBActivityManagerService activities = BActivityManager.get().getService();
             if (activities == null) throw new IllegalStateException("Virtual activity service unavailable");
-            AppConfig config = activities.initProcess(providerInfo.packageName, providerInfo.processName, userId);
+            AppConfig config = activities.initProviderProcess(authority, userId);
             if (config == null || config.userId != userId || !providerInfo.packageName.equals(config.packageName)
                     || config.bpid < 0 || config.bpid >= ProxyManifest.FREE_COUNT) return null;
             if (config.bpid == BActivityThread.getAppPid()) {
@@ -262,13 +535,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
 
         protected int getAuthIndex(Method method) {
-            Class<?>[] types = method.getParameterTypes();
-            // Android 8-9 omit callingPackage; newer platforms include it before authority.
-            int authority = types.length == 4 ? 1 : types.length == 5 ? 2 : -1;
-            if (authority < 0 || !"android.app.IApplicationThread".equals(types[0].getName())
-                    || types[authority] != String.class || types[authority + 1] != int.class
-                    || types[authority + 2] != boolean.class || (authority == 2 && types[1] != String.class)) return -1;
-            return authority;
+            String[] typeNames = new String[method.getParameterTypes().length];
+            for (int index = 0; index < typeNames.length; index++) {
+                typeNames[index] = method.getParameterTypes()[index].getName();
+            }
+            return ProviderAcquisitionSignaturePolicy.authorityIndex(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), typeNames);
         }
     }
 
@@ -276,35 +549,27 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class IsBackgroundRestricted extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            try {
-                if (args != null) {
-                    for (int i = 0; i < args.length; i++) {
-                        if (args[i] instanceof String) {
-                            String pkg = (String) args[i];
-                            String hostPkg = NexBoxCore.getHostPkg();
-                            String vPkg = BActivityThread.getAppPackageName();
-                            if (!TextUtils.isEmpty(pkg)
-                                    && !TextUtils.isEmpty(hostPkg)
-                                    && Objects.equals(pkg, vPkg)
-                                    && !Objects.equals(pkg, hostPkg)) {
-                                args[i] = hostPkg;
-                            }
-                            break;
-                        }
-                    }
-                }
-                return method.invoke(who, args);
-            } catch (Throwable e) {
-                Throwable cause = e.getCause() != null ? e.getCause() : e;
-                if (cause instanceof IllegalArgumentException) {
-                    String msg = cause.getMessage();
-                    if (msg != null && msg.contains("cannot query restriction state")) {
-                        Slog.w(TAG, "UID/package mismatch in isBackgroundRestricted, returning false: " + msg);
-                        return false;
-                    }
-                }
-                throw e;
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return invokeServiceMethod(who, method, args);
             }
+            if (!ActivityManagerGuestQueryPolicy.supportsBackgroundRestrictionSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "unsupported_background_restriction_signature");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest background restriction signature");
+            }
+            if (args == null || args.length != 1 || !(args[0] instanceof String)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "malformed_background_restriction_arguments");
+                throw new UnsupportedOperationException(
+                        "Malformed guest background restriction arguments");
+            }
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_background_restriction_backend_unavailable");
+            throw new UnsupportedOperationException(
+                    "Guest background restriction state is not virtualized");
         }
     }
 
@@ -312,9 +577,28 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class StartService extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (args == null || args.length < 4 || !(args[1] instanceof Intent)
-                    || !(args[3] instanceof Boolean)) {
-                throw new IllegalArgumentException("Unsupported startService arguments");
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return invokeServiceMethod(who, method, args);
+            }
+            ForegroundServiceCallPolicy.Layout layout =
+                    ForegroundServiceCallPolicy.resolveStartServiceLayout(method);
+            if (layout == null || !layout.hasArguments(method.getParameterTypes(), args)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "unsupported_service_start_signature");
+                throw new UnsupportedOperationException("Unsupported guest service start signature");
+            }
+            String guestPackage = BActivityThread.getAppPackageName();
+            if (!ForegroundServiceCallPolicy.matchesGuestPackage(
+                    (String) args[layout.callingPackageIndex()], guestPackage)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "service_start_package_not_owned_by_current_guest");
+                throw new SecurityException("Guest service caller package is not current");
+            }
+            if (Boolean.TRUE.equals(args[layout.foregroundIndex()])) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_foreground_service_lifecycle_unsupported");
+                throw new UnsupportedOperationException(
+                        "Guest foreground services are unsupported");
             }
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
@@ -324,21 +608,23 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (resolveInfo == null) {
                 ResolveInfo host = NexBoxCore.getPackageManager().resolveService(intent, GET_META_DATA);
                 if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.serviceInfo)) return null;
-                String targetPackage = intent.getComponent() == null ? intent.getPackage()
-                        : intent.getComponent().getPackageName();
-                if (targetPackage != null && (com.nexbox.core.core.GmsCompat.isCorePackage(targetPackage)
-                        || packages.isInstalled(targetPackage, BActivityThread.getUserId()))) return null;
+                if (NexBoxCore.get().isGuestProcess()) {
+                    if (host == null || host.serviceInfo == null) return null;
+                    if (com.nexbox.core.core.GmsCompat.isCorePackage(host.serviceInfo.packageName)) return null;
+                    GuestServiceFallbackAccess.enforce(host, BActivityThread.getUserId(), method.getName());
+                } else {
+                    String targetPackage = intent.getComponent() == null ? intent.getPackage()
+                            : intent.getComponent().getPackageName();
+                    if (targetPackage != null && (com.nexbox.core.core.GmsCompat.isCorePackage(targetPackage)
+                            || packages.isInstalled(targetPackage, BActivityThread.getUserId()))) return null;
+                }
                 Object[] request = args.clone();
-                MethodParameterUtils.replaceFirstAppPkg(request);
+                request[layout.callingPackageIndex()] = NexBoxCore.getHostPkg();
                 MethodParameterUtils.replaceUserIdIfNeeded(request, request.length - 1);
                 return invokeServiceMethod(who, method, request);
             }
 
-            int requireForegroundIndex = getRequireForeground();
-            boolean requireForeground = false;
-            if (requireForegroundIndex != -1) {
-                requireForeground = (boolean) args[requireForegroundIndex];
-            }
+            boolean requireForeground = (Boolean) args[layout.foregroundIndex()];
             return NexBoxCore.getBActivityManager().startService(intent, resolvedType, requireForeground, BActivityThread.getUserId());
         }
 
@@ -351,30 +637,21 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class StopService extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            try {
-                Intent intent = (Intent) args[1];
-                String resolvedType = (String) args[2];
-                
-                                        
-                        if (intent != null && intent.getComponent() != null) {
-                            String servicePackage = intent.getComponent().getPackageName();
-                            String currentPackage = BActivityThread.getAppPackageName();
-
-                            
-                            if (!servicePackage.equals(currentPackage)) {
-                                Slog.w(TAG, "StopService: Attempting to stop service from different package: " +
-                                        servicePackage + " (current: " + currentPackage + "), returning false");
-                                return 0;
-                            }
-                        }
-                
-                return NexBoxCore.getBActivityManager().stopService(intent, resolvedType, BActivityThread.getUserId());
-            } catch (SecurityException e) {
-                throw e;
-            } catch (Exception e) {
-                Slog.e(TAG, "StopService: Error stopping service", e);
-                throw e;
+            boolean guestProcess = NexBoxCore.get().isGuestProcess();
+            if (!guestProcess) {
+                return method.invoke(who, args);
             }
+            if (!ActivityManagerLifecycleCallPolicy.supportsStopServiceSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))
+                    || !ActivityManagerLifecycleCallPolicy.hasStopServiceArguments(
+                    method.getParameterTypes(), args)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_stop_service_signature_unsupported");
+                throw new UnsupportedOperationException("Unsupported guest stopService signature");
+            }
+            return NexBoxCore.getBActivityManager().stopService(
+                    (Intent) args[1], (String) args[2], BActivityThread.getUserId());
         }
     }
 
@@ -382,6 +659,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class StopServiceToken extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (NexBoxCore.get().isGuestProcess()
+                    && (!ActivityManagerLifecycleCallPolicy.supportsStopServiceTokenSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))
+                    || !ActivityManagerLifecycleCallPolicy.hasStopServiceTokenArguments(
+                    method.getParameterTypes(), args))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_stop_service_token_signature_unsupported");
+                throw new UnsupportedOperationException("Unsupported guest stopServiceToken signature");
+            }
             if (args == null || args.length != 3 || !(args[0] instanceof ComponentName)
                     || !(args[1] instanceof IBinder) || !(args[2] instanceof Integer)) return false;
             ComponentName componentName = (ComponentName) args[0];
@@ -430,6 +717,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             // An OEM signature must not be rewritten using guessed argument positions.
             ServiceBindingDiagnostics.report(method.toGenericString(), "signature", "UNCLASSIFIED", "",
                     "", "", userId, 0, 0, null, null, null, null);
+            if (NexBoxCore.get().isGuestProcess()) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(), "rejected",
+                        "unsupported_service_binding_signature");
+                throw new UnsupportedOperationException("Unsupported guest service binding signature");
+            }
             return invokeServiceMethod(who, method, args);
         }
 
@@ -515,6 +807,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     ResolveInfo host = NexBoxCore.getPackageManager().resolveService(intent, GET_META_DATA);
                     if (com.nexbox.core.core.GmsCompat.requiresVirtualComponent(intent, host == null ? null : host.serviceInfo)) {
                         return 0;
+                    }
+                    if (NexBoxCore.get().isGuestProcess()) {
+                        if (host == null || host.serviceInfo == null
+                                || com.nexbox.core.core.GmsCompat.isCorePackage(host.serviceInfo.packageName)) return 0;
+                        GuestServiceFallbackAccess.enforce(host, userId, method.getName());
                     }
                     if (connection != null && OaidServiceBinder.matches(intent)) {
                         route = "SYSTEM_OAID";
@@ -614,6 +911,26 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (NexBoxCore.get().isGuestProcess()) {
+                if (!ActivityManagerServiceConnectionCallPolicy.supportsUnbind(
+                        method.getDeclaringClass().getName(), method.getName(),
+                        method.getReturnType().getName(), getParameterTypeNames(method))
+                        || !ActivityManagerServiceConnectionCallPolicy.hasServiceConnectionArgument(
+                        method.getParameterTypes(), args)) {
+                    ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                            "rejected", "unsupported_service_unbind_signature");
+                    throw new UnsupportedOperationException(
+                            "Unsupported guest service unbind signature");
+                }
+                IServiceConnection supplied = (IServiceConnection) args[0];
+                if (!ActivityManagerServiceConnectionCallPolicy.isLocalConnection(
+                        supplied.asBinder(), supplied)) {
+                    ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                            "rejected", "guest_service_connection_not_local");
+                    throw new SecurityException(
+                            "Guest service connection must belong to the current process");
+                }
+            }
             IServiceConnection connection = args != null && args.length == 1
                     && args[0] instanceof IServiceConnection ? (IServiceConnection) args[0] : null;
             ServiceConnectionDelegate delegate = connection == null ? null
@@ -655,6 +972,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (NexBoxCore.get().isGuestProcess()
+                    && (!ActivityManagerGuestQueryPolicy.supportsRunningAppProcessesSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))
+                    || args != null && args.length != 0)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_process_query_signature_unsupported");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest running process query signature");
+            }
             RunningAppProcessInfo runningAppProcesses = BActivityManager.get().getRunningAppProcesses(BActivityThread.getAppPackageName(), BActivityThread.getUserId());
             return runningAppProcesses.mAppProcessInfoList;
         }
@@ -664,7 +991,19 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class GetMyMemoryState extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (args == null || args.length != 1 || !(args[0] instanceof ActivityManager.RunningAppProcessInfo)) {
+            if (NexBoxCore.get().isGuestProcess()
+                    && (!ActivityManagerGuestQueryPolicy.supportsMyMemoryStateSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))
+                    || args == null || args.length != 1
+                    || !(args[0] instanceof ActivityManager.RunningAppProcessInfo))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "unsupported_guest_memory_state_signature");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest process memory state signature");
+            }
+            if (args == null || args.length != 1
+                    || !(args[0] instanceof ActivityManager.RunningAppProcessInfo)) {
                 throw new IllegalArgumentException("Unsupported process memory state query");
             }
             AppConfig caller = BActivityThread.getAppConfig();
@@ -682,6 +1021,17 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (NexBoxCore.get().isGuestProcess()
+                    && (!ActivityManagerGuestQueryPolicy.supportsRunningServicesSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))
+                    || !ActivityManagerGuestQueryPolicy.hasRunningServicesArguments(
+                    method.getParameterTypes(), args))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_service_query_signature_unsupported");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest running service query signature");
+            }
             if (args == null || args.length < 1 || !(args[0] instanceof Integer)) {
                 throw new IllegalArgumentException("Missing running service limit");
             }
@@ -700,8 +1050,33 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (!NexBoxCore.get().isGuestProcess()) return method.invoke(who, args);
+            if (args == null || args.length == 0 || !(args[0] instanceof Integer)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_pending_intent_signature_unsupported");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest PendingIntent creation signature");
+            }
+            int intentIndex = GuestHostActivityUriGrantPolicy.pendingIntentCreationIntentIndex(
+                    method.getName(), method.getReturnType().getName(), getParameterTypeNames(method));
+            if (intentIndex < 0
+                    || !GuestHostActivityUriGrantPolicy.argumentsMatchPendingIntentCreation(
+                            args, intentIndex)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_pending_intent_signature_unsupported");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest PendingIntent creation signature");
+            }
+            if ((Integer) args[0] == 2) {
+                if (GuestHostActivityUriGrantPolicy.rejectsActivityPendingIntentUriGrant(
+                        (Integer) args[0], (android.os.Parcelable[]) args[intentIndex])) {
+                    ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                            "rejected", "guest_activity_pending_intent_uri_grant_unavailable");
+                    throw new SecurityException(
+                            "Guest activity PendingIntent URI grants are unsupported");
+                }
+            }
             com.nexbox.core.utils.compat.PendingIntentCompat.requireSenderAccess(method.getReturnType());
-            int index = getIntentsIndex(args);
+            int index = intentIndex;
             Intent[] intents = (Intent[]) args[index];
             Intent[] copies = new Intent[intents.length];
             for (int i = 0; i < copies.length; i++) {
@@ -727,15 +1102,6 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             IInterface sender = com.nexbox.core.utils.compat.PendingIntentCompat.getSender(pending);
             NexBoxCore.getBActivityManager().getIntentSender(sender.asBinder(), BActivityThread.getAppPackageName(), BActivityThread.getBUid());
             return sender;
-        }
-
-        private int getIntentsIndex(Object[] args) {
-            for (int i = 0; i < args.length; i++) {
-                if (args[i] instanceof Intent[]) {
-                    return i;
-                }
-            }
-            return 6;
         }
     }
 
@@ -772,9 +1138,83 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     @ProxyMethod("broadcastIntent")
     public static class BroadcastIntent extends MethodHook {
         @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            boolean guestProcess = NexBoxCore.get().isGuestProcess();
+            ActivityManagerBroadcastCallPolicy.Descriptor descriptor =
+                    ActivityManagerBroadcastCallPolicy.resolve(method.getDeclaringClass().getName(),
+                            method.getName(), method.getReturnType().getName(),
+                            getParameterTypeNames(method));
+            if (descriptor == null) {
+                if (guestProcess) {
+                    ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                            "rejected", "unsupported_broadcast_signature");
+                    throw new UnsupportedOperationException("Unsupported guest broadcast signature");
+                }
+                return hookLegacyBroadcast(who, method, args);
+            }
+            if (!ActivityManagerBroadcastCallPolicy.hasArguments(
+                    descriptor, method.getParameterTypes(), args)) {
+                if (guestProcess) {
+                    ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                            "rejected", "malformed_broadcast_arguments");
+                    throw new UnsupportedOperationException("Malformed guest broadcast arguments");
+                }
+                return hookLegacyBroadcast(who, method, args);
+            }
+            Object[] request = args.clone();
+            if (ActivityManagerBroadcastCallPolicy.rejectGuestResultReceiver(
+                    guestProcess, request[descriptor.resultReceiverIndex()])) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_ordered_broadcast_result_receiver_unavailable");
+                throw new UnsupportedOperationException(
+                        "Guest ordered broadcast result receivers are unavailable");
+            }
+            Intent original = new Intent((Intent) request[descriptor.intentIndex()]);
+            String[] requiredPermissions =
+                    (String[]) request[descriptor.requiredPermissionsIndex()];
+            String[] excludedPermissions = descriptor.excludedPermissionsIndex() < 0 ? null
+                    : (String[]) request[descriptor.excludedPermissionsIndex()];
+            String[] excludedPackages = descriptor.excludedPackagesIndex() < 0 ? null
+                    : (String[]) request[descriptor.excludedPackagesIndex()];
+            if (Boolean.TRUE.equals(request[descriptor.stickyIndex()])) {
+                throw new SecurityException("Virtual sticky broadcasts are unsupported");
+            }
+            request[descriptor.intentIndex()] = NexBoxCore.getBActivityManager().getService()
+                    .prepareBroadcast(original, (String) request[descriptor.resolvedTypeIndex()],
+                            requiredPermissions, excludedPermissions, excludedPackages,
+                            BActivityThread.getUserId());
+            request[descriptor.resolvedTypeIndex()] = null;
+            request[descriptor.requiredPermissionsIndex()] = null;
+            if (descriptor.excludedPermissionsIndex() >= 0) {
+                request[descriptor.excludedPermissionsIndex()] = null;
+            }
+            if (descriptor.excludedPackagesIndex() >= 0) {
+                request[descriptor.excludedPackagesIndex()] = null;
+            }
+            request[descriptor.userIdIndex()] = NexBoxCore.getHostUserId();
+            if (request[descriptor.resultReceiverIndex()] instanceof IIntentReceiver) {
+                IIntentReceiver result =
+                        (IIntentReceiver) request[descriptor.resultReceiverIndex()];
+                request[descriptor.resultReceiverIndex()] = new IIntentReceiver.Stub() {
+                    @Override public void performReceive(Intent ignored, int code, String data, Bundle extras,
+                            boolean ordered, boolean sticky, int user) throws RemoteException {
+                        black.android.content.BRIIntentReceiver.get(result).performReceive(original, code, data, extras,
+                                ordered, sticky, BActivityThread.getUserId());
+                    }
+                };
+            }
+            return invokeBroadcastOriginal(who, method, request);
+        }
+
+        private static Object hookLegacyBroadcast(Object who, Method method, Object[] args)
+                throws Throwable {
             Object[] request = args.clone();
             int index = -1;
-            for (int i = 0; i < request.length; i++) if (request[i] instanceof Intent) { index = i; break; }
+            for (int i = 0; i < request.length; i++) {
+                if (request[i] instanceof Intent) {
+                    index = i;
+                    break;
+                }
+            }
             if (index < 0) throw new IllegalArgumentException("Missing broadcast intent");
             Intent original = new Intent((Intent) request[index]);
             String[] permissions = null;
@@ -789,7 +1229,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     else if (permissionArrays == 2) excludedPackages = values;
                     else throw new UnsupportedOperationException("Unknown broadcast permission signature");
                     permissionArrays++;
-                    request[i] = null; // Enforced against virtual receivers by the server.
+                    request[i] = null;
                 }
             }
             int userIndex = request.length - 1;
@@ -798,46 +1238,73 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     || method.getParameterTypes()[userIndex - 2] != boolean.class) {
                 throw new UnsupportedOperationException("Unknown broadcast signature");
             }
-            if (Boolean.TRUE.equals(request[userIndex - 1])) throw new SecurityException("Virtual sticky broadcasts are unsupported");
+            if (Boolean.TRUE.equals(request[userIndex - 1])) {
+                throw new SecurityException("Virtual sticky broadcasts are unsupported");
+            }
             request[index] = NexBoxCore.getBActivityManager().getService().prepareBroadcast(
-                    original, (String) request[index + 1], permissions, excludedPermissions, excludedPackages, BActivityThread.getUserId());
-            request[index + 1] = null; // Carrier has no MIME type; original type stays on the server.
+                    original, (String) request[index + 1], permissions, excludedPermissions,
+                    excludedPackages, BActivityThread.getUserId());
+            request[index + 1] = null;
             request[userIndex] = NexBoxCore.getHostUserId();
             if (request[index + 2] instanceof IIntentReceiver) {
                 IIntentReceiver result = (IIntentReceiver) request[index + 2];
                 request[index + 2] = new IIntentReceiver.Stub() {
-                    @Override public void performReceive(Intent ignored, int code, String data, Bundle extras,
-                            boolean ordered, boolean sticky, int user) throws RemoteException {
-                        black.android.content.BRIIntentReceiver.get(result).performReceive(original, code, data, extras,
-                                ordered, sticky, BActivityThread.getUserId());
+                    @Override public void performReceive(Intent ignored, int code, String data,
+                            Bundle extras, boolean ordered, boolean sticky, int user)
+                            throws RemoteException {
+                        black.android.content.BRIIntentReceiver.get(result).performReceive(
+                                original, code, data, extras, ordered, sticky,
+                                BActivityThread.getUserId());
                     }
                 };
             }
-            try { return method.invoke(who, request); }
-            catch (java.lang.reflect.InvocationTargetException failure) { throw failure.getCause(); }
+            return invokeBroadcastOriginal(who, method, request);
+        }
+
+        private static Object invokeBroadcastOriginal(Object who, Method method, Object[] args)
+                throws Throwable {
+            try {
+                return method.invoke(who, args);
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                throw failure.getCause() == null ? failure : failure.getCause();
+            }
         }
     }
 
     @ProxyMethod("unregisterReceiver")
     public static class unregisterReceiver extends MethodHook {
         @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            IIntentReceiver receiver = args[0] instanceof IIntentReceiver ? (IIntentReceiver) args[0] : null;
-            InnerReceiverDelegate delegate = receiver == null ? null : InnerReceiverDelegate.getDelegate(receiver.asBinder());
-            Object[] request = args.clone();
-            Throwable virtualFailure = null;
-            if (delegate != null) {
-                try { delegate.unregisterVirtual(); }
-                catch (Throwable failure) { virtualFailure = failure; }
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return invokeServiceMethod(who, method, args);
             }
-            Object result;
-            try {
-                result = invokeServiceMethod(who, method, request);
-            } catch (Throwable failure) {
-                if (virtualFailure != null) failure.addSuppressed(virtualFailure);
-                throw failure;
+            if (!ActivityManagerReceiverCallPolicy.supportsUnregisterReceiver(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))
+                    || !ActivityManagerReceiverCallPolicy.hasUnregisterArguments(
+                    method.getParameterTypes(), args)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "unsupported_receiver_unregistration_signature");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest receiver unregistration signature");
             }
-            if (virtualFailure != null) throw virtualFailure;
-            return result;
+            IIntentReceiver receiver = (IIntentReceiver) args[0];
+            IBinder binder = receiver.asBinder();
+            if (binder == null || binder.queryLocalInterface(
+                    "android.content.IIntentReceiver") != receiver) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_receiver_callback_not_local");
+                throw new SecurityException("Guest receiver callback must be local");
+            }
+            synchronized (binder) {
+                InnerReceiverDelegate delegate = InnerReceiverDelegate.getDelegate(binder);
+                if (delegate == null || !delegate.isRegistered()) {
+                    ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                            "rejected", "guest_receiver_not_registered");
+                    throw new IllegalArgumentException("Receiver is not registered by this guest");
+                }
+                delegate.unregisterVirtual();
+            }
+            return null;
         }
     }
     @ProxyMethod("finishReceiver")
@@ -845,11 +1312,31 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (args.length >= 5 && args[0] instanceof IBinder
-                    && com.nexbox.core.app.GuestBroadcastCompletion.finish(
-                            (IBinder) args[0], (Integer) args[1], (String) args[2],
-                            (android.os.Bundle) args[3], (Boolean) args[4])) {
+            boolean guestProcess = NexBoxCore.get().isGuestProcess();
+            if (!guestProcess) {
+                return method.invoke(who, args);
+            }
+            if (!ActivityManagerLifecycleCallPolicy.supportsFinishReceiverSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))
+                    || !ActivityManagerLifecycleCallPolicy.hasFinishReceiverArguments(
+                    method.getParameterTypes(), args)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_finish_receiver_signature_unsupported");
+                throw new UnsupportedOperationException("Unsupported guest finishReceiver signature");
+            }
+            boolean ownedToken = com.nexbox.core.app.GuestBroadcastCompletion.finish(
+                    (IBinder) args[0], (Integer) args[1], (String) args[2],
+                    (android.os.Bundle) args[3], (Boolean) args[4]);
+            if (ownedToken) {
                 return null;
+            }
+            if (ActivityManagerLifecycleCallPolicy.rejectUnownedGuestFinishReceiver(
+                    guestProcess, ownedToken)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_receiver_completion_token_not_owned");
+                throw new SecurityException(
+                        "Guest broadcast completion token is not owned by this process");
             }
             return method.invoke(who, args);
         }
@@ -860,6 +1347,27 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (NexBoxCore.get().isGuestProcess()) {
+                boolean supported = ActivityManagerServiceConnectionCallPolicy.supportsPublishService(
+                        method.getDeclaringClass().getName(), method.getName(),
+                        method.getReturnType().getName(), getParameterTypeNames(method));
+                if (supported && args != null && args.length == 3 && args[0] instanceof IBinder
+                        && (args[1] instanceof Intent || args[1] instanceof IBinder)
+                        && (args[2] == null || args[2] instanceof IBinder)
+                        && com.nexbox.core.proxy.GuestServicePublication.consume(
+                                (IBinder) args[0], args[1], (IBinder) args[2])) {
+                    Object result = invokeServiceMethod(who, method, args);
+                    Slog.d("ServiceBinding", "action=publishService stage=systemReturned route=ownedProxy");
+                    return result;
+                }
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", supported ? "guest_service_publication_not_owned"
+                                : "unsupported_publish_service_signature");
+                throw new UnsupportedOperationException(
+                        "Guest service publication rejected: "
+                                + (!supported ? "unsupported_signature:" + method.toGenericString()
+                                        : "unowned_proxy_receipt"));
+            }
             return method.invoke(who, args);
         }
     }
@@ -869,6 +1377,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (NexBoxCore.get().isGuestProcess()
+                    && (!ActivityManagerGuestQueryPolicy.supportsPeekServiceSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))
+                    || !ActivityManagerGuestQueryPolicy.hasPeekServiceArguments(
+                    method.getParameterTypes(), args))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "guest_peek_service_signature_unsupported");
+                throw new UnsupportedOperationException("Unsupported guest peekService signature");
+            }
             MethodParameterUtils.replaceLastAppPkg(args);
             Intent intent = (Intent) args[0];
             String resolvedType = (String) args[1];
@@ -895,95 +1413,124 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     @ProxyMethod("registerReceiverWithFeature")
     public static class RegisterReceiverWithFeature extends MethodHook {
         @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return registerBroadcast(who, method, args, 4, 6);
+            return registerBroadcast(who, method, args);
         }
     }
 
     @ProxyMethod("registerReceiver")
     public static class RegisterReceiver extends MethodHook {
         @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return registerBroadcast(who, method, args, 2, 4);
+            return registerBroadcast(who, method, args);
         }
     }
 
-    private static Object registerBroadcast(Object who, Method method, Object[] args, int receiverIndex, int permissionIndex) throws Throwable {
-        Class<?>[] parameters = method.getParameterTypes();
-        if (args == null || args.length != permissionIndex + 3 || parameters.length != args.length
-                || parameters[receiverIndex] != IIntentReceiver.class
-                || parameters[receiverIndex + 1] != android.content.IntentFilter.class
-                || parameters[permissionIndex] != String.class
-                || parameters[permissionIndex + 1] != int.class
-                || parameters[permissionIndex + 2] != int.class) {
-            throw new UnsupportedOperationException("Unknown receiver registration signature");
+    private static Object registerBroadcast(Object who, Method method, Object[] args)
+            throws Throwable {
+        if (!NexBoxCore.get().isGuestProcess()) {
+            return invokeServiceMethod(who, method, args);
         }
-        Object[] request = args.clone();
-        MethodParameterUtils.replaceFirstAppPkg(request);
-        request[permissionIndex + 1] = NexBoxCore.getHostUserId();
-        int flags = 0;
-        if (request.length > permissionIndex + 2 && request[request.length - 1] instanceof Integer) flags = (Integer) request[request.length - 1];
-        if (BuildCompat.isTiramisu() && (flags & (RECEIVER_EXPORTED | RECEIVER_NOT_EXPORTED)) == 0) {
+        ActivityManagerReceiverCallPolicy.RegistrationLayout layout =
+                ActivityManagerReceiverCallPolicy.resolveRegistration(
+                        method.getDeclaringClass().getName(), method.getName(),
+                        method.getReturnType().getName(), getParameterTypeNames(method));
+        if (layout == null) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "unsupported_receiver_registration_signature");
+            throw new UnsupportedOperationException("Unsupported guest receiver registration signature");
+        }
+        if (!ActivityManagerReceiverCallPolicy.hasRegistrationArguments(
+                layout, method.getParameterTypes(), args)) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "malformed_receiver_registration_arguments");
+            throw new UnsupportedOperationException("Malformed guest receiver registration arguments");
+        }
+        String guestPackage = BActivityThread.getAppPackageName();
+        if (!ActivityManagerReceiverCallPolicy.matchesGuestPackage(
+                (String) args[layout.callerPackageIndex()], guestPackage)) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "receiver_package_not_owned_by_current_guest");
+            throw new SecurityException("Guest receiver caller package is not current");
+        }
+        AppConfig config = BActivityThread.getAppConfig();
+        if (config == null || !ActivityManagerReceiverCallPolicy.matchesGuestUser(
+                (Integer) args[layout.userIdIndex()], config.userId, NexBoxCore.getHostUserId())) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "receiver_user_not_owned_by_current_guest");
+            throw new SecurityException("Guest receiver user is not current");
+        }
+        Object caller = args[0];
+        IBinder currentApplicationThread = BActivityThread.currentActivityThread().getActivityThread();
+        if (!(caller instanceof IInterface) || currentApplicationThread == null
+                || !currentApplicationThread.equals(((IInterface) caller).asBinder())) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "receiver_application_thread_not_current");
+            throw new SecurityException("Guest receiver application thread is not current");
+        }
+        if (args[layout.receiverIndex()] == null) {
+            android.content.IntentFilter filter = (android.content.IntentFilter) args[layout.filterIndex()];
+            VirtualUserQueries.current();
+            if (filter != null && filter.countActions() == 1
+                    && Intent.ACTION_BATTERY_CHANGED.equals(filter.getAction(0))
+                    && filter.countDataSchemes() == 0 && filter.countDataTypes() == 0
+                    && filter.countCategories() == 0 && args[layout.permissionIndex()] == null) {
+                Object[] query = args.clone();
+                query[layout.callerPackageIndex()] = NexBoxCore.getHostPkg();
+                query[layout.userIdIndex()] = NexBoxCore.getHostUserId();
+                query[layout.filterIndex()] = new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+                Intent battery = (Intent) invokeServiceMethod(who, method, query);
+                Slog.d("Broadcast", "action=querySticky stage=systemReturned kind=battery");
+                return battery == null ? null : new Intent(battery);
+            }
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_host_sticky_broadcast_unavailable");
+            throw new UnsupportedOperationException(
+                    "Guest sticky broadcast queries are unsupported");
+        }
+        if (args[layout.filterIndex()] == null) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "malformed_receiver_registration_arguments");
+            throw new IllegalArgumentException("Guest receiver filter is required");
+        }
+        IIntentReceiver receiver = (IIntentReceiver) args[layout.receiverIndex()];
+        IBinder binder = receiver.asBinder();
+        if (binder == null || binder.queryLocalInterface(
+                "android.content.IIntentReceiver") != receiver) {
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_receiver_callback_not_local");
+            throw new SecurityException("Guest receiver callback must be local");
+        }
+        int flags = (Integer) args[layout.flagsIndex()];
+        if (BuildCompat.isTiramisu()
+                && (flags & (RECEIVER_EXPORTED | RECEIVER_NOT_EXPORTED)) == 0) {
             flags |= RECEIVER_NOT_EXPORTED;
-            request[request.length - 1] = flags;
         } else if (!BuildCompat.isTiramisu()) {
-            flags |= RECEIVER_EXPORTED; // The pre-33 registration API is exported by default.
+            flags |= RECEIVER_EXPORTED;
         }
-        InnerReceiverDelegate delegate = null;
-        if (request[receiverIndex] != null) {
-            IIntentReceiver original = (IIntentReceiver) request[receiverIndex];
-            delegate = InnerReceiverDelegate.createProxy(original);
-            // Keep the framework receiver on the OS path. Replacing it with our Stub loses
-            // modern sender identity/assumeDelivered handling; virtual delivery has its own Binder.
-        }
-        Object result;
-        try { result = method.invoke(who, request); }
-        catch (Throwable failure) {
-            if (delegate != null) delegate.discardIfUnregistered();
-            throw failure instanceof java.lang.reflect.InvocationTargetException ? failure.getCause() : failure;
-        }
-        if (delegate != null) {
+        synchronized (binder) {
+            InnerReceiverDelegate delegate;
             try {
-                delegate.registerVirtual((android.content.IntentFilter) request[receiverIndex + 1], (String) request[permissionIndex], flags);
+                delegate = InnerReceiverDelegate.createProxy(receiver);
+                delegate.registerVirtual((android.content.IntentFilter) args[layout.filterIndex()],
+                        (String) args[layout.permissionIndex()], flags);
             } catch (Throwable failure) {
-                try {
-                    // The platform's concrete AIDL Proxy can be non-public. Invoke through
-                    // the same public Binder interface that declared the registration call.
-                    Method unregister = method.getDeclaringClass().getMethod("unregisterReceiver", IIntentReceiver.class);
-                    invokeServiceMethod(who, unregister, new Object[]{request[receiverIndex]});
-                }
-                catch (Throwable cleanupFailure) { failure.addSuppressed(cleanupFailure); }
-                try { delegate.unregisterVirtual(); }
-                catch (Throwable cleanupFailure) { failure.addSuppressed(cleanupFailure); }
-                // Android cannot remove only one filter. Cleanup invalidates this receiver's
-                // registrations, including earlier filters; never silently replay sticky deliveries.
-                Slog.w(TAG, "action=registerReceiver stage=rollback result=registration_failed"
-                        + " receiverRegistrationsMayBeRemoved=true retry=explicit_registration", failure);
+                InnerReceiverDelegate existing = InnerReceiverDelegate.getDelegate(binder);
+                if (existing != null) existing.discardIfUnregistered();
                 throw failure;
             }
         }
-        return result;
-    }
-    @ProxyMethod("grantUriPermission")
-    public static class GrantUriPermission extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            MethodParameterUtils.replaceLastUid(args);
-            return method.invoke(who, args);
-        }
+        return null;
     }
 
     @ProxyMethod("setServiceForeground")
     public static class setServiceForeground extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            
-            
-            for (int i = args.length - 1; i >= 0; i--) {
-                if (args[i] instanceof Integer) {
-                    args[i] = 0; 
-                    break;
-                }
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return method.invoke(who, args);
             }
-            return method.invoke(who, args);
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_foreground_service_lifecycle_unsupported");
+            throw new UnsupportedOperationException("Guest foreground services are unsupported");
         }
     }
 
@@ -991,6 +1538,26 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class UpdateServiceGroup extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (NexBoxCore.get().isGuestProcess()) {
+                if (!ActivityManagerServiceConnectionCallPolicy.supportsUpdateServiceGroup(
+                        method.getDeclaringClass().getName(), method.getName(),
+                        method.getReturnType().getName(), getParameterTypeNames(method))
+                        || !ActivityManagerServiceConnectionCallPolicy.hasUpdateServiceGroupArguments(
+                        method.getParameterTypes(), args)) {
+                    ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                            "rejected", "unsupported_service_group_signature");
+                    throw new UnsupportedOperationException(
+                            "Unsupported guest service group signature");
+                }
+                IServiceConnection connection = (IServiceConnection) args[0];
+                if (!ActivityManagerServiceConnectionCallPolicy.isLocalConnection(
+                        connection.asBinder(), connection)) {
+                    ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                            "rejected", "guest_service_connection_not_local");
+                    throw new SecurityException(
+                            "Guest service connection must belong to the current process");
+                }
+            }
             if (args != null && args.length == 3 && args[0] instanceof IServiceConnection) {
                 ServiceConnectionDelegate delegate = ServiceConnectionDelegate.getDelegate((IServiceConnection) args[0]);
                 if (delegate != null) {
@@ -1007,7 +1574,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class getHistoricalProcessExitReasons extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return ParceledListSliceCompat.create(new ArrayList<>());
+            return ParceledListSliceCompat.create(method, new ArrayList<>());
         }
     }
 
@@ -1015,12 +1582,18 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class getCurrentUser extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if (!NexBoxCore.get().isGuestProcess() || method.getParameterTypes().length != 0) {
+            if (!NexBoxCore.get().isGuestProcess()) {
                 try {
                     return method.invoke(who, args);
                 } catch (InvocationTargetException failure) {
                     throw failure.getCause() == null ? failure : failure.getCause();
                 }
+            }
+            if (!ActivityManagerGuestQueryPolicy.supportsCurrentUserSignature(
+                    method.getName(), method.getReturnType().getName(), getParameterTypeNames(method))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "unsupported_current_user_signature");
+                throw new UnsupportedOperationException("Unsupported guest current-user query signature");
             }
             AppConfig config = BActivityThread.getAppConfig();
             if (config == null) throw new IllegalStateException("Current virtual user is unavailable");
@@ -1032,13 +1605,21 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 }
                 result = config.userId;
             } else {
-                result = BRUserInfo.getWithException()._new(config.userId, "NexBox",
-                        BRUserInfo.getWithException().FLAG_PRIMARY());
+                result = VirtualUserQueries.info(VirtualUserQueries.current());
             }
             Slog.dLazy(TAG, () -> "stage=currentUser method=" + method.getName()
                     + " source=virtual userId=" + config.userId + " generation=" + config.userGeneration);
             return result;
         }
+    }
+
+    private static String[] getParameterTypeNames(Method method) {
+        Class<?>[] parameters = method.getParameterTypes();
+        String[] names = new String[parameters.length];
+        for (int index = 0; index < parameters.length; index++) {
+            names[index] = parameters[index].getName();
+        }
+        return names;
     }
 
     @ProxyMethods({"checkPermission", "checkPermissionForDevice"})
@@ -1049,13 +1630,6 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
-    @ProxyMethod("checkUriPermission")
-    public static class checkUriPermission extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return PERMISSION_GRANTED;
-        }
-    }
 
     
     @ProxyMethod("setTaskDescription")
@@ -1087,7 +1661,39 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+            return rejectGuestUidObserverCall(who, method, args);
+        }
+    }
+
+    @ProxyMethod("registerUidObserverForUids")
+    public static class registerUidObserverForUids extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return rejectGuestUidObserverCall(who, method, args);
+        }
+    }
+
+    @ProxyMethod("addUidToObserver")
+    public static class addUidToObserver extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return rejectGuestUidObserverCall(who, method, args);
+        }
+    }
+
+    @ProxyMethod("removeUidFromObserver")
+    public static class removeUidFromObserver extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return rejectGuestUidObserverCall(who, method, args);
+        }
+    }
+
+    @ProxyMethod("isUidActive")
+    public static class isUidActive extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return rejectGuestUidObserverCall(who, method, args);
         }
     }
 
@@ -1096,7 +1702,18 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return invokeServiceMethod(who, method, args);
+            }
+            if (!ActivityManagerUidObserverPolicy.supportsGuestCall(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "unsupported_uid_observer_signature");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest UID observer cleanup signature");
+            }
+            return null;
         }
     }
 
@@ -1105,7 +1722,41 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+            if (!NexBoxCore.get().isGuestProcess()) {
+                return invokeServiceMethod(who, method, args);
+            }
+            if (!ActivityManagerConfigurationPolicy.supportsGlobalUpdateSignature(
+                    method.getDeclaringClass().getName(), method.getName(),
+                    method.getReturnType().getName(), getParameterTypeNames(method))) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "unsupported_global_configuration_signature");
+                throw new UnsupportedOperationException(
+                        "Unsupported guest global configuration signature");
+            }
+            if (!ActivityManagerConfigurationPolicy.hasArguments(
+                    method.getParameterTypes(), args)) {
+                ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                        "rejected", "malformed_global_configuration_arguments");
+                throw new IllegalArgumentException("Invalid guest global configuration request");
+            }
+            ServiceContractDiagnostics.record("ActivityManager", method.getName(),
+                    "rejected", "guest_global_configuration_backend_unavailable");
+            return Boolean.FALSE;
         }
+    }
+
+    private static Object rejectGuestUidObserverCall(Object who, Method method, Object[] args)
+            throws Throwable {
+        if (!NexBoxCore.get().isGuestProcess()) {
+            return invokeServiceMethod(who, method, args);
+        }
+        boolean supported = ActivityManagerUidObserverPolicy.supportsGuestCall(
+                method.getDeclaringClass().getName(), method.getName(),
+                method.getReturnType().getName(), getParameterTypeNames(method));
+        ServiceContractDiagnostics.record("ActivityManager", method.getName(), "rejected",
+                supported ? "guest_uid_observer_backend_unavailable"
+                        : "unsupported_uid_observer_signature");
+        throw new UnsupportedOperationException(
+                "Guest UID observer state is not virtualized");
     }
 }

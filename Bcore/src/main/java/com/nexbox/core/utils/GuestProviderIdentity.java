@@ -8,6 +8,7 @@ public final class GuestProviderIdentity implements AutoCloseable {
     private GuestProviderIdentity(int callerUid) {
         previous = CALLER_UID.get();
         CALLER_UID.set(callerUid);
+        com.nexbox.core.core.NativeCore.updateBinderAsyncUid(callerUid);
     }
 
     public static GuestProviderIdentity enter(int callerUid) {
@@ -23,5 +24,6 @@ public final class GuestProviderIdentity implements AutoCloseable {
     @Override public void close() {
         if (previous == null) CALLER_UID.remove();
         else CALLER_UID.set(previous);
+        com.nexbox.core.core.NativeCore.updateBinderAsyncUid(previous == null ? -1 : previous);
     }
 }

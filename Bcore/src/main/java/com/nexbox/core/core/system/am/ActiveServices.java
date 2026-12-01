@@ -23,6 +23,7 @@ import com.nexbox.core.core.GmsCompat;
 import com.nexbox.core.core.system.BProcessManagerService;
 import com.nexbox.core.core.system.ProcessRecord;
 import com.nexbox.core.core.system.pm.BPackageManagerService;
+import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.entity.UnbindRecord;
 import com.nexbox.core.entity.am.RunningServiceInfo;
 import com.nexbox.core.proxy.ProxyManifest;
@@ -36,6 +37,7 @@ public class ActiveServices {
     private final Map<IBinder, RunningServiceRecord> mRunningTokens = new HashMap<>();
     private final Map<IBinder, Map<Intent.FilterComparison, ConnectedServiceRecord>> mConnectedServices = new HashMap<>();
     private final Map<IBinder, IBinder.DeathRecipient> mConnectionDeaths = new HashMap<>();
+    private final Map<IBinder, ConnectionOwner> mConnectionOwners = new HashMap<>();
 
     public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
         return startService(intent, resolvedType, requireForeground, userId, null, 0L);
@@ -43,6 +45,10 @@ public class ActiveServices {
 
     ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId,
                                ProcessRecord preparedProcess, long expectedGeneration) {
+        if (requireForeground) {
+            Slog.w(TAG, "action=startService stage=rejected reason=foreground_service_lifecycle_unsupported");
+            throw new UnsupportedOperationException("Guest foreground services are unsupported");
+        }
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
             return null;
@@ -93,7 +99,11 @@ public class ActiveServices {
     public int stopService(Intent intent, String resolvedType, int userId) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null || resolveInfo.serviceInfo == null) return 0;
-        ServiceInfo serviceInfo = resolveInfo.serviceInfo;
+        return stopService(intent, resolvedType, userId, resolveInfo.serviceInfo);
+    }
+
+    int stopService(Intent intent, String resolvedType, int userId, ServiceInfo serviceInfo) {
+        if (intent == null || serviceInfo == null) return 0;
         intent = explicitServiceIntent(intent, serviceInfo);
         synchronized (mRunningServiceRecords) {
             RunningServiceRecord runningServiceRecord = findRunningServiceRecord(intent);
@@ -122,11 +132,29 @@ public class ActiveServices {
     }
 
     public Intent bindService(Intent intent, final IBinder binder, String resolvedType, int userId) {
-        return bindService(intent, binder, resolvedType, userId, null, 0L);
+        ProcessRecord caller = BProcessManagerService.get().findProcessByPid(Binder.getCallingPid());
+        return bindService(intent, binder, resolvedType, userId, null, 0L, caller);
     }
 
     Intent bindService(Intent intent, final IBinder binder, String resolvedType, int userId,
-                        ProcessRecord preparedProcess, long expectedGeneration) {
+                        ProcessRecord preparedProcess, long expectedGeneration, ProcessRecord connectionOwner) {
+        ConnectionOwner requestedOwner = null;
+        if (binder != null) {
+            requestedOwner = connectionOwner == null
+                    ? ConnectionOwner.system(userId)
+                    : ConnectionOwner.from(connectionOwner, userId);
+            synchronized (mRunningServiceRecords) {
+                if (mConnectedServices.containsKey(binder)) {
+                    ConnectionOwner registeredOwner = mConnectionOwners.get(binder);
+                    if (registeredOwner == null || !mConnectionDeaths.containsKey(binder)
+                            || !registeredOwner.matches(connectionOwner, userId)) {
+                        throw new SecurityException("Service connection belongs to another guest lifetime");
+                    }
+                } else if (mConnectionOwners.containsKey(binder)) {
+                    throw new SecurityException("Service connection owner registry is inconsistent");
+                }
+            }
+        }
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
             return intent;
@@ -146,45 +174,115 @@ public class ActiveServices {
             throw new RuntimeException("Unable to create " + serviceInfo.name);
         }
 
-        RunningServiceRecord runningServiceRecord;
         synchronized (mRunningServiceRecords) {
-            runningServiceRecord = getOrCreateRunningServiceRecord(intent);
-            runningServiceRecord.mServiceInfo = serviceInfo;
-
+            Map<Intent.FilterComparison, ConnectedServiceRecord> connections = null;
+            boolean newConnectionRegistration = false;
             if (binder != null) {
-                Map<Intent.FilterComparison, ConnectedServiceRecord> connections = mConnectedServices.get(binder);
+                connections = mConnectedServices.get(binder);
                 if (connections == null) {
+                    if (requestedOwner == null) {
+                        throw new SecurityException("Service connection owner is unavailable");
+                    }
                     connections = new HashMap<>();
                     IBinder.DeathRecipient death = () -> removeConnection(binder);
+                    boolean linked = false;
                     try {
                         binder.linkToDeath(death, 0);
+                        linked = true;
+                        mConnectedServices.put(binder, connections);
+                        mConnectionDeaths.put(binder, death);
+                        mConnectionOwners.put(binder, requestedOwner);
+                        newConnectionRegistration = true;
                     } catch (RemoteException e) {
+                        if (mConnectedServices.get(binder) == connections) mConnectedServices.remove(binder);
+                        if (mConnectionDeaths.get(binder) == death) mConnectionDeaths.remove(binder);
+                        if (mConnectionOwners.get(binder) == requestedOwner) mConnectionOwners.remove(binder);
+                        if (linked) binder.unlinkToDeath(death, 0);
                         throw new IllegalStateException("Service connection is already dead", e);
+                    } catch (RuntimeException | Error failure) {
+                        if (mConnectedServices.get(binder) == connections) mConnectedServices.remove(binder);
+                        if (mConnectionDeaths.get(binder) == death) mConnectionDeaths.remove(binder);
+                        if (mConnectionOwners.get(binder) == requestedOwner) mConnectionOwners.remove(binder);
+                        if (linked) binder.unlinkToDeath(death, 0);
+                        throw failure;
                     }
-                    mConnectedServices.put(binder, connections);
-                    mConnectionDeaths.put(binder, death);
-                }
-                Intent.FilterComparison key = new Intent.FilterComparison(intent);
-                ConnectedServiceRecord existing = connections.get(key);
-                if (existing == null || existing.mRecord != runningServiceRecord) {
-                    ConnectedServiceRecord connection = new ConnectedServiceRecord();
-                    connection.mRecord = runningServiceRecord;
-                    connections.put(key, connection);
-                    runningServiceRecord.incrementBindCountAndGet();
+                } else {
+                    ConnectionOwner owner = mConnectionOwners.get(binder);
+                    if (owner == null || !mConnectionDeaths.containsKey(binder)
+                            || !owner.matches(connectionOwner, userId)) {
+                        throw new SecurityException("Service connection belongs to another guest lifetime");
+                    }
                 }
             }
+
+            RunningServiceRecord existingRecord = findRunningServiceRecord(intent);
+            ServiceInfo previousServiceInfo = existingRecord == null ? null : existingRecord.mServiceInfo;
+            RunningServiceRecord runningServiceRecord = existingRecord;
+            Intent.FilterComparison key = null;
+            ConnectedServiceRecord previousConnection = null;
+            boolean connectionChanged = false;
+            try {
+                if (runningServiceRecord == null) runningServiceRecord = getOrCreateRunningServiceRecord(intent);
+                runningServiceRecord.mServiceInfo = serviceInfo;
+
+                if (binder != null) {
+                    key = new Intent.FilterComparison(intent);
+                    previousConnection = connections.get(key);
+                    if (previousConnection == null || previousConnection.mRecord != runningServiceRecord) {
+                        ConnectedServiceRecord connection = new ConnectedServiceRecord();
+                        connection.mRecord = runningServiceRecord;
+                        connections.put(key, connection);
+                        runningServiceRecord.incrementBindCountAndGet();
+                        connectionChanged = true;
+                    }
+                }
+                return createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
+            } catch (RuntimeException | Error failure) {
+                if (connectionChanged && key != null && connections != null) {
+                    if (previousConnection == null) connections.remove(key);
+                    else connections.put(key, previousConnection);
+                    runningServiceRecord.mBindCount.updateAndGet(count -> Math.max(0, count - 1));
+                }
+                if (runningServiceRecord != null) {
+                    if (existingRecord == null && runningServiceRecord.mBindCount.get() == 0
+                            && runningServiceRecord.mStartId.get() == 0) {
+                        mRunningServiceRecords.remove(intent.getComponent(), runningServiceRecord);
+                        mRunningTokens.remove(runningServiceRecord);
+                    } else if (existingRecord != null) {
+                        runningServiceRecord.mServiceInfo = previousServiceInfo;
+                    }
+                }
+                if (newConnectionRegistration && binder != null) {
+                    IBinder.DeathRecipient death = mConnectionDeaths.remove(binder);
+                    mConnectionOwners.remove(binder);
+                    if (mConnectedServices.get(binder) == connections) mConnectedServices.remove(binder);
+                    if (death != null) binder.unlinkToDeath(death, 0);
+                }
+                throw failure;
+            }
         }
-        return createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
     }
 
-    public void unbindService(IBinder binder, int userId) {
-        removeConnection(binder);
+    public void unbindService(IBinder binder, int userId, ProcessRecord caller) {
+        if (binder == null) return;
+        synchronized (mRunningServiceRecords) {
+            if (!mConnectedServices.containsKey(binder)) return;
+            ConnectionOwner owner = mConnectionOwners.get(binder);
+            if (owner == null) {
+                throw new SecurityException("Service connection owner metadata is unavailable");
+            }
+            if (caller != null && !owner.matches(caller, userId)) {
+                throw new SecurityException("Service connection belongs to another guest lifetime");
+            }
+            removeConnection(binder);
+        }
     }
 
     private void removeConnection(IBinder binder) {
         synchronized (mRunningServiceRecords) {
             Map<Intent.FilterComparison, ConnectedServiceRecord> connections = mConnectedServices.remove(binder);
             IBinder.DeathRecipient death = mConnectionDeaths.remove(binder);
+            mConnectionOwners.remove(binder);
             if (death != null) binder.unlinkToDeath(death, 0);
             if (connections == null) return;
             for (ConnectedServiceRecord connection : connections.values()) {
@@ -206,24 +304,65 @@ public class ActiveServices {
         return stopService(runningServiceByToken.mIntent, null, userId) == 1;
     }
 
-    public void onStartCommand(Intent proxyIntent, int userId) {
+    public void stopServiceToken(ComponentName className, IBinder token, int userId,
+            ProcessRecord caller) {
+        if (caller != null) requireGuestServiceOwner(className, token, userId, caller);
+        stopServiceToken(className, token, userId);
     }
 
-    public void onServiceDestroy(Intent proxyIntent, int userId) {
+    public boolean stopServiceTokenIfCurrent(ComponentName className, IBinder token, int startId,
+            int userId, ProcessRecord caller) {
+        if (caller != null) requireGuestServiceOwner(className, token, userId, caller);
+        return stopServiceTokenIfCurrent(className, token, startId, userId);
+    }
+
+    private void requireGuestServiceOwner(ComponentName component, IBinder token, int userId,
+            ProcessRecord caller) {
+        synchronized (mRunningServiceRecords) {
+            RunningServiceRecord running = findRunningServiceByToken(token);
+            if (running == null || component == null || running.mIntent == null
+                    || !component.equals(running.mIntent.getComponent())
+                    || running.mServiceInfo == null || running.mServiceInfo.applicationInfo == null) {
+                throw new SecurityException("Service token is not registered for this component");
+            }
+            int serviceAppId = BUserHandle.getAppId(running.mServiceInfo.applicationInfo.uid);
+            int callerAppId = BUserHandle.getAppId(caller.buid);
+            if (!ProxyServiceCallbackPolicy.canStopService(
+                    caller.uid, NexBoxCore.getHostUid(), caller.userId, caller.userGeneration,
+                    caller.userId >= 0 && caller.userId == userId,
+                    running.mOwnerUserId, running.mOwnerGeneration,
+                    callerAppId, serviceAppId,
+                    BProcessManagerService.get().isPackageHostedByProcess(
+                            caller, running.mServiceInfo.packageName),
+                    component.getPackageName(), running.mServiceInfo.packageName,
+                    component.getClassName(), running.mServiceInfo.name)) {
+                throw new SecurityException("Service token belongs to another guest owner");
+            }
+        }
+    }
+
+    public void onStartCommand(Intent proxyIntent, int userId, ProcessRecord caller) {
+        requireGuestServiceProcess(proxyIntent, userId, caller);
+    }
+
+    public void onServiceDestroy(Intent proxyIntent, int userId, ProcessRecord caller) {
+        requireGuestServiceProcess(proxyIntent, userId, caller);
         if (proxyIntent == null)
             return;
         ProxyServiceRecord proxyServiceRecord = ProxyServiceRecord.create(proxyIntent);
         if (proxyServiceRecord.mServiceIntent == null || proxyServiceRecord.mToken == null) return;
         proxyIntent = proxyServiceRecord.mServiceIntent;
-        RunningServiceRecord current = findRunningServiceRecord(proxyIntent);
-        if (current == null || current != proxyServiceRecord.mToken) return;
-        RunningServiceRecord remove = mRunningServiceRecords.remove(proxyIntent.getComponent());
-        if (remove != null) {
-            mRunningTokens.remove(remove);
+        synchronized (mRunningServiceRecords) {
+            RunningServiceRecord current = findRunningServiceRecord(proxyIntent);
+            if (current != proxyServiceRecord.mToken) return;
+            if (mRunningServiceRecords.remove(proxyIntent.getComponent(), current)) {
+                mRunningTokens.remove(current);
+            }
         }
     }
 
-    public UnbindRecord onServiceUnbind(Intent proxyIntent, int userId) throws RemoteException {
+    public UnbindRecord onServiceUnbind(Intent proxyIntent, int userId, ProcessRecord caller) throws RemoteException {
+        requireGuestServiceProcess(proxyIntent, userId, caller);
         if (proxyIntent == null)
             return null;
         ProxyServiceRecord proxyServiceRecord = ProxyServiceRecord.create(proxyIntent);
@@ -240,13 +379,59 @@ public class ActiveServices {
         return record;
     }
 
+    private void requireGuestServiceProcess(Intent proxyIntent, int userId, ProcessRecord caller) {
+        if (caller == null || proxyIntent == null) {
+            throw new SecurityException("A live guest service process is required");
+        }
+        ProxyServiceRecord payload = ProxyServiceRecord.create(proxyIntent);
+        ComponentName payloadComponent = payload.mServiceIntent == null
+                ? null : payload.mServiceIntent.getComponent();
+        if (payloadComponent == null || payload.mServiceInfo == null
+                || payload.mServiceInfo.applicationInfo == null) {
+            throw new SecurityException("Service lifecycle metadata is unavailable");
+        }
+        synchronized (mRunningServiceRecords) {
+            RunningServiceRecord owner = findRunningServiceRecord(payload.mServiceIntent);
+            if (owner == null || owner != payload.mToken || owner.mServiceInfo == null
+                    || owner.mServiceInfo.applicationInfo == null || owner.mIntent == null) {
+                throw new SecurityException("Service lifecycle token is stale");
+            }
+            boolean processStillRegistered = BProcessManagerService.get()
+                    .findProcessByPid(Binder.getCallingPid()) == caller;
+            boolean clientBinderAlive = caller.bActivityThread != null
+                    && caller.bActivityThread.asBinder().isBinderAlive();
+            int payloadUserId = BUserHandle.getUserId(payload.mServiceInfo.applicationInfo.uid);
+            int ownerUserId = BUserHandle.getUserId(owner.mServiceInfo.applicationInfo.uid);
+            if (!ProxyServiceCallbackPolicy.isCurrentServiceProcess(
+                    Binder.getCallingUid(), NexBoxCore.getHostUid(), Binder.getCallingPid(),
+                    caller.uid, caller.pid, processStillRegistered, clientBinderAlive,
+                    caller.userId, caller.userGeneration, payload.mUserId,
+                    payload.mUserGeneration, owner.mOwnerUserId, owner.mOwnerGeneration,
+                    caller, payload.mProcessToken, owner.mOwnerProcessToken,
+                    BUserHandle.getAppId(caller.buid),
+                    BUserHandle.getAppId(owner.mServiceInfo.applicationInfo.uid),
+                    BProcessManagerService.get().isPackageHostedByProcess(
+                            caller, owner.mServiceInfo.packageName),
+                    payload.mServiceInfo.packageName, owner.mServiceInfo.packageName,
+                    payload.mServiceInfo.name, owner.mServiceInfo.name,
+                    payload.mServiceInfo.processName, owner.mServiceInfo.processName)
+                    || payloadUserId != userId || ownerUserId != userId
+                    || !payloadComponent.equals(owner.mIntent.getComponent())) {
+                throw new SecurityException("Service lifecycle callback owner mismatch");
+            }
+        }
+    }
+
     private Intent createStubServiceIntent(Intent targetIntent, ServiceInfo serviceInfo, ProcessRecord processRecord, RunningServiceRecord runningServiceRecord) {
+        runningServiceRecord.mOwnerProcessToken = processRecord;
+        runningServiceRecord.mOwnerUserId = processRecord.userId;
+        runningServiceRecord.mOwnerGeneration = processRecord.userGeneration;
         Intent stub = new Intent();
         ComponentName stubComp = new ComponentName(NexBoxCore.getHostPkg(), ProxyManifest.getProxyService(processRecord.bpid));
         stub.setComponent(stubComp);
         stub.setAction(UUID.randomUUID().toString());
         ProxyServiceRecord.saveStub(stub, targetIntent, serviceInfo, runningServiceRecord, processRecord.userId,
-                runningServiceRecord.mStartId.get(), processRecord);
+                runningServiceRecord.mStartId.get(), processRecord.userGeneration, processRecord);
         return stub;
     }
 
@@ -293,12 +478,18 @@ public class ActiveServices {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
             return null;
+        return peekService(intent, userId, resolveInfo.serviceInfo);
+    }
+
+    IBinder peekService(Intent intent, int userId, ServiceInfo serviceInfo) {
+        if (intent == null || serviceInfo == null) return null;
+        Intent explicit = explicitServiceIntent(intent, serviceInfo);
         ProcessRecord processRecord =
-                BProcessManagerService.get().findProcessRecord(resolveInfo.serviceInfo.packageName, resolveInfo.serviceInfo.processName, userId);
+                BProcessManagerService.get().findProcessRecord(serviceInfo.packageName, serviceInfo.processName, userId);
         if (processRecord == null)
             return null;
         try {
-            return processRecord.bActivityThread.peekService(intent);
+            return processRecord.bActivityThread.peekService(explicit);
         } catch (RemoteException e) {
             Slog.e("ActiveServices", "Container operation failed", e);
         }
@@ -318,6 +509,9 @@ public class ActiveServices {
 
         private ServiceInfo mServiceInfo;
         private Intent mIntent;
+        private IBinder mOwnerProcessToken;
+        private int mOwnerUserId = -1;
+        private long mOwnerGeneration;
 
         public int decrementBindCountAndGet() {
             return mBindCount.decrementAndGet();
@@ -330,5 +524,40 @@ public class ActiveServices {
 
     public static class ConnectedServiceRecord {
         private RunningServiceRecord mRecord;
+    }
+
+    private static final class ConnectionOwner {
+        final int appId;
+        final int userId;
+        final long generation;
+        final boolean systemManaged;
+
+        static ConnectionOwner from(ProcessRecord process, int expectedUserId) {
+            if (process == null || process.buid < 0 || process.userId != expectedUserId
+                    || process.userGeneration <= 0L) {
+                throw new SecurityException("Invalid service connection owner");
+            }
+            return new ConnectionOwner(process.buid, process.userId, process.userGeneration, false);
+        }
+
+        boolean matches(ProcessRecord process, int expectedUserId) {
+            if (systemManaged) {
+                return process == null && userId == expectedUserId;
+            }
+            return process != null && ServiceConnectionOwnerPolicy.matches(
+                    appId, userId, generation, process.buid, process.userId,
+                    process.userGeneration, expectedUserId);
+        }
+
+        private ConnectionOwner(int appId, int userId, long generation, boolean systemManaged) {
+            this.appId = appId;
+            this.userId = userId;
+            this.generation = generation;
+            this.systemManaged = systemManaged;
+        }
+
+        static ConnectionOwner system(int userId) {
+            return new ConnectionOwner(-1, userId, 0L, true);
+        }
     }
 }

@@ -3,200 +3,132 @@ package com.nexbox.core.fake.service;
 import android.content.Context;
 import android.os.IBinder;
 import android.os.IInterface;
-
+import android.os.Parcel;
+import android.os.RemoteException;
 import java.lang.reflect.Method;
-
+import java.util.Map;
 import black.android.os.BRServiceManager;
+import com.nexbox.core.NexBoxCore;
 import com.nexbox.core.fake.hook.BinderInvocationStub;
 import com.nexbox.core.fake.hook.MethodHook;
 import com.nexbox.core.fake.hook.ProxyMethod;
-import com.nexbox.core.utils.Slog;
 
-
+/** Real audio service results and requests; focus diagnostics share the existing bounded helper. */
 public class IAudioServiceProxy extends BinderInvocationStub {
     public static final String TAG = "AudioServiceProxy";
-    private final IBinder platformBinder;
-    private IInterface platformService;
+    private static final Object RECOVERY_LOCK = new Object();
 
-    public IAudioServiceProxy() {
-        this(originalBinder());
+    public IAudioServiceProxy() { super(BRServiceManager.get().getService(Context.AUDIO_SERVICE)); }
+
+    @Override protected Object getWho() {
+        return getServiceInterface(Context.AUDIO_SERVICE, "android.media.IAudioService");
     }
 
-    private IAudioServiceProxy(IBinder binder) {
-        super(binder);
-        platformBinder = binder;
-    }
-
-    private static IBinder originalBinder() {
-        IBinder binder = BRServiceManager.get().getService(Context.AUDIO_SERVICE);
-        while (binder instanceof IAudioServiceProxy) binder = ((IAudioServiceProxy) binder).platformBinder;
-        return binder;
-    }
-
-    @Override
-    protected Object getWho() {
-        if (platformBinder == null) {
-            Slog.w(TAG, "stage=unavailable reason=serviceMissing");
-            return null;
-        }
-        if (platformService == null) {
-            try {
-                platformService = (IInterface) Class.forName("android.media.IAudioService$Stub")
-                        .getMethod("asInterface", IBinder.class).invoke(null, platformBinder);
-                if (platformService == null) throw new IllegalStateException("Audio interface is null");
-                Slog.d(TAG, "stage=resolved interface=IAudioService");
-            } catch (ReflectiveOperationException failure) {
-                throw new IllegalStateException("Audio service interface is unavailable", failure);
-            }
-        }
-        return platformService;
-    }
-
-    @Override
-    protected void inject(Object baseInvocation, Object proxyInvocation) {
+    @Override protected void inject(Object base, Object proxy) {
         replaceSystemService(Context.AUDIO_SERVICE);
+        AudioServiceCallIdentity.installCache(proxy);
     }
 
-    @Override
-    public boolean isBadEnv() {
-        return false;
+    @Override public boolean isBadEnv() {
+        return AudioServiceRecoveryPolicy.needsRebind(isBaseBinderAlive(),
+                BRServiceManager.get().getService(Context.AUDIO_SERVICE) == this,
+                AudioServiceCallIdentity.hasCache(getProxyInvocation()));
     }
 
-    
-    @ProxyMethod("isMicrophoneMuted")
-    public static class IsMicrophoneMuted extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: isMicrophoneMuted returning false");
-            return false;
-        }
-    }
-
-    
-    @ProxyMethod("setMicrophoneMute")
-    public static class SetMicrophoneMute extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: setMicrophoneMute called, forcing unmute");
-            
-            if (args != null && args.length > 0) {
-                args[0] = false; 
+    @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("asBinder".equals(method.getName())) return this;
+        if (NexBoxCore.get().isGuestProcess()) {
+            AudioServiceGuestApiPolicy.Decision decision =
+                    AudioServiceGuestApiPolicy.classify(method);
+            if (decision == AudioServiceGuestApiPolicy.Decision.LOCAL_EMPTY
+                    || decision == AudioServiceGuestApiPolicy.Decision.LOCAL_DEFAULT) {
+                ServiceContractDiagnostics.record("Audio", method.getName(), "defaulted",
+                        AudioServiceGuestApiPolicy.reason(method.getName(), decision));
+                return AudioServiceGuestApiPolicy.localResult(method);
             }
-            return method.invoke(who, args);
-        }
-    }
-
-    
-    @ProxyMethod("startRecording")
-    public static class StartRecording extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: startRecording called, allowing");
-            return method.invoke(who, args);
-        }
-    }
-
-    
-    @ProxyMethod("stopRecording")
-    public static class StopRecording extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: stopRecording called, allowing");
-            return method.invoke(who, args);
-        }
-    }
-
-    
-    @ProxyMethod("isRecordingActive")
-    public static class IsRecordingActive extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: isRecordingActive called, allowing");
-            return method.invoke(who, args);
-        }
-    }
-
-    
-    @ProxyMethod("getRecordingState")
-    public static class GetRecordingState extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: getRecordingState called, allowing");
-            return method.invoke(who, args);
-        }
-    }
-
-    
-    @ProxyMethod("isMicrophoneMutedForUser")
-    public static class IsMicrophoneMutedForUser extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: isMicrophoneMutedForUser returning false");
-            return false;
-        }
-    }
-
-    
-    @ProxyMethod("setMicrophoneMuteForUser")
-    public static class SetMicrophoneMuteForUser extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: setMicrophoneMuteForUser called, forcing unmute");
-            
-            if (args != null && args.length > 1) {
-                args[1] = false; 
+            if (decision == AudioServiceGuestApiPolicy.Decision.LOCAL_NOOP) {
+                ServiceContractDiagnostics.record("Audio", method.getName(), "handled",
+                        AudioServiceGuestApiPolicy.reason(method.getName(), decision));
+                return null;
             }
-            return method.invoke(who, args);
+            if (decision == AudioServiceGuestApiPolicy.Decision.REJECT
+                    || decision == AudioServiceGuestApiPolicy.Decision.REJECT_UNSUPPORTED_SIGNATURE) {
+                ServiceContractDiagnostics.record("Audio", method.getName(), "rejected",
+                        AudioServiceGuestApiPolicy.reason(method.getName(), decision));
+                throw new SecurityException("Audio state is unavailable to this guest");
+            }
+        }
+        if (isBadEnv()) {
+            recoverProxy();
+            throw new RemoteException("Audio service proxy recovered; operation was not retried");
+        }
+        try {
+            return super.invoke(proxy, method, AudioServiceCallIdentity.map(method, args));
+        } catch (RemoteException failure) {
+            if (isBadEnv()) {
+                try {
+                    recoverProxy();
+                } catch (RemoteException recoveryFailure) {
+                    failure.addSuppressed(recoveryFailure);
+                }
+            }
+            throw failure;
         }
     }
 
-    
-    @ProxyMethod("getRecordingStateForUser")
-    public static class GetRecordingStateForUser extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: getRecordingStateForUser called, allowing");
-            return method.invoke(who, args);
+    @Override public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (AudioServiceRawIpcPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record(
+                    "Audio", "transact", "rejected", "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest audio service transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
+    }
+
+    private boolean isBaseBinderAlive() {
+        Object base = getBase();
+        if (!(base instanceof IInterface)) return false;
+        IBinder binder = ((IInterface) base).asBinder();
+        return binder != null && binder.isBinderAlive();
+    }
+
+    private void recoverProxy() throws RemoteException {
+        synchronized (RECOVERY_LOCK) {
+            if (!isBadEnv()) return;
+            Map<String, IBinder> cache = BRServiceManager.get().sCache();
+            if (cache == null) throw new RemoteException("Audio service cache is unavailable");
+            synchronized (cache) {
+                if (cache.get(Context.AUDIO_SERVICE) == this && !isBaseBinderAlive()) {
+                    cache.remove(Context.AUDIO_SERVICE);
+                }
+            }
+            IBinder current = BRServiceManager.get().getService(Context.AUDIO_SERVICE);
+            if (current == null || !current.isBinderAlive()
+                    || current == this && !isBaseBinderAlive()) {
+                throw new RemoteException("Audio service is not available for proxy recovery");
+            }
+            try {
+                injectHook();
+            } catch (RuntimeException failure) {
+                RemoteException recoveryFailure = new RemoteException("Could not rebuild audio service proxy");
+                recoveryFailure.initCause(failure);
+                throw recoveryFailure;
+            }
+            if (isBadEnv()) throw new RemoteException("Audio service proxy recovery did not restore all caches");
         }
     }
 
-    
     @ProxyMethod("requestAudioFocus")
     public static class RequestAudioFocus extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: requestAudioFocus called, allowing");
-            return method.invoke(who, args);
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return AudioFocusDiagnostics.invoke(who, method, args, TAG);
         }
     }
 
-    
-    @ProxyMethod("registerAudioFocusClient")
-    public static class RegisterAudioFocusClient extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: registerAudioFocusClient called, allowing");
-            return method.invoke(who, args);
-        }
-    }
-
-    
-    @ProxyMethod("unregisterAudioFocusClient")
-    public static class UnregisterAudioFocusClient extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: unregisterAudioFocusClient called, allowing");
-            return method.invoke(who, args);
-        }
-    }
-
-    
     @ProxyMethod("abandonAudioFocus")
     public static class AbandonAudioFocus extends MethodHook {
-        @Override
-        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Slog.d(TAG, "AudioService: abandonAudioFocus called, allowing");
-            return method.invoke(who, args);
+        @Override protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return AudioFocusDiagnostics.abandon(who, method, args);
         }
     }
 }

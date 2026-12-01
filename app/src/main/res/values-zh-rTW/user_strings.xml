@@ -6,12 +6,11 @@
     <string name="user_delete">刪除</string>
     <string name="user_delete_warning">刪除「%1$s」？此群組的應用程式、帳號和設定將永久清除，共用相簿不受影響。</string>
     <string name="user_action_failed">操作失敗</string>
+    <string name="user_delete_retry">刪除結果未確認，請查看已重新整理的群組清單後再試。</string>
     <string name="user_rename_saved">名稱已儲存：%1$s</string>
     <string name="user_rename_refresh_pending">背景名稱更新尚未全部確認。如仍顯示舊名稱，請從 NexBox 重新開啟相關應用程式。</string>
     <string name="user_rename_refresh_pending_stopped">部分應用程式可能已停止。背景名稱更新尚未全部確認，請從 NexBox 重新開啟相關應用程式。</string>
     <string name="user_rename_relaunch">需要時請從 NexBox 重新開啟相關應用程式。</string>
-    <string name="clone_self_not_allowed">NexBox 無法克隆自身</string>
-    <string name="app_clear_failed">無法清除應用程式資料</string>
     <string name="apk_clone_source_failed">無法讀取安裝套件，請檢查檔案是否完整並相容於目前裝置。</string>
     <string name="apk_clone_permission_denied">沒有存取權限，請重新選擇檔案並授權。</string>
     <string name="apk_clone_user_unavailable">目標使用者已無法使用，請重新整理後重試。</string>
@@ -21,6 +20,11 @@
     <string name="apk_clone_import_complete">APK 匯入完成</string>
     <string name="apk_clone_import_summary">成功 %1$d 項 · 略過 %2$d 項 · 失敗 %3$d 項</string>
     <string name="apk_clone_import_failure">第 %1$d 項：%2$s</string>
+    <string name="apk_clone_import_target_hint">確認目標群組後繼續。</string>
+    <string name="apk_clone_import_target_title">確認目標群組</string>
+    <string name="apk_clone_import_target_message">要將這批 %1$d 個 APK 克隆到「%2$s」嗎？</string>
+    <string name="apk_clone_import_new_target">建立新群組「%1$s」</string>
+    <string name="apk_clone_import_confirm_target">開始克隆</string>
     <string name="apk_clone_import_waiting">等待安裝確認</string>
     <string name="apk_clone_import_busy">正在匯入</string>
     <string name="apk_clone_import_duplicate_message">%2$s 已有 %1$s，是否在新群組中建立克隆？</string>

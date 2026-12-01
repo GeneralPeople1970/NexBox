@@ -52,6 +52,11 @@ public final class ConfigurationAppStopper {
     }
 
     public static void stop(Collection<Target> targets) {
+        long requestId = SystemClock.elapsedRealtimeNanos();
+        Slog.i("ConfigurationStop", "action=stopConfiguredApps stage=start requestId=" + requestId
+                + " callerPid=" + android.os.Binder.getCallingPid()
+                + " callerUid=" + android.os.Binder.getCallingUid()
+                + " targetCount=" + (targets == null ? -1 : targets.size()));
         List<Target> failed = new ArrayList<>();
         List<Exception> causes = new ArrayList<>();
         Map<String, List<Target>> groups = new LinkedHashMap<>();
@@ -83,7 +88,8 @@ public final class ConfigurationAppStopper {
             } catch (Exception failure) {
                 failed.addAll(group);
                 causes.add(failure);
-                Slog.w("ConfigurationStop", "saved=true userId=" + owner.userId + " generation="
+                Slog.w("ConfigurationStop", "action=stopConfiguredApps stage=failed requestId="
+                        + requestId + " saved=true userId=" + owner.userId + " generation="
                         + owner.generation + " unconfirmedTargets=" + group.size(), failure);
             }
         }
@@ -92,6 +98,8 @@ public final class ConfigurationAppStopper {
             for (Exception cause : causes) failure.addSuppressed(cause);
             throw failure;
         }
+        Slog.i("ConfigurationStop", "action=stopConfiguredApps stage=finish requestId="
+                + requestId + " targetCount=" + (targets == null ? -1 : targets.size()));
     }
 
     /** Capture before saving a truly global runtime setting, including module configuration apps. */

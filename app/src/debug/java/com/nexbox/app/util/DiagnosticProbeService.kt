@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.Process
+import android.util.Log
 import com.nexbox.core.core.NativeCore
 import com.nexbox.core.utils.Slog
 import com.nexbox.core.xposed.RuntimeLog
@@ -18,18 +19,30 @@ class DiagnosticProbeService : Service() {
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         val marker = message.data.getString("marker").orEmpty().take(80)
         val enabled = message.data.getBoolean("enabled")
-        emitWhenConfigured(marker, enabled, message.replyTo, 0)
+        val detailed = message.data.getBoolean("detailed")
+        emitWhenConfigured(marker, enabled, detailed, message.replyTo, 0)
         true
     })
     override fun onBind(intent: Intent?): IBinder? =
         if (packageName.endsWith(".logtest")) messenger.binder else null
 
-    private fun emitWhenConfigured(marker: String, enabled: Boolean, reply: Messenger?, attempt: Int) {
-        if (RuntimeLog.isEnabled() != enabled && attempt < 30) {
-            handler.postDelayed({ emitWhenConfigured(marker, enabled, reply, attempt + 1) }, 100)
+    private fun emitWhenConfigured(
+        marker: String,
+        enabled: Boolean,
+        detailed: Boolean,
+        reply: Messenger?,
+        attempt: Int
+    ) {
+        val detailedEnabled = enabled && detailed
+        if ((RuntimeLog.isEnabled() != enabled
+                    || RuntimeLog.isEnabled(Log.DEBUG) != detailedEnabled) && attempt < 100) {
+            handler.postDelayed({
+                emitWhenConfigured(marker, enabled, detailed, reply, attempt + 1)
+            }, 100)
             return
         }
         var success = RuntimeLog.isEnabled() == enabled
+                && RuntimeLog.isEnabled(Log.DEBUG) == detailedEnabled
         try {
             NexLog.i("HostProbe", "marker=$marker token=private-$marker")
             Slog.w("CoreProbe", "marker=$marker core bridge", IllegalStateException("fixture-$marker"))

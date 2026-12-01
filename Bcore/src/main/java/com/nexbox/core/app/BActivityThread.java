@@ -77,12 +77,16 @@ import com.nexbox.core.fake.delegate.AppInstrumentation;
 import com.nexbox.core.fake.delegate.ContentProviderDelegate;
 
 import com.nexbox.core.fake.hook.HookManager;
+import com.nexbox.core.fake.service.BluetoothGuestCapabilityGate;
+import com.nexbox.core.fake.service.GuestCameraCapabilityGate;
 import com.nexbox.core.fake.service.HCallbackProxy;
+import com.nexbox.core.fake.service.ServiceContractDiagnostics;
 import com.nexbox.core.entity.pm.InstalledModule;
 import com.nexbox.core.fake.frameworks.BXposedManager;
 import com.nexbox.core.utils.Reflector;
 import com.nexbox.core.utils.ActivityIntentLog;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.ProcessLifecycleLog;
 import com.nexbox.core.utils.compat.ActivityManagerCompat;
 import com.nexbox.core.utils.compat.ContextCompat;
 import com.nexbox.core.utils.compat.StrictModeCompat;
@@ -96,15 +100,20 @@ public class BActivityThread extends IBActivityThread.Stub {
     private AppBindData mBoundApplication;
     private Application mInitialApplication;
     private AppConfig mAppConfig;
+    private volatile AppConfig mDiagnosticAppConfig;
+    private volatile int mCorePid = -1;
     private final List<ProviderInfo> mProviders = new ArrayList<>();
     private final Handler mH = NexBoxCore.get().getHandler();
     private static final Object mConfigLock = new Object();
-    private final GuestCoreConnection mCoreConnection = new GuestCoreConnection(() -> {
+    private final GuestCoreConnection mCoreConnection = new GuestCoreConnection(reason -> {
         try {
-            Slog.w(TAG, "stage=coreDisconnected action=exitGuest");
+            ProcessLifecycleLog.guest("coreConnectionLost", reason, mDiagnosticAppConfig,
+                    "target=core processDeath=unknown");
         } finally {
             // Keep the captured identity until exit: clearing it would make in-flight
             // guest work fall back to user 0 while its old runtime is still alive.
+            ProcessLifecycleLog.guest("exitRequested", reason, mDiagnosticAppConfig,
+                    "target=self signal=SIGKILL processDeath=unconfirmed");
             android.os.Process.killProcess(android.os.Process.myPid());
         }
     });
@@ -187,6 +196,12 @@ public class BActivityThread extends IBActivityThread.Stub {
             if (!NexBoxCore.get().isGuestProcess() || appConfig == null || appConfig.token == null) {
                 throw new IllegalArgumentException("Guest attachment requires a core process token");
             }
+            int callingPid = Binder.getCallingPid();
+            if (callingPid <= 0 || callingPid == android.os.Process.myPid()
+                    || Binder.getCallingUid() != NexBoxCore.getHostUid()
+                    || (mCorePid > 0 && mCorePid != callingPid)) {
+                throw new SecurityException("Guest attachment must be initialized by the host core process");
+            }
             if (mAppConfig != null && (!mAppConfig.packageName.equals(appConfig.packageName)
                     || !mAppConfig.processName.equals(appConfig.processName)
                     || mAppConfig.userId != appConfig.userId || mAppConfig.userGeneration != appConfig.userGeneration || mAppConfig.bpid != appConfig.bpid
@@ -196,6 +211,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             }
             // ProcessRecord is owned by :nexbox_core. Our own asBinder() is local and
             // never reports that server's death.
+            mCorePid = callingPid;
+            mDiagnosticAppConfig = appConfig;
+            ProcessLifecycleLog.guest("coreOwnerBound", "provider_initialization", appConfig,
+                    "corePid=" + callingPid);
             mCoreConnection.bind(appConfig.token);
             if (mAppConfig != null) return;
             this.mAppConfig = appConfig;
@@ -397,12 +416,18 @@ public class BActivityThread extends IBActivityThread.Stub {
             );
         }
         if (packageInfo == null || packageInfo.applicationInfo == null) {
-            Slog.e(TAG, "handleBindApplication: PackageInfo is null for pkg=" + packageName
-                    + ", vUserId=" + virtualUserId + ", hostUserId=" + hostUserId);
-            return;
+            Slog.e(TAG, "action=bindApplication stage=packageMetadata result=failed"
+                    + " reason=unavailable package=" + packageName + " userId=" + virtualUserId
+                    + " hostUserId=" + hostUserId);
+            throw new IllegalStateException("Package metadata is unavailable for application binding");
         }
 
         ApplicationInfo applicationInfo = packageInfo.applicationInfo;
+        if (NexBoxCore.get().isGuestProcess()) {
+            HookManager.get().ensureGuestPackageManagerReady();
+            HookManager.get().ensureGuestPermissionIsolationReady();
+            HookManager.get().ensureGuestActivityManagerReady();
+        }
 
         String nativeLibraryRootDir = null;
         boolean nativeLibraryRootRequiresIsa = false;
@@ -431,6 +456,61 @@ public class BActivityThread extends IBActivityThread.Stub {
         Object boundApplication = BRActivityThread.get(NexBoxCore.mainThread()).mBoundApplication();
 
         NativeCore.init(Build.VERSION.SDK_INT);
+        NativeCore.initializeBinderIdentity();
+        com.nexbox.core.utils.SystemCallIdentity.installNativeTransportHook();
+        if (NexBoxCore.get().isGuestProcess()) {
+            try {
+                GuestCameraCapabilityGate.setCameraServiceAvailable(
+                        HookManager.get().isGuestCameraServiceProxyReady());
+                GuestCameraCapabilityGate.installForGuest();
+            } catch (RuntimeException | LinkageError failure) {
+                try {
+                    GuestCameraCapabilityGate.recordGuestStartupFailure(failure);
+                } catch (RuntimeException | LinkageError reportingFailure) {
+                    Slog.w(TAG, "Guest camera gate initialization failed; continuing guest startup",
+                            failure);
+                    Slog.w(TAG, "Guest camera gate failure reporting failed; continuing guest startup",
+                            reportingFailure);
+                }
+            }
+            try {
+                BluetoothGuestCapabilityGate.installForGuest();
+            } catch (RuntimeException | LinkageError failure) {
+                try {
+                    ServiceContractDiagnostics.record("Bluetooth",
+                            "GuestCapabilityGate", "partial",
+                            "framework_hook_install_incomplete");
+                    Slog.w(TAG,
+                            "Bluetooth guest gate initialization failed; continuing guest startup",
+                            failure);
+                } catch (RuntimeException | LinkageError reportingFailure) {
+                    Slog.w(TAG,
+                            "Bluetooth guest gate failure reporting failed; continuing guest startup",
+                            failure);
+                    Slog.w(TAG,
+                            "Bluetooth guest gate diagnostic failed",
+                            reportingFailure);
+                }
+            }
+            try {
+                com.nexbox.core.fake.service.VirtualSimTelephonyPropertyGate.installForGuest();
+            } catch (RuntimeException | LinkageError failure) {
+                ServiceContractDiagnostics.record("Telephony",
+                        "VirtualSimTelephonyPropertyGate", "partial",
+                        "framework_hook_install_incomplete");
+                Slog.w(TAG, "Virtual SIM property hook installation failed; continuing guest startup",
+                        failure);
+            }
+            try {
+                com.nexbox.core.fake.service.TelecomManagerGuestApiGate.installForGuest();
+            } catch (RuntimeException | LinkageError failure) {
+                ServiceContractDiagnostics.record("Telecom",
+                        "TelecomManagerGuestApiGate", "partial",
+                        "framework_hook_install_incomplete");
+                Slog.w(TAG, "Telecom namespace hook installation failed; continuing guest startup",
+                        failure);
+            }
+        }
         // Install before the guest classloader/factory can cache feature checks. The switch is
         // global and independent of model overrides, device scopes and per-user device profiles.
         if (NexBoxCore.get().isGuestProcess()) {
@@ -958,6 +1038,35 @@ public class BActivityThread extends IBActivityThread.Stub {
     public void bindApplication() {
         if (!isInit()) {
             bindApplication(getAppPackageName(), getAppProcessName());
+        }
+    }
+
+    @Override
+    public boolean requestExit(String reason) {
+        int callingPid = Binder.getCallingPid();
+        if (!NexBoxCore.get().isGuestProcess() || mDiagnosticAppConfig == null
+                || mCorePid <= 0 || callingPid != mCorePid
+                || Binder.getCallingUid() != NexBoxCore.getHostUid()) {
+            Slog.w(TAG, "stage=requestExitRejected reason=caller_mismatch");
+            return false;
+        }
+        String safeReason = reason != null && reason.matches("[a-z0-9_]{1,64}")
+                ? reason : "conditional_process_stop";
+        ProcessLifecycleLog.guest("exitRequested", safeReason, mDiagnosticAppConfig,
+                "target=processBinder requestAccepted=true signal=SIGKILL processDeath=unconfirmed");
+        try {
+            Thread exitThread = new Thread(() -> {
+                SystemClock.sleep(100L);
+                android.os.Process.killProcess(android.os.Process.myPid());
+            }, "NexBox-GuestExit");
+            exitThread.setDaemon(true);
+            exitThread.start();
+            return true;
+        } catch (RuntimeException failure) {
+            ProcessLifecycleLog.guest("exitUnconfirmed", safeReason, mDiagnosticAppConfig,
+                    "target=processBinder requestAccepted=false exceptionType="
+                            + failure.getClass().getSimpleName() + " processDeath=unconfirmed");
+            return false;
         }
     }
 

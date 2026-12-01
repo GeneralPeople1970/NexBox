@@ -33,6 +33,7 @@
 #include <unistd.h>
 
 static std::atomic<bool> logging_enabled{false};
+static std::atomic<bool> detailed_logging_enabled{false};
 static JavaVM *logging_vm = nullptr;
 static jclass logging_class = nullptr;
 static jmethodID logging_method = nullptr;
@@ -74,7 +75,12 @@ int nexbox_log_print(int priority, const char *tag, const char *format, ...) {
     return 0;
 }
 
-static void setLoggingEnabled(JNIEnv *, jclass, jboolean enabled) {
+bool nexbox_detailed_logging_enabled() {
+    return detailed_logging_enabled.load(std::memory_order_acquire);
+}
+
+static void setLoggingEnabled(JNIEnv *, jclass, jboolean enabled, jboolean detailed) {
+    detailed_logging_enabled.store(enabled && detailed, std::memory_order_release);
     logging_enabled.store(enabled && logging_class != nullptr && logging_method != nullptr, std::memory_order_release);
 }
 
@@ -239,9 +245,7 @@ static jboolean isMediaFileLeaseHeld(JNIEnv *, jclass, jint fd) {
 }
 
 struct {
-    JavaVM *vm;
     jclass NativeCoreClass;
-    jmethodID getCallingUidId;
     jmethodID redirectPathString;
     jmethodID redirectPathFile;
     jmethodID loadEmptyDex;
@@ -249,11 +253,6 @@ struct {
     int api_level;
 } VMEnv;
 
-
-int BoxCore::getCallingUid(JNIEnv *env, int orig) {
-    if (env->ExceptionCheck()) return orig;
-    return env->CallStaticIntMethod(VMEnv.NativeCoreClass, VMEnv.getCallingUidId, orig);
-}
 
 jstring BoxCore::redirectPathString(JNIEnv *env, jstring path) {
     if (env->ExceptionCheck()) return nullptr;
@@ -272,10 +271,6 @@ jlongArray BoxCore::loadEmptyDex(JNIEnv *env) {
 
 int BoxCore::getApiLevel() {
     return VMEnv.api_level;
-}
-
-JavaVM *BoxCore::getJavaVM() {
-    return VMEnv.vm;
 }
 
 bool nativeHook(JNIEnv *env) {
@@ -302,8 +297,6 @@ void hideXposed(JNIEnv *env, jclass clazz) {
 void init(JNIEnv *env, jclass clazz, jint api_level) {
     if (VMEnv.NativeCoreClass != nullptr || env->ExceptionCheck()) return;
     ALOGD("NativeCore init.");
-    jmethodID callingUid = env->GetStaticMethodID(clazz, "getCallingUid", "(I)I");
-    if (callingUid == nullptr) return;
     jmethodID stringPath = env->GetStaticMethodID(clazz, "redirectPath", "(Ljava/lang/String;)Ljava/lang/String;");
     if (stringPath == nullptr) return;
     jmethodID filePath = env->GetStaticMethodID(clazz, "redirectPath", "(Ljava/io/File;)Ljava/io/File;");
@@ -318,7 +311,6 @@ void init(JNIEnv *env, jclass clazz, jint api_level) {
         return;
     }
     VMEnv.api_level = api_level;
-    VMEnv.getCallingUidId = callingUid;
     VMEnv.redirectPathString = stringPath;
     VMEnv.redirectPathFile = filePath;
     VMEnv.loadEmptyDex = emptyDex;
@@ -477,7 +469,12 @@ void setSimSpoof(JNIEnv *env, jclass clazz, jobjectArray names, jobjectArray val
 }
 
 static JNINativeMethod gMethods[] = {
-        {"setLoggingEnabled", "(Z)V", (void *) setLoggingEnabled},
+        {"configureBinderIdentity", "(II)V", (void *) BinderHook::configureIdentity},
+        {"realBinderCallingIdentity", "()J", (void *) BinderHook::realCallingIdentity},
+        {"replaceBinderIncomingIdentity", "(J)J", (void *) BinderHook::replaceIncomingIdentity},
+        {"setBinderAsyncUid", "(I)V", (void *) BinderHook::setAsyncUid},
+        {"setBinderSystemProvider", "(Z)V", (void *) BinderHook::setSystemProvider},
+        {"setLoggingEnabled", "(ZZ)V", (void *) setLoggingEnabled},
         {"diagnosticLogProbe", "(Ljava/lang/String;)V", (void *) diagnosticLogProbe},
         {"publishMediaFile", "(Ljava/lang/String;Ljava/lang/String;)V", (void *) publishMediaFile},
         {"acquireMediaFileLease", "(Ljava/lang/String;)I", (void *) acquireMediaFileLease},
@@ -513,7 +510,6 @@ int registerNatives(JNIEnv *env) {
 
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     JNIEnv *env;
-    VMEnv.vm = vm;
     if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
         return JNI_EVERSION;
     }

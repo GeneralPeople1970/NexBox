@@ -53,7 +53,9 @@ public final class PrivateDocumentsProvider extends DocumentsProvider {
                 case Document.COLUMN_MIME_TYPE: value = PrivateDocuments.mime(file); break;
                 case Document.COLUMN_SIZE: value = file.length(); break;
                 case Document.COLUMN_LAST_MODIFIED: value = file.lastModified(); break;
-                case Document.COLUMN_FLAGS: value = file.canWrite() ? (file.isDirectory() ? Document.FLAG_DIR_SUPPORTS_CREATE : Document.FLAG_SUPPORTS_WRITE) : 0; break;
+                case Document.COLUMN_FLAGS: value = PrivateDocuments.canWrite(id) && file.canWrite()
+                        ? (file.isDirectory() ? Document.FLAG_DIR_SUPPORTS_CREATE
+                        : Document.FLAG_SUPPORTS_WRITE) : 0; break;
             }
             row.add(value);
         }

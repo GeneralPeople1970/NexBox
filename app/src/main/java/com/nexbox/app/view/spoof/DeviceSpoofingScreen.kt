@@ -110,7 +110,7 @@ fun DeviceSpoofingScreen(
         busy = true
         try {
             val loaded = withContext(Dispatchers.IO) {
-                DeviceRepository.loadEditor(userId, packageName, expectedGeneration)
+                DeviceRepository.loadEditor(userId, packageName, expectedGeneration ?: 0L)
             }
             if (generation != null && generation != loaded.target.createTime) {
                 error = R.string.clone_user_changed
@@ -259,7 +259,7 @@ fun DeviceSpoofingScreen(
         DeviceEditorPage.entries.forEach { editorPage ->
             nexBoxComposable(editorPage.name) { entry ->
                 if (editorPage == DeviceEditorPage.SCOPE && packageName == null) {
-                    DeviceScopeScreen(userId, generation, onBack = { editorNavigation.popFrom(entry) })
+                    DeviceScopeScreen(userId, generation ?: 0L, onBack = { editorNavigation.popFrom(entry) })
                 } else {
                     val checkpoint = if (editorPage != DeviceEditorPage.MAIN) detailCheckpoint else saved
                     val dirty = draft?.let { !it.sameValues(checkpoint) } == true

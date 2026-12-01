@@ -21,8 +21,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -91,11 +93,86 @@ final class PackageUpdateStore {
     }
 
     static void requireSameSigners(Signature[] oldSigners, Signature[] newSigners) {
-        if (oldSigners == null || newSigners == null || oldSigners.length == 0
-                || oldSigners.length != newSigners.length
-                || !new HashSet<>(Arrays.asList(oldSigners)).equals(new HashSet<>(Arrays.asList(newSigners)))) {
+        if (!sameSigners(oldSigners, newSigners)) {
             throw new SecurityException("Update signing certificates do not match");
         }
+    }
+
+    static boolean sameSigners(Signature[] oldSigners, Signature[] newSigners) {
+        return InstallRequestPolicy.sameSignerKeys(signerKeys(oldSigners), signerKeys(newSigners));
+    }
+
+    static boolean matchesInstalledCode(PackageParser.Package candidate, BPackage installed) throws IOException {
+        if (candidate == null || installed == null || installed.applicationInfo == null
+                || !Objects.equals(candidate.packageName, installed.packageName)) return false;
+        Signature[] candidateSigners = candidate.mSigningDetails == null
+                ? null : candidate.mSigningDetails.signatures;
+        if (!sameSigners(installed.mSignatures, candidateSigners)) return false;
+        return matchesCodeFiles(
+                version(installed.baseCodePath),
+                version(candidate.baseCodePath),
+                installed.applicationInfo.splitNames,
+                candidate.splitNames,
+                codeFiles(installed.baseCodePath, installed.applicationInfo.splitSourceDirs),
+                codeFiles(candidate.baseCodePath, candidate.splitCodePaths));
+    }
+
+    static boolean matchesCodeFiles(long installedVersion, long candidateVersion,
+            String[] installedSplits, String[] candidateSplits,
+            File[] installedFiles, File[] candidateFiles) throws IOException {
+        String[] existingNames = installedSplits == null ? new String[0] : installedSplits;
+        String[] candidateNames = candidateSplits == null ? new String[0] : candidateSplits;
+        if (installedVersion != candidateVersion || !Arrays.equals(existingNames, candidateNames)
+                || installedFiles == null || candidateFiles == null
+                || installedFiles.length != candidateFiles.length
+                || installedFiles.length != existingNames.length + 1) return false;
+        for (int index = 0; index < installedFiles.length; index++) {
+            if (!sameContents(installedFiles[index], candidateFiles[index])) return false;
+        }
+        return true;
+    }
+
+    private static File[] codeFiles(String basePath, String[] splitPaths) {
+        if (basePath == null || basePath.isEmpty()) return null;
+        List<File> result = new ArrayList<>();
+        result.add(new File(basePath));
+        if (splitPaths != null) {
+            for (String splitPath : splitPaths) {
+                if (splitPath == null || splitPath.isEmpty()) return null;
+                result.add(new File(splitPath));
+            }
+        }
+        return result.toArray(new File[0]);
+    }
+
+    private static boolean sameContents(File installed, File candidate) throws IOException {
+        if (installed == null || candidate == null
+                || !Files.isRegularFile(installed.toPath(), LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(candidate.toPath(), LinkOption.NOFOLLOW_LINKS)
+                || Files.size(installed.toPath()) != Files.size(candidate.toPath())) return false;
+        return MessageDigest.isEqual(digest(installed), digest(candidate));
+    }
+
+    private static byte[] digest(File file) throws IOException {
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+        try (FileInputStream input = new FileInputStream(file)) {
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+        }
+        return digest.digest();
+    }
+
+    private static String[] signerKeys(Signature[] signatures) {
+        if (signatures == null) return null;
+        String[] result = new String[signatures.length];
+        for (int index = 0; index < signatures.length; index++) {
+            if (signatures[index] == null) return null;
+            result[index] = signatures[index].toCharsString();
+        }
+        return result;
     }
 
     static long version(String path) throws IOException {

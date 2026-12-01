@@ -14,6 +14,7 @@ import android.app.job.JobWorkItem;
 interface IBActivityThread {
     IBinder getActivityThread();
     void bindApplication();
+    boolean requestExit(String reason);
     void restartJobService(String selfId);
     void dispatchJobStart(in JobRecord record, in JobParameters params);
     void dispatchJobStop(in JobRecord record, in JobParameters params);

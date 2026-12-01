@@ -595,20 +595,22 @@ public class BPackageManager extends CoreServiceManager<IBPackageManagerService>
 
     public List<ApplicationInfo> getInstalledApplications(int flags, int userId) {
         try {
-            return getService().getInstalledApplications(flags, userId);
+            List<ApplicationInfo> result = requireContractService().getInstalledApplications(flags, userId);
+            if (result == null) throw new IllegalStateException("Virtual application list unavailable");
+            return result;
         } catch (RemoteException e) {
-            Slog.e("BPackageManager", "Container operation failed", e);
+            throw new IllegalStateException("Could not read virtual application list", e);
         }
-        return Collections.emptyList();
     }
 
     public List<PackageInfo> getInstalledPackages(int flags, int userId) {
         try {
-            return getService().getInstalledPackages(flags, userId);
+            List<PackageInfo> result = requireContractService().getInstalledPackages(flags, userId);
+            if (result == null) throw new IllegalStateException("Virtual package list unavailable");
+            return result;
         } catch (RemoteException e) {
-            Slog.e("BPackageManager", "Container operation failed", e);
+            throw new IllegalStateException("Could not read virtual package list", e);
         }
-        return Collections.emptyList();
     }
 
     public void clearPackage(String packageName, int userId) {
@@ -692,11 +694,12 @@ public class BPackageManager extends CoreServiceManager<IBPackageManagerService>
     
     public List<InstalledPackage> getInstalledPackagesAsUser(int userId) {
         try {
-            return getService().getInstalledPackagesAsUser(userId);
+            List<InstalledPackage> result = requireContractService().getInstalledPackagesAsUser(userId);
+            if (result == null) throw new IllegalStateException("Virtual installed package list unavailable");
+            return result;
         } catch (RemoteException e) {
-            Slog.e("BPackageManager", "Container operation failed", e);
+            throw new IllegalStateException("Could not read virtual installed package list", e);
         }
-        return Collections.emptyList();
     }
 
     public String[] getPackagesForUid(int uid) {

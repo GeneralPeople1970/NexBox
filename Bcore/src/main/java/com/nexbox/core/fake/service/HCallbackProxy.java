@@ -11,6 +11,7 @@ import android.os.Message;
 
 import androidx.annotation.NonNull;
 
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -73,6 +74,10 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
     public boolean handleMessage(@NonNull Message msg) {
         if (!mBeing.getAndSet(true)) {
             try {
+                if (msg.obj != null && "android.app.ActivityThread$BindServiceData"
+                        .equals(msg.obj.getClass().getName())) {
+                    com.nexbox.core.proxy.GuestServicePublication.onFrameworkBind(msg.obj);
+                }
                 if (msg.what == BRActivityThreadH.get().EXECUTE_TRANSACTION()) {
                     if (handleLaunchActivity(msg.obj)) {
                         getH().sendMessageAtFrontOfQueue(Message.obtain(msg));
@@ -147,10 +152,11 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
         ActivityInfo activityInfo = stubRecord.mActivityInfo;
         if (activityInfo != null) {
             if (BActivityThread.getAppConfig() == null) {
-                NexBoxCore.getBActivityManager().restartProcess(activityInfo.packageName, activityInfo.processName, stubRecord.mUserId);
-                if (GmsCompat.isCorePackage(activityInfo.packageName) && BActivityThread.getAppConfig() == null) {
+                boolean recovered = NexBoxCore.getBActivityManager().recoverActivityProcess(
+                        stubRecord.mActivityRecord, token);
+                if (!recovered || BActivityThread.getAppConfig() == null) {
                     // Leave an inert host proxy activity to finish. Otherwise ProxyActivity
-                    // would immediately relaunch this target while its crash circuit is open.
+                    // would relaunch a rejected/stale target or replay a failed recovery.
                     LaunchActivityItemContext rejected = BRLaunchActivityItem.get(r);
                     rejected._set_mIntent(new Intent().setComponent(intent.getComponent()));
                     return false;
@@ -192,6 +198,10 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 LaunchActivityItemContext launchActivityItemContext = BRLaunchActivityItem.get(r);
                 launchActivityItemContext._set_mIntent(stubRecord.mTarget);
                 launchActivityItemContext._set_mInfo(activityInfo);
+                if (ActivityClientRefreshPolicy.shouldRefresh(
+                        NexBoxCore.get().isGuestProcess(), true)) {
+                    checkActivityClient();
+                }
             } else {
                 Object record = BRActivityThread.get(NexBoxCore.mainThread()).getLaunchingActivity(token);
                 ActivityThreadActivityClientRecordContext clientRecordContext = BRActivityThreadActivityClientRecord.get(record);
@@ -228,13 +238,15 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
     private void checkActivityClient() {
         try {
             Object activityClientController = BRActivityClient.get().getActivityClientController();
-            if (!(activityClientController instanceof Proxy)) {
-                IActivityClientProxy iActivityClientProxy = new IActivityClientProxy(activityClientController);
-                iActivityClientProxy.onlyProxy(true);
-                iActivityClientProxy.injectHook();
+            boolean wrapped = activityClientController != null
+                    && Proxy.isProxyClass(activityClientController.getClass())
+                    && Proxy.getInvocationHandler(activityClientController) instanceof IActivityClientProxy;
+            if (!wrapped) {
+                Object wrappedController = IActivityClientProxy.wrapGuestController(activityClientController);
                 Object instance = BRActivityClient.get().getInstance();
                 Object o = BRActivityClient.get(instance).INTERFACE_SINGLETON();
-                BRActivityClientActivityClientControllerSingleton.get(o)._set_mKnownInstance(iActivityClientProxy.getProxyInvocation());
+                BRActivityClientActivityClientControllerSingleton.get(o)
+                        ._set_mKnownInstance((android.os.IInterface) wrappedController);
             }
         } catch (Throwable t) {
             Slog.e("HCallbackProxy", "Container operation failed", t);

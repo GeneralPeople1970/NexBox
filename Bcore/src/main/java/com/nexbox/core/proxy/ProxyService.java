@@ -18,7 +18,10 @@ public class ProxyService extends Service {
     @Nullable
     @Override
     public IBinder onBind(Intent intent) {
-        return AppServiceDispatcher.get().onBind(intent);
+        IBinder published = com.nexbox.core.app.BActivityThread.getAppConfig() == null
+                ? null : AppServiceDispatcher.get().onBind(intent);
+        GuestServicePublication.record(this, intent, published);
+        return published;
     }
 
     @Override
@@ -29,6 +32,7 @@ public class ProxyService extends Service {
 
     @Override
     public void onDestroy() {
+        GuestServicePublication.clear(this);
         super.onDestroy();
         AppServiceDispatcher.get().onDestroy();
     }

@@ -13,51 +13,47 @@ public final class ExternalActivityGuard {
     private ExternalActivityGuard() {
     }
 
-    private static String key(String packageName, int userId) {
-        return "guard_until_" + userId + "_" + packageName;
+    static String key(String packageName, int userId, long userGeneration) {
+        return ExternalActivityGuardIdentity.preferenceKey(packageName, userId, userGeneration);
     }
 
     private static Context context() {
         return NexBoxCore.getContext();
     }
 
-    public static void markOpenHostActivityLaunch(String packageName, int userId, String targetPackage) {
-        if (packageName == null || packageName.isEmpty()) {
-            return;
-        }
+    public static void markOpenHostActivityLaunch(String packageName, int userId, long userGeneration,
+                                                   String targetPackage) {
+        if (packageName == null || packageName.isEmpty() || userId < 0 || userGeneration <= 0L) return;
         long until = System.currentTimeMillis() + OPEN_HOST_ACTIVITY_GRACE_MS;
         context()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putLong(key(packageName, userId), until)
+                .putLong(key(packageName, userId, userGeneration), until)
                 .apply();
         Slog.d(TAG, "Marked external activity grace for " + packageName + " userId=" + userId
+                + " generation=" + userGeneration
                 + " target=" + targetPackage + " until=" + until);
     }
 
-    public static void clear(String packageName, int userId) {
-        if (packageName == null || packageName.isEmpty()) {
-            return;
-        }
+    public static void clear(String packageName, int userId, long userGeneration) {
+        if (packageName == null || packageName.isEmpty() || userId < 0 || userGeneration <= 0L) return;
         context()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .remove(key(packageName, userId))
+                .remove(key(packageName, userId, userGeneration))
                 .apply();
     }
 
-    public static long getRemainingMs(String packageName, int userId) {
-        if (packageName == null || packageName.isEmpty()) {
-            return 0L;
-        }
+    public static long getRemainingMs(String packageName, int userId, long userGeneration) {
+        if (packageName == null || packageName.isEmpty() || userId < 0 || userGeneration <= 0L) return 0L;
         long until = context()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getLong(key(packageName, userId), 0L);
+                .getLong(key(packageName, userId, userGeneration), 0L);
         long remaining = until - System.currentTimeMillis();
         if (remaining <= 0L && until != 0L) {
-            clear(packageName, userId);
+            clear(packageName, userId, userGeneration);
             return 0L;
         }
-        return remaining;
+        return Math.min(remaining, OPEN_HOST_ACTIVITY_GRACE_MS);
     }
 }

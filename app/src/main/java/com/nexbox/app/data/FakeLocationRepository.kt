@@ -2,6 +2,7 @@ package com.nexbox.app.data
 
 import com.nexbox.app.util.NexLog
 
+import android.os.IBinder
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import com.nexbox.core.entity.location.BLocation
@@ -25,29 +26,39 @@ class FakeLocationRepository internal constructor(
     constructor() : this(BinderFakeLocationBackend(), FakeLocationPrefs.stateStore)
 
     fun moveRocker(userId: Int, generation: Long, packageName: String, angle: Float, distance: Float): Boolean =
-        synchronized(userLock(userId)) {
-            if (userId < 0 || generation <= 0L || packageName.isBlank() ||
-                !angle.isFinite() || !distance.isFinite() || distance !in 0f..2.5f) return@synchronized false
-            val runtime = loadRuntime(userId, generation)
-            val state = rockerState(runtime, packageName)
-            val point = state.point ?: return@synchronized false
-            if (!state.enabled || !state.selected) return@synchronized false
-            val bearing = Math.toRadians(angle.toDouble())
-            val arc = distance / 6371008.8
-            val lat = Math.toRadians(point.first)
-            val lon = Math.toRadians(point.second)
-            val nextLat = kotlin.math.asin(kotlin.math.sin(lat) * kotlin.math.cos(arc) +
-                kotlin.math.cos(lat) * kotlin.math.sin(arc) * kotlin.math.cos(bearing))
-            val nextLon = lon + kotlin.math.atan2(kotlin.math.sin(bearing) * kotlin.math.sin(arc) * kotlin.math.cos(lat),
-                kotlin.math.cos(arc) - kotlin.math.sin(lat) * kotlin.math.sin(nextLat))
-            val latitude = Math.toDegrees(nextLat)
-            val longitude = (Math.toDegrees(nextLon) + 540.0) % 360.0 - 180.0
-            // Rocker motion is a live input stream; stopping its owner would terminate the gesture.
-            updateUser(userId, point = if (state.independent) null else FakeLocationPoint(latitude, longitude),
-                enabled = null, expectedIdentity = generation,
-                appUpdate = if (state.independent) AppLocationUpdate(packageName, FakeLocationPoint(latitude, longitude)) else null,
-                stopAffected = false, prepared = runtime) >= 0
-        }
+        moveRockerMotion(userId, generation, packageName, angle, distance, 0f, 0, null, null)
+
+    internal fun moveRockerMotion(userId: Int, generation: Long, packageName: String, angle: Float,
+        distance: Float, speed: Float, ownerPid: Int, ownerToken: IBinder?, activityToken: IBinder?): Boolean = synchronized(userLock(userId)) {
+        if (userId < 0 || generation <= 0L || packageName.isBlank() || !angle.isFinite() || angle !in 0f..360f ||
+            !distance.isFinite() || distance !in 0f..4f || !speed.isFinite() || speed !in 0f..(50f / 3.6f)) return@synchronized false
+        val runtime = loadRuntime(userId, generation)
+        val state = rockerState(runtime, packageName)
+        val point = runtime.snapshot.locations[packageName]?.point
+            ?: state.point?.let { FakeLocationPoint(it.first, it.second) }
+            ?: return@synchronized false
+        if (!state.enabled || !state.selected) return@synchronized false
+        val bearing = Math.toRadians(angle.toDouble())
+        val arc = distance / 6371008.8
+        val lat = Math.toRadians(point.latitude)
+        val lon = Math.toRadians(point.longitude)
+        val nextLat = kotlin.math.asin(kotlin.math.sin(lat) * kotlin.math.cos(arc) +
+            kotlin.math.cos(lat) * kotlin.math.sin(arc) * kotlin.math.cos(bearing))
+        val nextLon = lon + kotlin.math.atan2(kotlin.math.sin(bearing) * kotlin.math.sin(arc) * kotlin.math.cos(lat),
+            kotlin.math.cos(arc) - kotlin.math.sin(lat) * kotlin.math.sin(nextLat))
+        val next = FakeLocationPoint(Math.toDegrees(nextLat), (Math.toDegrees(nextLon) + 540.0) % 360.0 - 180.0)
+        // Positive-speed ticks publish only a live kernel overlay. The speed-zero stop folds
+        // the last confirmed overlay position into the profile in one preference commit.
+        val persistFinalPosition = speed == 0f
+        updateUser(userId, point = if (state.independent || !persistFinalPosition) null else next,
+            enabled = null, expectedIdentity = generation,
+            appUpdate = if (state.independent) AppLocationUpdate(
+                packageName, if (persistFinalPosition) next else null
+            ) else null,
+            stopAffected = false, prepared = runtime,
+            motion = RockerMotionCommit(packageName, ownerPid, ownerToken, activityToken, speed, angle % 360f),
+            motionPoint = next) >= 0
+    }
 
     /** No labels, Drawables or scope-list scans are part of the rocker input path. */
     fun loadRockerState(userId: Int, packageName: String, createTime: Long): FakeLocationRockerState =
@@ -201,9 +212,11 @@ class FakeLocationRepository internal constructor(
         expectedIdentity: Long? = null,
         appUpdate: AppLocationUpdate? = null,
         stopAffected: Boolean = true,
-        prepared: RuntimeState? = null
+        prepared: RuntimeState? = null,
+        motion: RockerMotionCommit? = null,
+        motionPoint: FakeLocationPoint? = null
     ): Int = synchronized(userLock(userId)) {
-        val operation = NexLog.operation("Location", "applyProfile", "userId=$userId enabled=$enabled")
+        val operation = if (motion == null) NexLog.operation("Location", "applyProfile", "userId=$userId enabled=$enabled") else null
         var identity: Long? = null
         var previousPreference: SavedFakeLocation? = null
         var preferenceAttempted = false
@@ -218,12 +231,13 @@ class FakeLocationRepository internal constructor(
             val runtime = prepared?.snapshot ?: backend.snapshot(userId, identity)
             val packages = runtime.locations.keys.toList()
             val eligible = runtime.eligiblePackages.intersect(runtime.locations.keys)
-            operation.step("enumerated", "generation=$identity packageCount=${packages.size}")
+            operation?.step("enumerated", "generation=$identity packageCount=${packages.size}")
             val previous = prepared?.saved ?: preferences.read(userId, identity)
             previousPreference = previous
             // Preserve existing selections on upgrades. Once first applied/saved, the explicit
             // whitelist does not silently opt newly cloned apps into location simulation.
             check(excludedPackage == null || excludedPackage in eligible) { "Location app is no longer available" }
+            check(motionPoint == null || motionPoint.isValid) { "Invalid live motion point" }
             val selected = (scopePackages ?: previous.scopePackages ?: eligible).intersect(eligible).let {
                 if (excludedPackage == null) it else it - excludedPackage
             }
@@ -267,43 +281,48 @@ class FakeLocationRepository internal constructor(
             // Complete the snapshot before touching any package: a failed enumeration/read is not
             // an empty, successfully disabled profile.
             val targetedPackage = appUpdate?.packageName ?: excludedPackage
-            val affectedPackages = targetedPackage?.let { listOf(it) } ?: packages
+            val affectedPackages = targetedPackage?.let { listOf(it) } ?:
+                if (motion != null) packages.filter { it in eligible && it !in appLocations } else packages
             changedTargets += affectedPackages.filter { it in eligible && effective(previous, it) != effective(nextPreference, it) }
             val desiredStates = linkedMapOf<String, PackageFakeLocation>()
             for (pkg in affectedPackages) {
-                val previous = runtime.locations.getValue(pkg)
-                snapshots[pkg] = previous
+                val previousKernelState = runtime.locations.getValue(pkg)
+                snapshots[pkg] = if (motion?.speed == 0f) effective(previous, pkg) else previousKernelState
                 val location = appLocations[pkg] ?: SavedAppFakeLocation(nextEnabled, nextPoint)
+                val livePoint = if (motionPoint != null
+                    && (pkg == motion?.packageName || pkg !in appLocations)) motionPoint else location.point
                 val desired = if (pkg in selected && location.enabled) {
-                    check(location.point?.isValid == true) { "No valid simulation location" }
-                    PackageFakeLocation(BLocationManager.OWN_MODE, location.point)
-                } else previous.copy(pattern = BLocationManager.CLOSE_MODE)
+                    check(livePoint?.isValid == true) { "No valid simulation location" }
+                    PackageFakeLocation(BLocationManager.OWN_MODE, livePoint)
+                } else previousKernelState.copy(pattern = BLocationManager.CLOSE_MODE)
                 // Include every changed target before dispatch: Binder can die after committing.
-                if (desired != previous) {
+                if (desired != previousKernelState || motion != null && desired.pattern == BLocationManager.OWN_MODE) {
                     touched += pkg
                     desiredStates[pkg] = desired
                 }
             }
-            check(backend.writeBatch(userId, identity, desiredStates) == desiredStates) { "Location batch was not confirmed" }
-            operation.step("batchConfirmed", "generation=$identity packageCount=${desiredStates.size} changedCount=${touched.size}")
+            val receipt = if (motion == null) backend.writeBatch(userId, identity, desiredStates)
+                else backend.writeMotion(userId, identity, desiredStates, motion)
+            check(receipt == desiredStates) { "Location batch was not confirmed" }
+            operation?.step("batchConfirmed", "generation=$identity packageCount=${desiredStates.size} changedCount=${touched.size}")
             check(backend.userIdentity(userId) == identity) { "Location user changed" }
             if (targetedPackage != null && targetedPackage !in desiredStates) {
                 // A same-coordinate edit can still save a new independent override. It must
                 // revalidate that one target without rewriting its other raw location fields.
                 check(backend.isEligiblePackage(userId, identity, targetedPackage)) { "Location app is no longer available" }
             }
-            if (nextPreference != previous) {
+            if (nextPreference != previous && (motion == null || motion.speed == 0f)) {
                 preferenceAttempted = true
                 check(preferences.save(userId, identity, nextPreference)) { "Could not save location preferences" }
             }
             check(backend.userIdentity(userId) == identity) { "Location user changed" }
             val applied = selected.count { pkg -> appLocations[pkg]?.enabled ?: nextEnabled }
-            operation.step("saved", "generation=$identity confirmedPackages=${affectedPackages.size} appliedPackages=$applied")
+            operation?.step("saved", "generation=$identity confirmedPackages=${affectedPackages.size} appliedPackages=$applied")
             applied
         } catch (failure: Exception) {
             var cancellation = failure as? CancellationException
             var rollbackFailures = 0
-            operation.step("rollbackStart", "generation=$identity touchedPackages=${touched.size} reason=${failure.javaClass.simpleName}")
+            operation?.step("rollbackStart", "generation=$identity touchedPackages=${touched.size} reason=${failure.javaClass.simpleName}")
             if (identity != null) {
                 if (touched.isNotEmpty()) {
                     val restore = touched.asReversed().associateWith { snapshots.getValue(it) }
@@ -314,7 +333,7 @@ class FakeLocationRepository internal constructor(
                         if (cancellation == null) cancellation = cancelled
                     } catch (error: Exception) {
                         rollbackFailures++
-                        NexLog.w("Location", error) { "op=${operation.id} action=rollbackBatch userId=$userId generation=$identity" }
+                        NexLog.w("Location", error) { "op=${operation?.id} action=rollbackBatch userId=$userId generation=$identity" }
                         // A removed package can reject the batch. Preserve the old best-effort
                         // recovery of the other targets without bypassing their generation check.
                         for ((pkg, state) in restore) {
@@ -322,7 +341,7 @@ class FakeLocationRepository internal constructor(
                             catch (cancelled: CancellationException) { if (cancellation == null) cancellation = cancelled }
                             catch (restoreError: Exception) {
                                 rollbackFailures++
-                                NexLog.w("Location", restoreError) { "op=${operation.id} action=rollback package=$pkg userId=$userId generation=$identity" }
+                                NexLog.w("Location", restoreError) { "op=${operation?.id} action=rollback package=$pkg userId=$userId generation=$identity" }
                             }
                         }
                     }
@@ -331,18 +350,18 @@ class FakeLocationRepository internal constructor(
                     try {
                         if (!preferences.save(userId, identity, previousPreference)) {
                             rollbackFailures++
-                            NexLog.w("Location") { "op=${operation.id} action=rollbackPreferences userId=$userId generation=$identity success=false" }
+                            NexLog.w("Location") { "op=${operation?.id} action=rollbackPreferences userId=$userId generation=$identity success=false" }
                         }
                     } catch (cancelled: CancellationException) {
                         if (cancellation == null) cancellation = cancelled
                     } catch (error: Exception) {
                         rollbackFailures++
-                        NexLog.w("Location", error) { "op=${operation.id} action=rollbackPreferences userId=$userId generation=$identity" }
+                        NexLog.w("Location", error) { "op=${operation?.id} action=rollbackPreferences userId=$userId generation=$identity" }
                         // Generation-scoped keys cannot overwrite the new profile's preferences.
                     }
                 }
             }
-            operation.fail(failure, "generation=$identity touchedPackages=${touched.size} rollbackFailures=$rollbackFailures")
+            operation?.fail(failure, "generation=$identity touchedPackages=${touched.size} rollbackFailures=$rollbackFailures")
             cancellation?.let { throw it }
             return@synchronized -1
         }
@@ -350,11 +369,11 @@ class FakeLocationRepository internal constructor(
         if (stopAffected && changedTargets.isNotEmpty()) {
             try { backend.stopPackages(userId, checkNotNull(identity), changedTargets) }
             catch (failure: Exception) {
-                operation.fail(failure, "generation=$identity configurationSaved=true stopFailed=true")
+                operation?.fail(failure, "generation=$identity configurationSaved=true stopFailed=true")
                 throw failure
             }
         }
-        operation.finish(detail = "generation=$identity appliedPackages=$applied changedPackages=${changedTargets.size} stopAffected=$stopAffected")
+        operation?.finish(detail = "generation=$identity appliedPackages=$applied changedPackages=${changedTargets.size} stopAffected=$stopAffected")
         applied
     }
 
@@ -399,14 +418,21 @@ data class FakeLocationRockerState(
     val selected: Boolean,
     val independent: Boolean,
     val enabled: Boolean,
-    val point: Pair<Double, Double>?
-)
+    val point: Pair<Double, Double>?,
+    val rockerEnabled: Boolean = true,
+    val rockerVersion: String = ""
+) {
+    val effectiveEnabled: Boolean get() = rockerEnabled && enabled && selected && point != null
+}
 
 internal data class FakeLocationPoint(val latitude: Double, val longitude: Double) {
     val isValid: Boolean
         get() = latitude.isFinite() && longitude.isFinite() &&
             latitude in -90.0..90.0 && longitude in -180.0..180.0
 }
+
+internal data class RockerMotionCommit(val packageName: String, val ownerPid: Int, val ownerToken: IBinder?,
+    val activityToken: IBinder?, val speed: Float, val bearing: Float)
 
 internal data class PackageFakeLocation(val pattern: Int, val point: FakeLocationPoint?)
 
@@ -438,6 +464,8 @@ internal interface FakeLocationBackend {
         states.forEach { (pkg, state) -> if (read(userId, pkg) != state) write(userId, createTime, pkg, state) }
         return states.keys.associateWith { read(userId, it) }
     }
+    fun writeMotion(userId: Int, createTime: Long, states: Map<String, PackageFakeLocation>, motion: RockerMotionCommit): Map<String, PackageFakeLocation> =
+        throw UnsupportedOperationException("Live motion is unavailable")
     fun stopPackages(userId: Int, createTime: Long, packages: Set<String>)
 }
 
@@ -468,6 +496,17 @@ private class BinderFakeLocationBackend : FakeLocationBackend {
         return locationStates(checkNotNull(BLocationManager.get().setLocationStates(userId, createTime, updates)) {
             "Location batch receipt unavailable"
         })
+    }
+
+    override fun writeMotion(userId: Int, createTime: Long, states: Map<String, PackageFakeLocation>,
+        motion: RockerMotionCommit): Map<String, PackageFakeLocation> {
+        val updates = states.map { (pkg, state) -> BLocationState(pkg, state.pattern,
+            state.point?.let { BLocation(it.latitude, it.longitude) }, false) }
+        locationService().applyRockerMotion(userId, createTime, motion.packageName, motion.ownerPid, motion.ownerToken,
+            motion.activityToken, updates, motion.speed, motion.bearing)
+        // The kernel call returns only after its generation check, batch commit and final stop
+        // persistence complete. Avoid a second read that could fail after a successful commit.
+        return states
     }
 
     override fun isEligiblePackage(userId: Int, createTime: Long, packageName: String): Boolean {

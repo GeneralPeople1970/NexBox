@@ -542,7 +542,8 @@ public final class DeviceSpoofManager {
     public static DeviceSpoofProfile editProfile(int userId, DeviceSpoofProfile base,
             String manufacturer, String model, String androidId) {
         DeviceSpoofProfile build = base;
-        if (!base.manufacturer.equals(manufacturer.trim()) || !base.model.equals(model.trim())) {
+        if (!base.manufacturer.trim().equals(manufacturer.trim())
+                || !base.model.trim().equals(model.trim())) {
             build = buildCustomProfile(userId, manufacturer, model, androidId, base);
         }
         return new DeviceSpoofProfile(build.manufacturer, build.brand, build.model, build.device,

@@ -8,8 +8,11 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.nexbox.core.utils.MethodParameterUtils;
 
@@ -17,9 +20,12 @@ import com.nexbox.core.utils.MethodParameterUtils;
 public abstract class ClassInvocationStub implements InvocationHandler, IInjectHook {
     public static final String TAG = ClassInvocationStub.class.getSimpleName();
 
-    private final Map<String, MethodHook> mMethodHookMap = new HashMap<>();
-    private Object mBase;
-    private Object mProxyInvocation;
+    private final Map<String, MethodHook> mMethodHookMap = new ConcurrentHashMap<>();
+    private volatile String mInjectionState = "registered";
+    private int mBindingFailures;
+    private final AtomicLong mNextDelegateWarning = new AtomicLong();
+    private volatile Object mBase;
+    private volatile Object mProxyInvocation;
     private boolean onlyProxy;
 
     protected abstract Object getWho();
@@ -38,35 +44,68 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
         return mBase;
     }
 
+    protected final void replaceBaseInvocation(Object base) {
+        if (base == null) throw new IllegalArgumentException("Base invocation is required");
+        mBase = base;
+    }
+
     protected void onlyProxy(boolean o) {
         onlyProxy = o;
     }
 
     @Override
     public void injectHook() {
-        mBase = getWho();
-        
-        if (mBase == null) {
-            return;
-        }
-        mProxyInvocation = Proxy.newProxyInstance(mBase.getClass().getClassLoader(), MethodParameterUtils.getAllInterface(mBase.getClass()), this);
-        if (!onlyProxy) {
-            inject(mBase, mProxyInvocation);
-        }
-
-        onBindMethod();
-        Class<?>[] declaredClasses = this.getClass().getDeclaredClasses();
-        for (Class<?> declaredClass : declaredClasses) {
-            initAnnotation(declaredClass);
-        }
-        ScanClass scanClass = this.getClass().getAnnotation(ScanClass.class);
-        if (scanClass != null) {
-            for (Class<?> aClass : scanClass.value()) {
-                for (Class<?> declaredClass : aClass.getDeclaredClasses()) {
-                    initAnnotation(declaredClass);
+        mInjectionState = "resolving";
+        mBindingFailures = 0;
+        try {
+            mBase = getWho();
+            if (mBase == null) {
+                mInjectionState = "unavailable";
+                return;
+            }
+            mProxyInvocation = Proxy.newProxyInstance(mBase.getClass().getClassLoader(),
+                    MethodParameterUtils.getAllInterface(mBase.getClass()), this);
+            onBindMethod();
+            for (Class<?> declaredClass : getClass().getDeclaredClasses()) {
+                initAnnotation(declaredClass);
+            }
+            ScanClass scanClass = getClass().getAnnotation(ScanClass.class);
+            if (scanClass != null) {
+                for (Class<?> aClass : scanClass.value()) {
+                    for (Class<?> declaredClass : aClass.getDeclaredClasses()) {
+                        initAnnotation(declaredClass);
+                    }
                 }
             }
+            // Bind handlers before the proxy becomes visible through framework caches.
+            if (!onlyProxy) inject(mBase, mProxyInvocation);
+            mInjectionState = mBindingFailures == 0 ? (onlyProxy ? "proxy_only" : "injected") : "partial";
+        } catch (RuntimeException | LinkageError failure) {
+            mInjectionState = "failed";
+            throw failure;
         }
+    }
+
+    public final String getInjectionState() { return mInjectionState; }
+    public final int getRegisteredMethodCount() { return mMethodHookMap.size(); }
+    protected final boolean hasRegisteredMethodHook(String methodName) {
+        return methodName != null && mMethodHookMap.containsKey(methodName);
+    }
+    protected final Set<String> getRegisteredMethodHookNames() {
+        return new HashSet<>(mMethodHookMap.keySet());
+    }
+    protected final Set<String> getBaseMethodNames() {
+        Object base = mBase;
+        if (base == null) return java.util.Collections.emptySet();
+        Set<String> names = new HashSet<>();
+        for (Method method : base.getClass().getMethods()) names.add(method.getName());
+        for (Class<?> interfaceClass : MethodParameterUtils.getAllInterface(base.getClass())) {
+            for (Method method : interfaceClass.getMethods()) names.add(method.getName());
+        }
+        return names;
+    }
+    public final boolean hasInstalledProxy() {
+        return mBase != null && mProxyInvocation != null && "injected".equals(mInjectionState);
     }
 
     private static MethodHook instantiateMethodHook(Class<?> clazz) throws Throwable {
@@ -89,6 +128,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 try {
                     addMethodHook(name, instantiateMethodHook(clazz));
                 } catch (Throwable t) {
+                    mBindingFailures++;
                     Slog.e("ClassInvocationStub", "Container operation failed", t);
                 }
             }
@@ -100,6 +140,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
                 try {
                     addMethodHook(name, instantiateMethodHook(clazz));
                 } catch (Throwable t) {
+                    mBindingFailures++;
                     Slog.e("ClassInvocationStub", "Container operation failed", t);
                 }
             }
@@ -132,6 +173,7 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             try {
                 return method.invoke(mBase, args);
             } catch (InvocationTargetException e) {
+                if (e.getCause() instanceof SecurityException) logDelegateDenied(method);
                 throw e.getCause() == null ? e : e.getCause();
             }
         }
@@ -149,5 +191,15 @@ public abstract class ClassInvocationStub implements InvocationHandler, IInjectH
             // exception type as the direct path without replaying a possibly committed call.
             throw failure.getCause() == null ? failure : failure.getCause();
         }
+    }
+
+    private void logDelegateDenied(Method method) {
+        try {
+            long now = android.os.SystemClock.elapsedRealtime();
+            long next = mNextDelegateWarning.get();
+            if (now < next || !mNextDelegateWarning.compareAndSet(next, now + 5000)) return;
+            Slog.w("HookContract", "action=delegate hook=" + getClass().getSimpleName()
+                    + " method=" + method.getName() + " stage=denied reason=SecurityException mapped=false");
+        } catch (Throwable ignored) { /* Preserve the platform denial. */ }
     }
 }

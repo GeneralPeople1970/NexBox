@@ -83,6 +83,22 @@ used for the historical prebuilt Dobby archives. No build or binary replacement 
 Android's log/android/z platform libraries are system links in the native CMake
 targets, not separately vendored copies of their implementations.
 
+AOSP coarse-location fudger algorithm
+Project: https://android.googlesource.com/platform/frameworks/base
+Upstream file: services/core/java/com/android/server/location/fudger/LocationFudger.java
+Android 12 source snapshot:
+https://github.com/aosp-mirror/platform_frameworks_base/blob/c53e71dc397de7486c9a8899f71598c3c3a18d44/services/core/java/com/android/server/location/fudger/LocationFudger.java
+Android 16 source snapshot:
+https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/services/core/java/com/android/server/location/fudger/LocationFudger.java
+Android 12 accuracy source:
+https://github.com/aosp-mirror/platform_frameworks_base/blob/c53e71dc397de7486c9a8899f71598c3c3a18d44/services/core/java/com/android/server/location/injector/SystemSettingsHelper.java
+Android 16 accuracy source:
+https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/services/core/java/com/android/server/location/injector/SystemSettingsHelper.java
+Both snapshots use a 2000-meter default coarse accuracy. NexBox uses that fixed AOSP fallback and adapts the legacy random-offset,
+slow-drift and grid-snap algorithm for simulated guest locations. System-server integration,
+LocationFudgerCache and LocationResult handling are not included. The adapted source retains its
+Apache-2.0 header in VirtualLocationFudger.java.
+
 Reflection and OEM protocol references
 BlackReflection, FreeReflection, AndroidHiddenApiBypass and Android_CN_OAID are
 described in app assets licenses/SOURCES.txt. The OAID protocol reference supplies

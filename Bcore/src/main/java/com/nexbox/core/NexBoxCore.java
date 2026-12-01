@@ -9,6 +9,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.ContentProviderClient;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -73,9 +74,9 @@ import com.nexbox.core.utils.BzFileUtils;
 import com.nexbox.core.utils.NexBoxIpcKeys;
 import com.nexbox.core.utils.ShellUtils;
 import com.nexbox.core.utils.Slog;
+import com.nexbox.core.utils.ProcessLifecycleLog;
 import com.nexbox.core.utils.compat.BundleCompat;
 
-import com.nexbox.core.utils.provider.ProviderCall;
 import com.nexbox.core.utils.CrashMonitor;
 import com.nexbox.core.utils.StoragePermissionHelper;
 
@@ -111,6 +112,9 @@ public class NexBoxCore extends ClientConfiguration {
     }
     private ProcessType mProcessType;
     private final Map<String, ServiceConnection<IBinder>> mServices = new ConcurrentHashMap<>();
+    private final Object mCoreProviderLock = new Object();
+    private ContentProviderClient mCoreProviderClient;
+    private final java.util.Set<IBinder> mCoreProviderEndpoints = new java.util.HashSet<>();
     private final ThreadPoolExecutor mServiceExecutor = new ThreadPoolExecutor(
             0, 1, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32),
             task -> new Thread(task, "NexBox-ServiceConnection"));
@@ -279,12 +283,7 @@ public class NexBoxCore extends ClientConfiguration {
                         try {
                             // The server must not acquire its own provider during Application startup.
                             if (isServerProcess()) return ServiceManager.getService(serviceName);
-                            Bundle request = new Bundle();
-                            request.putString(NexBoxIpcKeys.SYSTEM_SERVICE_NAME, serviceName);
-                            Bundle response = ProviderCall.call(ProxyManifest.getBindProvider(),
-                                    getContext(), "VM", null, request, 0);
-                            IBinder binder = response == null ? null
-                                    : BundleCompat.getBinder(response, NexBoxIpcKeys.SYSTEM_SERVICE_BINDER);
+                            IBinder binder = connectCoreService(serviceName);
                             if (binder == null) Slog.w(TAG, "Service unavailable: " + serviceName);
                             return binder;
                         } catch (Exception failure) {
@@ -295,16 +294,91 @@ public class NexBoxCore extends ClientConfiguration {
 
                     @Override
                     public boolean isAlive(IBinder binder) {
-                        return binder.isBinderAlive();
+                        boolean alive = binder.isBinderAlive();
+                        if (!alive) releaseCoreProvider(binder);
+                        return alive;
                     }
 
                     @Override
                     public AutoCloseable observeDeath(IBinder binder, Runnable onDeath) throws Exception {
-                        IBinder.DeathRecipient recipient = onDeath::run;
-                        binder.linkToDeath(recipient, 0);
+                        IBinder.DeathRecipient recipient = () -> {
+                            try {
+                                ProcessLifecycleLog.self("binderDeathObserved", "core_service_binder_died",
+                                        "target=core service=" + serviceName + " processDeath=unknown");
+                            } finally {
+                                releaseCoreProvider(binder);
+                                onDeath.run();
+                            }
+                        };
+                        try {
+                            binder.linkToDeath(recipient, 0);
+                        } catch (android.os.RemoteException failure) {
+                            releaseCoreProvider(binder);
+                            throw failure;
+                        }
                         return () -> binder.unlinkToDeath(recipient, 0);
                     }
                 }, mServiceReadiness::invalidate, System::nanoTime, SERVICE_RETRY_DELAY_MS));
+    }
+
+    private IBinder connectCoreService(String serviceName) throws android.os.RemoteException {
+        if (!ServiceManager.isSupportedServiceName(serviceName)) {
+            throw new IllegalArgumentException("Unsupported NexBox core service");
+        }
+        synchronized (mCoreProviderLock) {
+            // Cached service Binders must retain the AMS dependency that supplied them.
+            // Unstable still participates in OOM/freezer propagation, but does not make
+            // system_server kill the host when the core provider dies.
+            if (mCoreProviderClient == null) {
+                mCoreProviderClient = getContext().getContentResolver()
+                        .acquireUnstableContentProviderClient(ProxyManifest.getBindProvider());
+                if (mCoreProviderClient == null) return null;
+                Slog.iLazy("CoreConnection", () -> "action=providerLease stage=acquired lifetime=process unstable=true");
+            }
+            try {
+                Bundle request = new Bundle();
+                request.putString(NexBoxIpcKeys.SYSTEM_SERVICE_NAME, serviceName);
+                String authority = ProxyManifest.getBindProvider();
+                CoreServiceRequestPermit.Scope permit =
+                        CoreServiceRequestPermit.enter(authority, authority, serviceName);
+                Bundle response;
+                try {
+                    response = mCoreProviderClient.call("VM", null, request);
+                } finally {
+                    permit.close();
+                }
+                IBinder binder = response == null ? null
+                        : BundleCompat.getBinder(response, NexBoxIpcKeys.SYSTEM_SERVICE_BINDER);
+                if (binder != null && binder.isBinderAlive()) mCoreProviderEndpoints.add(binder);
+                else if (mCoreProviderEndpoints.isEmpty()) releaseCoreProviderLocked();
+                return binder;
+            } catch (android.os.RemoteException | RuntimeException failure) {
+                // A failed lookup must not drop the dependency of other live cached endpoints.
+                if (mCoreProviderEndpoints.isEmpty()) releaseCoreProviderLocked();
+                throw failure;
+            }
+        }
+    }
+
+    private void releaseCoreProvider(IBinder expectedEndpoint) {
+        synchronized (mCoreProviderLock) {
+            // A delayed death from an older core must not release a replacement lease.
+            if (mCoreProviderEndpoints.contains(expectedEndpoint)) releaseCoreProviderLocked();
+        }
+    }
+
+    private void releaseCoreProviderLocked() {
+        ContentProviderClient previous = mCoreProviderClient;
+        mCoreProviderClient = null;
+        mCoreProviderEndpoints.clear();
+        if (previous != null) {
+            try { previous.close(); }
+            catch (RuntimeException failure) {
+                Slog.w("CoreConnection", "action=providerLease stage=releaseFailed exceptionType="
+                        + failure.getClass().getSimpleName());
+            }
+            Slog.iLazy("CoreConnection", () -> "action=providerLease stage=released");
+        }
     }
 
     private CompletableFuture<Boolean> requestRequiredServices() {
@@ -1091,51 +1165,15 @@ public class NexBoxCore extends ClientConfiguration {
     
     private void initVpnService() {
         try {
-            
-            if (mClientConfiguration == null || !mClientConfiguration.isUseVpnNetwork()) {
-                Slog.d(TAG, "VPN network mode disabled, using normal network");
-                return;
+            Intent stopIntent = new Intent(getContext(), com.nexbox.core.proxy.ProxyVpnService.class);
+            boolean stopped = getContext().stopService(stopIntent);
+            if (mClientConfiguration != null && mClientConfiguration.isUseVpnNetwork()) {
+                Slog.w(TAG, "VPN network mode is unavailable without packet forwarding; using the normal network");
+            } else if (stopped) {
+                Slog.i(TAG, "Stopped the legacy standalone VPN service");
             }
-
-            // Safety: the current ProxyVpnService implementation does not implement packet
-            // forwarding (TUN read/write + TCP/UDP handling). On modern Android (including API 36),
-            // establishing a VPN with a default route will black-hole the app’s traffic.
-            // Until a real tunnel implementation exists, skip starting the VPN to preserve
-            // normal internet connectivity.
-            if (Build.VERSION.SDK_INT >= 34) {
-                Slog.w(TAG, "VPN network mode requested but disabled on this Android version (stub VPN would break connectivity). Falling back to normal network.");
-                try {
-                    // Best-effort: stop any previously started instance after upgrade.
-                    Intent stopIntent = new Intent(getContext(), com.nexbox.core.proxy.ProxyVpnService.class);
-                    getContext().stopService(stopIntent);
-                } catch (Throwable ignored) {
-                }
-                return;
-            }
-            
-            
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        
-                        Intent vpnIntent = new Intent(getContext(), com.nexbox.core.proxy.ProxyVpnService.class);
-                        vpnIntent.setAction("android.net.VpnService");
-                        
-                        getContext().startForegroundService(vpnIntent);
-                        
-                        Slog.d(TAG, "VPN service started successfully for internet access");
-                    } catch (Exception e) {
-                        Slog.w(TAG, "Failed to start VPN service: " + e.getMessage(), e);
-                        
-                        
-                    }
-                }
-            }, "VPNServiceInit").start();
-            
         } catch (Exception e) {
-            Slog.w(TAG, "Failed to initialize VPN service: " + e.getMessage(), e);
-            
+            Slog.w(TAG, "Failed to stop the unsupported standalone VPN service: " + e.getMessage(), e);
         }
     }
     

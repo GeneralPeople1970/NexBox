@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="location_get_current">获取当前位置</string>
     <string name="location_current">当前位置</string>
     <string name="location_cached">上次位置</string>
     <string name="location_default">默认位置</string>
     <string name="location_approximate">大致位置</string>
     <string name="location_saved">已保存位置</string>
     <string name="location_locating">正在定位</string>
+    <string name="location_permission_required">未授予位置权限，无法获取当前位置</string>
     <string name="location_favorites">收藏</string>
     <string name="location_favorites_empty">暂无收藏</string>
     <string name="location_favorites_load_failed">收藏加载失败</string>
@@ -20,4 +22,22 @@
     <string name="location_favorite_save_failed">保存失败，请重试</string>
     <string name="location_save">保存</string>
     <string name="location_retry">重试</string>
+    <string name="location_joystick_save_failed">摇杆设置未能完成，请重试</string>
+    <string name="rocker_enable">启用定位摇杆</string>
+    <string name="rocker_movement_speed">移动速度</string>
+    <string name="rocker_walk">步行 · 5 km/h</string>
+    <string name="rocker_run">跑步 · 10 km/h</string>
+    <string name="rocker_cycle">骑行 · 20 km/h</string>
+    <string name="rocker_custom_speed">自定义速度 · %1$.1f km/h</string>
+    <string name="rocker_auto_lock">满幅停留自动锁定</string>
+    <string name="rocker_lock_seconds">%1$d 秒</string>
+    <string name="rocker_appearance">外观</string>
+    <string name="rocker_size">大小 · %1$d dp</string>
+    <string name="rocker_opacity">透明度 · %1$d%%</string>
+    <string name="rocker_reset_position">恢复摇杆默认位置</string>
+    <string name="rocker_drag_base">拖动底座</string>
+    <string name="rocker_speed_value">%1$.1f km/h</string>
+    <string name="rocker_stop">停止 / 解锁</string>
+    <string name="rocker_idle">静止</string>
+    <string name="rocker_adjust_speed">调速</string>
 </resources>

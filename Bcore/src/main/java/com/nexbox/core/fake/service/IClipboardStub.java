@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Parcel;
+import android.os.RemoteException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -106,18 +108,90 @@ public final class IClipboardStub extends BinderInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        // Keep a real, parcelable Binder identity; the Java cache adapter is not an OS Binder.
-        if ("asBinder".equals(method.getName())) return mPlatformBinder;
-        if (!NexBoxCore.get().isGuestProcess() || BActivityThread.getAppConfig() == null
-                || method.getDeclaringClass() == Object.class) return invokePlatform(method, args);
-        // Keep Android's clipboard data, listener delivery, focus checks and permission
-        // failures. No empty-clipboard fallback or swallowed SecurityException.
+        if ("asBinder".equals(method.getName())) {
+            return ClipboardCallPolicy.exposeGuestWrapper(NexBoxCore.get().isGuestProcess())
+                    ? this : mPlatformBinder;
+        }
+        if (!NexBoxCore.get().isGuestProcess() || method.getDeclaringClass() == Object.class) {
+            return invokePlatform(method, args);
+        }
+        if (!ClipboardCallPolicy.isClipboardServiceDescriptor(
+                method.getDeclaringClass().getName())) {
+            ServiceContractDiagnostics.record("Clipboard", method.getName(), "rejected",
+                    "unsupported_service_descriptor");
+            throw new UnsupportedOperationException("Unsupported guest clipboard service descriptor");
+        }
+        if (BActivityThread.getAppConfig() == null) {
+            throw new SecurityException("A bound guest clipboard identity is required");
+        }
+        if (!"removePrimaryClipChangedListener".equals(method.getName())) {
+            try {
+                VirtualUserQueries.current();
+            } catch (Exception failure) {
+                ServiceContractDiagnostics.record("Clipboard", method.getName(), "rejected",
+                        "guest_generation_unavailable");
+                throw new SecurityException("Clipboard guest generation is unavailable");
+            }
+        }
         Object[] mapped = args == null ? null : args.clone();
         boolean identityMapped = ClipboardCallPolicy.rewrite(method, mapped,
-                NexBoxCore.getHostPkg(), NexBoxCore.getHostUserId());
+                NexBoxCore.getHostPkg(), BActivityThread.getUserId(), NexBoxCore.getHostUserId());
+        if (!ClipboardCallPolicy.isSupportedGuestCall(method, identityMapped)) {
+            throw new UnsupportedOperationException("Unsupported guest clipboard call: "
+                    + TextInputDiagnostics.signature(method));
+        }
+        if (ClipboardCallPolicy.requiresVirtualClipboardBackend(method)) {
+            ServiceContractDiagnostics.record("Clipboard", method.getName(), "rejected",
+                    "guest_virtual_clipboard_backend_unavailable");
+            throw new SecurityException(
+                    "Guest clipboard access requires a virtual clipboard backend");
+        }
+        IInterface listener = null;
+        boolean addingListener = "addPrimaryClipChangedListener".equals(method.getName());
+        boolean removingListener = "removePrimaryClipChangedListener".equals(method.getName());
+        if (addingListener || removingListener) {
+            if (mapped == null || mapped.length == 0 || !(mapped[0] instanceof IInterface)) {
+                throw new IllegalArgumentException("Clipboard listener is unavailable");
+            }
+            listener = (IInterface) mapped[0];
+        }
         String contract = Slog.isLoggable(TextInputDiagnostics.TAG, android.util.Log.ERROR)
                 ? "signature=" + TextInputDiagnostics.signature(method)
                         + " identity=" + (identityMapped ? "HOST" : "UNCHANGED") : "";
+        if (listener != null) {
+            return invokeGuestListenerCall(method, mapped, contract, listener,
+                    addingListener, removingListener);
+        }
+        return invokeGuestCallThrough(method, mapped, contract);
+    }
+
+    private Object invokeGuestListenerCall(Method method, Object[] mapped, String contract,
+            IInterface listener, boolean addingListener, boolean removingListener) throws Throwable {
+        synchronized (listener.asBinder()) {
+            if (removingListener
+                    && !ClipboardCallPolicy.mayRemoveClipboardListener(
+                    ClipboardListenerRelay.isLocalListener(listener),
+                    ClipboardListenerRelay.hasOwnerRegistration(listener))) {
+                ServiceContractDiagnostics.record("Clipboard", method.getName(), "rejected",
+                        "guest_clipboard_listener_not_owned");
+                return null;
+            }
+            mapped[0] = addingListener
+                    ? ClipboardListenerRelay.wrap(listener)
+                    : ClipboardListenerRelay.forRemoval(listener);
+            try {
+                Object result = invokeGuestCallThrough(method, mapped, contract);
+                if (addingListener) ClipboardListenerRelay.registrationSucceeded(listener);
+                if (removingListener) ClipboardListenerRelay.registrationRemoved(listener);
+                return result;
+            } catch (Throwable failure) {
+                if (addingListener) ClipboardListenerRelay.registrationFailed(listener);
+                throw failure;
+            }
+        }
+    }
+
+    private Object invokeGuestCallThrough(Method method, Object[] mapped, String contract) throws Throwable {
         return TextInputDiagnostics.call(Component.CLIPBOARD, method.getName(), contract, () -> {
             long identity = Binder.clearCallingIdentity();
             try {
@@ -134,5 +208,15 @@ public final class IClipboardStub extends BinderInvocationStub {
         } catch (InvocationTargetException failure) {
             throw failure.getCause() == null ? failure : failure.getCause();
         }
+    }
+
+    @Override
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (ClipboardCallPolicy.rejectRawTransact(NexBoxCore.get().isGuestProcess())) {
+            ServiceContractDiagnostics.record("Clipboard", "transact", "rejected",
+                    "guest_raw_ipc_unsupported");
+            throw new SecurityException("Raw guest Clipboard transactions are unsupported");
+        }
+        return super.transact(code, data, reply, flags);
     }
 }

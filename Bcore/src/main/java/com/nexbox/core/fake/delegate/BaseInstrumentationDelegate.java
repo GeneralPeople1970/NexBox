@@ -237,6 +237,7 @@ public class BaseInstrumentationDelegate extends Instrumentation {
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
+        com.nexbox.core.fake.service.ScreenCaptureObserverContract.activityCreated(activity);
         mBaseInstrumentation.callActivityOnCreate(activity, icicle);
         for (AppLifecycleCallback appLifecycleCallback : NexBoxCore.get().getAppLifecycleCallbacks()) {
             appLifecycleCallback.onActivityCreated(activity, icicle);
@@ -245,6 +246,7 @@ public class BaseInstrumentationDelegate extends Instrumentation {
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
+        com.nexbox.core.fake.service.ScreenCaptureObserverContract.activityCreated(activity);
         mBaseInstrumentation.callActivityOnCreate(activity, icicle, persistentState);
         for (AppLifecycleCallback appLifecycleCallback : NexBoxCore.get().getAppLifecycleCallbacks()) {
             appLifecycleCallback.onActivityCreated(activity, icicle);
@@ -253,9 +255,13 @@ public class BaseInstrumentationDelegate extends Instrumentation {
 
     @Override
     public void callActivityOnDestroy(Activity activity) {
-        mBaseInstrumentation.callActivityOnDestroy(activity);
-        for (AppLifecycleCallback appLifecycleCallback : NexBoxCore.get().getAppLifecycleCallbacks()) {
-            appLifecycleCallback.onActivityDestroyed(activity);
+        try {
+            mBaseInstrumentation.callActivityOnDestroy(activity);
+            for (AppLifecycleCallback appLifecycleCallback : NexBoxCore.get().getAppLifecycleCallbacks()) {
+                appLifecycleCallback.onActivityDestroyed(activity);
+            }
+        } finally {
+            com.nexbox.core.fake.service.ScreenCaptureObserverContract.activityDestroyed(activity);
         }
     }
 

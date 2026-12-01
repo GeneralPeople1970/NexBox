@@ -34,6 +34,7 @@ data class ApkCloneImportState(
     val failures: List<ApkCloneImportFailure> = emptyList(),
     val target: CloneTarget? = null,
     val importing: Boolean = false,
+    val awaitingTargetConfirmation: Boolean = false,
     val pendingPackageName: String? = null,
     val completed: Boolean = false
 ) {
@@ -83,10 +84,14 @@ class ApkCloneImportViewModel internal constructor(
     private var sources = emptyList<String>()
     private var pendingSource: CloneInstallSource? = null
 
-    /** Called on the main thread; only an explicitly new Intent can replace a completed batch. */
+    /** Called on the main thread; only a new Intent can replace a completed or unconfirmed batch. */
     fun start(sources: List<String>, selectedTarget: CloneTarget?, replace: Boolean = false): Boolean {
-        if (mutableState.value.total > 0 && !replace) return true
-        if (mutableState.value.busy || sources.isEmpty()) return false
+        val previous = mutableState.value
+        if (previous.total > 0 && !replace) return true
+        if (previous.busy || sources.isEmpty()) return false
+        if (replace && previous.awaitingTargetConfirmation) {
+            NexLog.i("Import", "action=cancelTargetConfirmation reason=replaced userId=${previous.target?.userId} generation=${previous.target?.createTime}")
+        }
         this.sources = sources.distinct()
         NexLog.i("Import", "action=startApkBatch count=${this.sources.size} userId=${selectedTarget?.userId} generation=${selectedTarget?.createTime} replace=$replace")
         mutableState.value = ApkCloneImportState(
@@ -108,9 +113,55 @@ class ApkCloneImportViewModel internal constructor(
                     return@launch
                 }
             }
-            processRemaining()
+            val target = mutableState.value.target ?: run {
+                failWithoutTarget(IllegalStateException("Target user unavailable"))
+                return@launch
+            }
+            mutableState.value = mutableState.value.copy(
+                importing = false,
+                awaitingTargetConfirmation = true
+            )
+            NexLog.i("Import", "action=awaitTargetConfirmation count=${this@ApkCloneImportViewModel.sources.size} userId=${target.userId} generation=${target.createTime}")
         }
         return true
+    }
+
+    fun confirmTarget() {
+        val current = mutableState.value
+        if (!current.awaitingTargetConfirmation) return
+        val target = current.target ?: return
+        NexLog.i("Import", "action=confirmTarget count=${current.total} userId=${target.userId} generation=${target.createTime}")
+        mutableState.value = current.copy(importing = true, awaitingTargetConfirmation = false)
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) {
+                    currentCoroutineContext().ensureActive()
+                    operations.validateTarget(target)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                NexLog.e("Import", "action=confirmTarget stage=rejected userId=${target.userId} generation=${target.createTime}", e)
+                val state = mutableState.value
+                mutableState.value = state.copy(
+                    processed = state.total,
+                    failures = (1..state.total).map { ApkCloneImportFailure(it, R.string.apk_clone_user_unavailable) },
+                    importing = false,
+                    awaitingTargetConfirmation = false,
+                    completed = true
+                )
+                return@launch
+            }
+            processRemaining()
+        }
+    }
+
+    fun cancelTargetConfirmation() {
+        val current = mutableState.value
+        if (!current.awaitingTargetConfirmation) return
+        val target = current.target
+        NexLog.i("Import", "action=cancelTargetConfirmation reason=user userId=${target?.userId} generation=${target?.createTime}")
+        mutableState.value = current.copy(awaitingTargetConfirmation = false, completed = true)
     }
 
     fun confirmNewUser() {

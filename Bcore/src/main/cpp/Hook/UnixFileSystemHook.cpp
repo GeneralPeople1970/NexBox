@@ -14,6 +14,13 @@ HOOK_JNI(jstring, canonicalize0, JNIEnv *env, jobject obj, jstring path) {
     return orig_canonicalize0(env, obj, redirect);
 }
 
+HOOK_JNI(jstring, canonicalize0WithTargetSdkFlag, JNIEnv *env, jobject obj, jstring path,
+         jboolean isAtLeastTargetSdk35) {
+    jstring redirect = IO::redirectPath(env, path);
+    if (env->ExceptionCheck()) return nullptr;
+    return orig_canonicalize0WithTargetSdkFlag(env, obj, redirect, isAtLeastTargetSdk35);
+}
+
 
 HOOK_JNI(jint, getBooleanAttributes0, JNIEnv *env, jobject obj, jstring abspath) {
     jstring redirect = IO::redirectPath(env, abspath);
@@ -88,7 +95,23 @@ void UnixFileSystemHook::init(JNIEnv *env) {
     } catch (...) {
         ALOGD("UnixFileSystemHook: Failed to hook canonicalize0, continuing without it");
     }
+
+    try {
+        JniHook::HookJniFun(env, className, "canonicalize0",
+                            "(Ljava/lang/String;Z)Ljava/lang/String;",
+                            (void *) new_canonicalize0WithTargetSdkFlag,
+                            (void **) (&orig_canonicalize0WithTargetSdkFlag), false);
+    } catch (...) {
+        ALOGD("UnixFileSystemHook: Failed to hook target-SDK canonicalize0, continuing without it");
+    }
     
+    try {
+        JniHook::HookJniFun(env, className, "getBooleanAttributes0", "(Ljava/lang/String;)I",
+                            (void *) new_getBooleanAttributes0,
+                            (void **) (&orig_getBooleanAttributes0), false);
+    } catch (...) {
+        ALOGD("UnixFileSystemHook: Failed to hook getBooleanAttributes0, continuing without it");
+    }
 
 
 

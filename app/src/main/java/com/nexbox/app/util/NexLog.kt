@@ -472,10 +472,11 @@ object NexLog {
         return bytes.toString("UTF-8").lineSequence().joinToString("\n") { LogPrivacy.clean(it) }
     }
     private fun exitHistory(context: Context): String = runCatching {
-        context.getSystemService(ActivityManager::class.java)
-            .getHistoricalProcessExitReasons(context.packageName, 0, 10).joinToString("\n") {
-                "exit timestamp=${it.timestamp} process=${LogPrivacy.tag(it.processName)} pid=${it.pid} reason=${it.reason} status=${it.status} importance=${it.importance}"
-            }
+        val manager = checkNotNull(context.getSystemService(ActivityManager::class.java)) { "Activity manager unavailable" }
+        val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 10)
+        "exitHistoryScope=host_uid exitHistoryCount=${exits.size}" +
+            "\nexitMemoryUnit=kB exitMemorySource=last_system_sample zeroMayMeanUnavailable=true\n" +
+            exits.joinToString("\n", transform = ProcessExitSummary::text)
     }.getOrElse { "exitHistory=unavailable (${it.javaClass.simpleName})" }
     private fun newExport(context: Context, extension: String): File {
         val directory = File(context.cacheDir, "shared_logs")

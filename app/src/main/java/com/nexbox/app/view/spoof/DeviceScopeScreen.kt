@@ -86,7 +86,7 @@ internal fun DeviceScopeScreen(userId: Int, expectedGeneration: Long?, onBack: (
         }
     }
 
-    suspend fun readScope(generation: Long? = expectedGeneration) {
+    suspend fun readScope(generation: Long? = expectedGeneration ?: 0L) {
         val loaded = withContext(Dispatchers.IO) {
             DeviceRepository.loadScope(userId, generation, repository)
         }

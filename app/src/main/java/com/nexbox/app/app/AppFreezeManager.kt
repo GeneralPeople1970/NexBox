@@ -65,23 +65,24 @@ object AppFreezeManager {
         return isGlobalAutoFreezeEnabled() && !isExcludedFromAutoFreeze(packageName, userId)
     }
 
-    fun onActivityStarted(packageName: String?, userId: Int) {
-        val key = activityKey(packageName, userId) ?: return
+    fun onActivityStarted(packageName: String?, userId: Int, userGeneration: Long) {
+        val key = activityKey(packageName, userId, userGeneration) ?: return
         cancelPendingFreeze(key)
-        ExternalActivityGuard.clear(packageName, userId)
+        ExternalActivityGuard.clear(packageName, userId, userGeneration)
         val updatedCount = (startedActivityCounts[key] ?: 0) + 1
         startedActivityCounts[key] = updatedCount
         NexLog.d(TAG, "onActivityStarted: $key count=$updatedCount")
     }
 
-    fun onActivityResumed(packageName: String?, userId: Int) {
-        val key = activityKey(packageName, userId) ?: return
+    fun onActivityResumed(packageName: String?, userId: Int, userGeneration: Long) {
+        val key = activityKey(packageName, userId, userGeneration) ?: return
         cancelPendingFreeze(key)
-        ExternalActivityGuard.clear(packageName, userId)
+        ExternalActivityGuard.clear(packageName, userId, userGeneration)
     }
 
-    fun onActivityStopped(packageName: String?, userId: Int, isChangingConfigurations: Boolean) {
-        val key = activityKey(packageName, userId) ?: return
+    fun onActivityStopped(packageName: String?, userId: Int, userGeneration: Long,
+                          isChangingConfigurations: Boolean) {
+        val key = activityKey(packageName, userId, userGeneration) ?: return
         val currentCount = startedActivityCounts[key] ?: 0
         val updatedCount = (currentCount - 1).coerceAtLeast(0)
         if (updatedCount == 0) {
@@ -102,11 +103,11 @@ object AppFreezeManager {
             return
         }
         if (updatedCount == 0) {
-            scheduleFreeze(packageName.orEmpty(), userId, key)
+            scheduleFreeze(packageName.orEmpty(), userId, userGeneration, key)
         }
     }
 
-    private fun scheduleFreeze(packageName: String, userId: Int, key: String) {
+    private fun scheduleFreeze(packageName: String, userId: Int, userGeneration: Long, key: String) {
         cancelPendingFreeze(key)
         NexLog.d(TAG, "action=autoFreeze stage=scheduled package=$packageName userId=$userId delayMs=$AUTO_FREEZE_DELAY_MS")
         lateinit var runnable: Runnable
@@ -119,7 +120,7 @@ object AppFreezeManager {
                 pendingStops.remove(key)
                 return@Runnable
             }
-            val remainingMs = ExternalActivityGuard.getRemainingMs(packageName, userId)
+            val remainingMs = ExternalActivityGuard.getRemainingMs(packageName, userId, userGeneration)
             if (remainingMs > 0L) {
                 val retryDelayMs = minOf(remainingMs, EXTERNAL_FLOW_RECHECK_MS)
                 NexLog.d(
@@ -132,8 +133,14 @@ object AppFreezeManager {
             }
             pendingStops.remove(key)
             try {
-                NexLog.i(TAG, "Auto-freezing package after exit: $packageName userId=$userId")
-                NexBoxCore.get().stopPackage(packageName, userId)
+                NexLog.i(TAG, "action=autoFreeze stage=stopRequested package=$packageName userId=$userId generation=$userGeneration")
+                val stopped = checkNotNull(NexBoxCore.getBPackageManager().service)
+                    .stopPackageIfMatches(packageName, userId, userGeneration)
+                if (stopped) {
+                    NexLog.i(TAG, "action=autoFreeze stage=stopped package=$packageName userId=$userId generation=$userGeneration result=confirmed")
+                } else {
+                    NexLog.i(TAG, "action=autoFreeze stage=stopUnconfirmed package=$packageName userId=$userId generation=$userGeneration")
+                }
             } catch (e: Exception) {
                 NexLog.e(TAG, "Auto-freeze failed for $packageName userId=$userId: ${e.message}", e)
             }
@@ -174,10 +181,10 @@ object AppFreezeManager {
         return "exclude_auto_freeze_${userId}_$packageName"
     }
 
-    private fun activityKey(packageName: String?, userId: Int): String? {
-        if (packageName.isNullOrBlank()) {
+    private fun activityKey(packageName: String?, userId: Int, userGeneration: Long): String? {
+        if (packageName.isNullOrBlank() || userId < 0 || userGeneration <= 0L) {
             return null
         }
-        return "$userId:$packageName"
+        return com.nexbox.core.core.env.ExternalActivityGuardIdentity.processKey(packageName, userId, userGeneration)
     }
 }

@@ -1,18 +1,16 @@
 package com.nexbox.core.core.system;
 
-import com.nexbox.core.utils.Slog;
-
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
 import android.os.ConditionVariable;
 import android.os.IInterface;
-import android.os.Process;
 
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
 import com.nexbox.core.core.IBActivityThread;
+import com.nexbox.core.core.system.user.BUserHandle;
 import com.nexbox.core.entity.AppConfig;
 import com.nexbox.core.proxy.ProxyManifest;
 
@@ -49,6 +47,11 @@ public class ProcessRecord extends Binder {
         return callingBUid;
     }
 
+    /** buid is the existing app-id contract; metadata UIDs also encode the virtual user. */
+    public int getVirtualUid() {
+        return BUserHandle.getUid(userId, BUserHandle.getAppId(buid));
+    }
+
     @Override
     public int hashCode() {
         return Arrays.hashCode(new Object[]{processName, pid, buid, bpid, uid, pid, userId});
@@ -72,17 +75,16 @@ public class ProcessRecord extends Binder {
         return config;
     }
 
-    public void kill() {
-        if (pid > 0) {
-            try {
-                Process.killProcess(pid);
-            } catch (Throwable e) {
-                Slog.e("ProcessRecord", "Container operation failed", e);
-            }
-        }
+    public boolean requestExit() {
+        return requestExit("process_record_exit_request");
+    }
+
+    public boolean requestExit(String reason) {
+        return BProcessManagerService.requestGuestProcessExit(this, reason);
     }
 
     public String getPackageName() {
         return info.packageName;
     }
+
 }

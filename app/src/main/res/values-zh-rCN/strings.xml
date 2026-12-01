@@ -52,7 +52,6 @@
     <string name="disable_gms_hint">清除当前 Google 服务环境？相关数据将被清空。</string>
     <string name="wipe_gms">重置</string>
     <string name="wipe_gms_hint">停止此分组内的 Google 服务，清除此分组的 Google 账号、登录令牌及相关组件数据。\n\n保留分组、已安装的应用及其他应用数据，不影响真机账号。重置后需在容器内重新登录。</string>
-    <string name="gms_reset_success">谷歌服务环境已重置</string>
     <string name="gms_reset_failed">谷歌服务环境重置未完成，部分数据可能已清除。</string>
     <!-- 应用管理与冷冻 -->
     <string name="module_setting">Xposed 模块</string>
@@ -68,12 +67,9 @@
     <string name="try_add_shortcut">已尝试添加到桌面</string>
     <string name="add_shortcut_fail_msg">若添加失败，请前往系统设置，为 NexBox 开启“创建桌面快捷方式”的权限。</string>
     <string name="no_reminders">不再提醒</string>
-    <string name="install_success">安装成功</string>
     <string name="install_fail">安装失败</string>
     <string name="apk_install_share_label">克隆到 NexBox</string>
     <string name="apk_install_import_empty">未分享任何 APK 至 NexBox</string>
-    <string name="uninstall_success">卸载成功</string>
-    <string name="uninstall_fail">卸载失败</string>
     <string name="uninstall_app_hint">确定卸载 %s？卸载后相关应用数据将被完全清除。</string>
     <string name="clear_success">数据已清除</string>
     <string name="start_fail">启动失败</string>

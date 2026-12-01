@@ -74,20 +74,30 @@ public class StoragePermissionHelper {
 
 
     public static void requestStoragePermission(Activity activity) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ActivityCompat.requestPermissions(activity,
-                    new String[]{
-                            Manifest.permission.READ_MEDIA_IMAGES,
-                            Manifest.permission.READ_MEDIA_VIDEO,
-                            Manifest.permission.READ_MEDIA_AUDIO
-                    },
-                    REQUEST_CODE_STORAGE_PERMISSION);
-        } else {
-            ActivityCompat.requestPermissions(activity,
-                    new String[]{
-                            Manifest.permission.READ_EXTERNAL_STORAGE
-                    },
-                    REQUEST_CODE_STORAGE_PERMISSION);
+        String permissionFamily = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? "media" : "legacy_storage";
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ActivityCompat.requestPermissions(activity,
+                        new String[]{
+                                Manifest.permission.READ_MEDIA_IMAGES,
+                                Manifest.permission.READ_MEDIA_VIDEO,
+                                Manifest.permission.READ_MEDIA_AUDIO
+                        },
+                        REQUEST_CODE_STORAGE_PERMISSION);
+            } else {
+                ActivityCompat.requestPermissions(activity,
+                        new String[]{
+                                Manifest.permission.READ_EXTERNAL_STORAGE
+                        },
+                        REQUEST_CODE_STORAGE_PERMISSION);
+            }
+            Slog.i(TAG, "action=requestStorage stage=requestDispatched permissionFamily=" + permissionFamily
+                    + " requestCode=" + REQUEST_CODE_STORAGE_PERMISSION);
+        } catch (RuntimeException failure) {
+            Slog.e(TAG, "action=requestStorage stage=failed permissionFamily=" + permissionFamily
+                    + " exceptionType=" + failure.getClass().getSimpleName());
+            throw failure;
         }
     }
 
@@ -122,11 +132,15 @@ public class StoragePermissionHelper {
     public static boolean handlePermissionResult(Activity activity, int requestCode,
             String[] permissions, int[] grantResults) {
         if (requestCode == REQUEST_CODE_STORAGE_PERMISSION) {
+            int grantedCount = 0;
             for (int result : grantResults) {
-                if (result == PackageManager.PERMISSION_GRANTED) {
-                    Slog.d(TAG, "Storage permission granted");
-                    return true;
-                }
+                if (result == PackageManager.PERMISSION_GRANTED) grantedCount++;
+            }
+            boolean granted = grantedCount > 0;
+            Slog.i(TAG, "action=requestStorage stage=result granted=" + granted
+                    + " grantCount=" + grantedCount + " resultCount=" + grantResults.length);
+            if (granted) {
+                return true;
             }
             Slog.w(TAG, "Storage permission denied");
             return false;

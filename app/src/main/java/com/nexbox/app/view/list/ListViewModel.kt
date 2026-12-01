@@ -41,9 +41,9 @@ import kotlinx.coroutines.withContext
 /** Owns picker state and routes host/document sources through the checked clone coordinator. */
 class ListViewModel(
     private val repo: AppsRepository,
-    private val captureDocumentTarget: (Int) -> CloneTarget = {
+    private val validateTarget: (CloneTarget) -> Unit = {
         requireNexBoxServices()
-        UserIdentityResolver.captureTarget(it)
+        UserIdentityResolver.validateTarget(it)
     }
 ) : BaseViewModel() {
 
@@ -71,7 +71,7 @@ class ListViewModel(
      * 确认创建新用户时，Bcore 在安装时创建目标环境，
      * 主界面需要据此把选中项切过去。消费后调用 [consumeInstalledUser]。
      */
-    val installedUserLiveData = MutableLiveData<Int?>()
+    val installedUserLiveData = MutableLiveData<CloneTarget?>()
 
     /**
      * 宿主应用列表的扫描标志放在 [AppsRepository] 里（进程级共享），
@@ -88,7 +88,7 @@ class ListViewModel(
      * @param forceRefreshHost 强制重新扫描宿主应用列表。宿主安装了新应用后才需要，
      *   普通的「切换分身 / 安装完成后刷新」不需要重扫。
      */
-    fun loadForUser(userId: Int, forceRefreshHost: Boolean = false) {
+    fun loadForTarget(target: CloneTarget, forceRefreshHost: Boolean = false) {
         val request = loadRequests.begin(forceRefreshHost)
         loadJob?.cancel()
         // Publish before starting the slow host/ABI scan, not only before badge lookup.
@@ -99,11 +99,13 @@ class ListViewModel(
             try {
                 val (target, apps) = withContext(Dispatchers.IO) {
                     awaitNexBoxServices()
-                    val target = UserIdentityResolver.captureTarget(userId)
+                    validateTarget(target)
                     ensureHostPreviewLoaded(request.forceHostRefresh)
                     currentCoroutineContext().ensureActive()
-                    val apps = repo.getInstalledAppList(userId)
-                    UserIdentityResolver.validateTarget(target)
+                    val apps = if (target.createTime == 0L) {
+                        repo.hostPreviewSnapshot().map { it.copy(isInstalled = false) }
+                    } else repo.getInstalledAppList(target.userId)
+                    validateTarget(target)
                     target to apps
                 }
                 if (loadRequests.isCurrent(request)) {
@@ -116,7 +118,7 @@ class ListViewModel(
             } catch (e: HostAppListAccessException) {
                 if (loadRequests.isCurrent(request)) blockHostAccess()
             } catch (e: Exception) {
-                NexLog.e("ListViewModel", "Could not load apps for user $userId", e)
+                NexLog.e("ListViewModel", "Could not load apps for user ${target.userId}", e)
                 if (loadRequests.isCurrent(request)) {
                     loadedTarget = null
                     installedLiveData.value = emptyList()
@@ -131,7 +133,7 @@ class ListViewModel(
     }
 
     /** Refresh target identity after an install without rescanning host metadata. */
-    fun reloadForUser(userId: Int) = loadForUser(userId, forceRefreshHost = false)
+    fun reloadForTarget(target: CloneTarget) = loadForTarget(target, forceRefreshHost = false)
 
     suspend fun loadHostIcon(app: InstalledAppBean): Bitmap? = withContext(Dispatchers.IO) {
         try {
@@ -156,33 +158,33 @@ class ListViewModel(
     }
 
     /** An installed package is a request for another copy, never an implicit launch/update. */
-    fun install(source: String, userId: Int) {
-        val target = targetForAction(userId) ?: return
-        install(source, target)
+    fun install(source: String, target: CloneTarget) {
+        if (targetForAction(target) == null) return
+        startInstall(source, target)
     }
 
-    fun targetForAction(userId: Int): CloneTarget? {
-        val target = loadedTarget
-        if (loadingLiveData.value == true || target == null || target.userId != userId) {
+    fun targetForAction(expectedTarget: CloneTarget): CloneTarget? {
+        val loaded = loadedTarget
+        if (loadingLiveData.value == true || loaded != expectedTarget) {
             installResultLiveData.value = R.string.clone_user_changed
             return null
         }
-        return target
+        return loaded
     }
 
-    /** Capture before opening DocumentsUI, not when its asynchronous result comes back. */
-    suspend fun beginDocumentSelection(userId: Int): Boolean {
+    /** Validate the captured target before DocumentsUI, never recapture it on result. */
+    suspend fun beginDocumentSelection(target: CloneTarget): Boolean {
         if (preparingDocument || documentTarget != null || installing.value == true || pendingClone.value != null) return false
         preparingDocument = true
         return try {
             // DocumentsUI is independent of host enumeration, including on permission denial.
-            val target = runInterruptible(Dispatchers.IO) { captureDocumentTarget(userId) }
+            runInterruptible(Dispatchers.IO) { validateTarget(target) }
             if (installing.value == true || pendingClone.value != null) return false
             documentTarget = target
             true
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            NexLog.e("ListViewModel", "action=beginDocumentSelection userId=$userId", e)
+            NexLog.e("ListViewModel", "action=beginDocumentSelection userId=${target.userId}", e)
             installResultLiveData.value = R.string.clone_user_changed
             false
         } finally { preparingDocument = false }
@@ -196,10 +198,10 @@ class ListViewModel(
             installResultLiveData.value = R.string.clone_user_changed
             return
         }
-        install(source, target)
+        startInstall(source, target)
     }
 
-    private fun install(source: String, target: CloneTarget) {
+    private fun startInstall(source: String, target: CloneTarget) {
         if (installing.value == true || pendingClone.value != null) return
         installing.value = true
         mutableUpdatingPackage.value = installedLiveData.value?.firstOrNull { it.packageName == source }?.packageName
@@ -290,7 +292,7 @@ class ListViewModel(
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { CloneAppActions.uninstall(packageName, target) }
-                if (loadedTarget == target) reloadForUser(target.userId)
+                if (loadedTarget == target) reloadForTarget(target)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 NexLog.e("ListViewModel", "action=uninstall package=$packageName userId=${target.userId}", e)
@@ -302,7 +304,7 @@ class ListViewModel(
 
     private fun publishInstalled(receipt: CloneInstallReceipt) {
         CurrentUserSelection.select(receipt.target())
-        installedUserLiveData.postValue(receipt.userId)
+        installedUserLiveData.postValue(receipt.target())
     }
 
     fun consumeInstallResult() {
